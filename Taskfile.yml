@@ -1,30 +1,30 @@
 version: "3"
 
 tasks:
-    up:
-        desc: dockerコンテナを起動します。
-        cmd: docker compose up -d --build
+  up:
+    desc: API・DB・Adminerコンテナを起動します。
+    cmd: docker compose up -d --build
 
-    down:
-        desc: dockerコンテナを停止します。
-        cmd: docker compose down
+  down:
+    desc: dockerコンテナを停止します。
+    cmd: docker compose down
 
-    restart:
-        desc: dockerコンテナを再起動します。
-        cmds:
-            - docker compose down
-            - docker compose up -d --build
+  restart:
+    desc: dockerコンテナを再起動します。
+    cmds:
+      - docker compose down
+      - docker compose up -d --build
 
-    init:
-        desc: 初期化を行います。
-        cmds:
-            - task restart
-            - task migrate
+  init:
+    desc: 初期化を行います。
+    cmds:
+      - task restart
+      - task migrate
 
-    migrate:
-        desc: Alembicで初期マイグレーションを適用します。
-        cmd: docker compose exec api alembic upgrade head
+  migrate:
+    desc: Alembicで初期マイグレーションを適用します。
+    cmd: docker compose exec api alembic upgrade head
 
-    test:
-        desc: pytestを実行します。
-        cmd: docker compose exec api pytest -q
+  test:
+    desc: pytestを実行します。
+    cmd: docker compose exec api pytest -q

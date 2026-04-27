@@ -1,8 +1,11 @@
+autoflush
 healthcheck
 isready
 moomoo
 psycopg
 Pydantic
+pysqlite
 pytest
+sessionmaker
 uvicorn
 VARCHAR

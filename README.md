@@ -33,9 +33,16 @@ FastAPI + PostgreSQL + SQLAlchemy + Alembic で構築する自動売買Botのバ
 
 ```bash
 cp .env.example .env
-task up
-task migrate
+task init
 ```
+
+DBをGUIで確認したい場合（Adminer）:
+
+```bash
+task up
+```
+
+- Adminer: [http://localhost:5050](http://localhost:5050)
 
 ## よく使うコマンド
 
