@@ -1,0 +1,9 @@
+alembic
+fastapi
+httpx
+psycopg2-binary
+pydantic-settings
+pytest
+python-dotenv
+sqlalchemy
+uvicorn[standard]

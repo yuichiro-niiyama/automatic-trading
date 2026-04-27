@@ -1,0 +1,8 @@
+healthcheck
+isready
+moomoo
+psycopg
+Pydantic
+pytest
+uvicorn
+VARCHAR
