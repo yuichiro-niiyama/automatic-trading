@@ -276,3 +276,40 @@ class BrokerTradingInfoResponse(BaseModel):
             }
         }
     )
+
+
+class BrokerOrderTypeCheck(BaseModel):
+    """単一注文種別の確認結果。"""
+
+    order_type: str = Field(description="確認対象の注文種別。", examples=["NORMAL"])
+    supported: bool = Field(description="指定条件で利用可能か。", examples=[True])
+    message: str = Field(description="確認結果の補足メッセージ。", examples=["ok"])
+
+
+class BrokerOrderTypesResponse(BaseModel):
+    """注文種別の利用可否一覧を表すレスポンス。"""
+
+    status: str = Field(description="取得結果。成功時は ok。", examples=["ok"])
+    trading_env: str = Field(description="確認対象の取引環境。", examples=["paper"])
+    market: str = Field(description="確認対象の市場。", examples=["US"])
+    symbol: str = Field(description="確認対象銘柄。", examples=["US.AAPL"])
+    price: float = Field(description="確認時に利用する価格。", examples=[250.0])
+    checks: list[BrokerOrderTypeCheck] = Field(description="注文種別ごとの確認結果。")
+    message: str = Field(description="処理全体の補足メッセージ。", examples=["Order type checks completed."])
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "status": "ok",
+                "trading_env": "paper",
+                "market": "US",
+                "symbol": "US.AAPL",
+                "price": 250.0,
+                "checks": [
+                    {"order_type": "NORMAL", "supported": True, "message": "ok"},
+                    {"order_type": "MARKET", "supported": False, "message": "unsupported in current environment"},
+                ],
+                "message": "Order type checks completed.",
+            }
+        }
+    )

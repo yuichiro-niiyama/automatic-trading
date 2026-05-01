@@ -41,6 +41,12 @@ GET /api/broker/trading-info
 - `acctradinginfo_query()` を利用する。
 - 主なクエリは `symbol`, `order_type`, `price`。
 
+GET /api/broker/order-types
+
+- 指定銘柄、価格で注文種別ごとの利用可否を確認する。
+- `acctradinginfo_query()` を注文種別ごとに実行する。
+- 主なクエリは `symbol`, `price`, `order_types`。
+
 GET /api/broker/positions
 
 - 現在の保有ポジション一覧を取得する。

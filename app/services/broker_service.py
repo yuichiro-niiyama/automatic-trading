@@ -9,6 +9,8 @@ from app.schemas.broker import (
     BrokerAccountResponse,
     BrokerConnectionResponse,
     BrokerExecutionsResponse,
+    BrokerOrderTypeCheck,
+    BrokerOrderTypesResponse,
     BrokerOrdersResponse,
     BrokerPermissionsResponse,
     BrokerPositionsResponse,
@@ -513,6 +515,56 @@ class BrokerService:
             message="Broker trading info retrieved.",
         )
 
+    def check_order_types(
+        self,
+        symbol: str,
+        price: float,
+        order_types: list[str] | None = None,
+    ) -> BrokerOrderTypesResponse:
+        """注文種別の利用可否を確認する。"""
+
+        target_order_types = order_types or ["NORMAL", "MARKET"]
+        checks: list[BrokerOrderTypeCheck] = []
+
+        try:
+            sdk = self._load_sdk()
+            trade_ctx = self._create_security_trade_context(sdk)
+            try:
+                for order_type in target_order_types:
+                    try:
+                        order_type_enum = self._get_order_type(sdk, order_type)
+                    except ValueError as exc:
+                        checks.append(BrokerOrderTypeCheck(order_type=order_type, supported=False, message=str(exc)))
+                        continue
+
+                    ret, data = trade_ctx.acctradinginfo_query(
+                        order_type=order_type_enum,
+                        code=symbol,
+                        price=price,
+                        trd_env=self._get_trade_env(sdk),
+                    )
+                    checks.append(
+                        BrokerOrderTypeCheck(
+                            order_type=order_type,
+                            supported=ret == getattr(sdk, "RET_OK", 0),
+                            message="ok" if ret == getattr(sdk, "RET_OK", 0) else str(data),
+                        )
+                    )
+            finally:
+                trade_ctx.close()
+        except Exception as exc:
+            checks.append(BrokerOrderTypeCheck(order_type="*", supported=False, message=str(exc)))
+
+        return BrokerOrderTypesResponse(
+            status="ok",
+            trading_env=self.settings.moomoo_trading_env,
+            market=self.settings.moomoo_market,
+            symbol=symbol,
+            price=price,
+            checks=checks,
+            message="Order type checks completed.",
+        )
+
     def _load_sdk(self) -> ModuleType:
         """moomoo SDK を読み込む。
 
@@ -570,7 +622,9 @@ class BrokerService:
         """文字列で受けた注文種別を SDK の `OrderType` 定数へ変換する。"""
 
         normalized = order_type.upper()
-        return getattr(sdk.OrderType, normalized, sdk.OrderType.NORMAL)
+        if not hasattr(sdk.OrderType, normalized):
+            raise ValueError(f"Unsupported order type: {order_type}")
+        return getattr(sdk.OrderType, normalized)
 
     def _dataframe_to_rows(self, data: Any) -> list[dict[str, Any]]:
         """SDK の DataFrame 風データを API レスポンス用の行リストへ変換する。"""

@@ -7,6 +7,7 @@ from app.schemas.broker import (
     BrokerAccountResponse,
     BrokerConnectionResponse,
     BrokerExecutionsResponse,
+    BrokerOrderTypesResponse,
     BrokerOrdersResponse,
     BrokerPermissionsResponse,
     BrokerPositionsResponse,
@@ -344,3 +345,29 @@ def broker_trading_info(
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
     return result
+
+
+@router.get(
+    "/order-types",
+    response_model=BrokerOrderTypesResponse,
+    summary="注文種別の利用可否確認",
+    description=(
+        "指定銘柄・価格で acctradinginfo_query() を呼び出し、注文種別ごとの利用可否を確認します。"
+        "読み取り専用で注文送信は行いません。"
+    ),
+)
+def broker_order_types(
+    symbol: Annotated[str, Query(description="対象銘柄。例: US.AAPL", examples=["US.AAPL"])],
+    price: Annotated[float, Query(description="確認時に利用する価格", gt=0, examples=[250.0])] = 250.0,
+    order_types: Annotated[
+        list[str] | None,
+        Query(
+            description="確認する注文種別。未指定時は NORMAL と MARKET。",
+            examples=["NORMAL", "MARKET"],
+        ),
+    ] = None,
+    settings: Settings = Depends(get_settings),
+) -> BrokerOrderTypesResponse:
+    """注文種別ごとの利用可否を確認する。"""
+
+    return BrokerService(settings).check_order_types(symbol=symbol, price=price, order_types=order_types)

@@ -310,3 +310,33 @@ def test_broker_service_gets_trading_info() -> None:
     assert result.order_type == "NORMAL"
     assert result.price == 250.0
     assert result.rows == [{"max_cash_and_margin_buy": 1500.0, "max_position_sell": 0.0}]
+
+
+def test_broker_service_returns_error_for_unsupported_order_type() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DummySdk).get_trading_info(  # type: ignore[arg-type]
+        symbol="US.AAPL",
+        order_type="UNKNOWN_TYPE",
+        price=250.0,
+    )
+
+    assert result.status == "error"
+    assert "Unsupported order type" in result.message
+
+
+def test_broker_service_checks_order_types() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DummySdk).check_order_types(  # type: ignore[arg-type]
+        symbol="US.AAPL",
+        price=250.0,
+        order_types=["NORMAL", "UNKNOWN_TYPE"],
+    )
+
+    assert result.status == "ok"
+    assert len(result.checks) == 2
+    assert result.checks[0].order_type == "NORMAL"
+    assert result.checks[0].supported is True
+    assert result.checks[1].order_type == "UNKNOWN_TYPE"
+    assert result.checks[1].supported is False
