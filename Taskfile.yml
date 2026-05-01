@@ -13,7 +13,7 @@ tasks:
         desc: dockerコンテナを再起動します。
         cmds:
             - docker compose down
-            - docker compose up -d --build
+            - docker compose up -d
 
     build:
         desc: dockerコンテナをビルドします。
@@ -22,6 +22,8 @@ tasks:
     init:
         desc: 初期化を行います。
         cmds:
+            # 初期化時は依存関係やDockerfileの変更も反映するため、明示的にビルドします。
+            - task build
             - task up
             - task migrate
 
