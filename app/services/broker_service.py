@@ -13,6 +13,7 @@ from app.schemas.broker import (
     BrokerPermissionsResponse,
     BrokerPositionsResponse,
     BrokerStatusResponse,
+    BrokerTradingInfoResponse,
 )
 from app.schemas.market import MarketCandlesResponse, MarketSnapshotResponse
 
@@ -462,6 +463,56 @@ class BrokerService:
             message="Market candles retrieved.",
         )
 
+    def get_trading_info(self, symbol: str, order_type: str, price: float) -> BrokerTradingInfoResponse:
+        """指定銘柄・注文種別の取引可能数量情報を取得する。"""
+
+        try:
+            sdk = self._load_sdk()
+            trade_ctx = self._create_security_trade_context(sdk)
+            try:
+                ret, data = trade_ctx.acctradinginfo_query(
+                    order_type=self._get_order_type(sdk, order_type),
+                    code=symbol,
+                    price=price,
+                    trd_env=self._get_trade_env(sdk),
+                )
+            finally:
+                trade_ctx.close()
+        except Exception as exc:
+            return BrokerTradingInfoResponse(
+                status="error",
+                trading_env=self.settings.moomoo_trading_env,
+                market=self.settings.moomoo_market,
+                symbol=symbol,
+                order_type=order_type,
+                price=price,
+                rows=[],
+                message=str(exc),
+            )
+
+        if ret != getattr(sdk, "RET_OK", 0):
+            return BrokerTradingInfoResponse(
+                status="error",
+                trading_env=self.settings.moomoo_trading_env,
+                market=self.settings.moomoo_market,
+                symbol=symbol,
+                order_type=order_type,
+                price=price,
+                rows=[],
+                message=str(data),
+            )
+
+        return BrokerTradingInfoResponse(
+            status="ok",
+            trading_env=self.settings.moomoo_trading_env,
+            market=self.settings.moomoo_market,
+            symbol=symbol,
+            order_type=order_type,
+            price=price,
+            rows=self._dataframe_to_rows(data),
+            message="Broker trading info retrieved.",
+        )
+
     def _load_sdk(self) -> ModuleType:
         """moomoo SDK を読み込む。
 
@@ -514,6 +565,12 @@ class BrokerService:
 
         normalized = ktype.upper()
         return getattr(sdk.KLType, normalized, sdk.KLType.K_1M)
+
+    def _get_order_type(self, sdk: ModuleType, order_type: str) -> Any:
+        """文字列で受けた注文種別を SDK の `OrderType` 定数へ変換する。"""
+
+        normalized = order_type.upper()
+        return getattr(sdk.OrderType, normalized, sdk.OrderType.NORMAL)
 
     def _dataframe_to_rows(self, data: Any) -> list[dict[str, Any]]:
         """SDK の DataFrame 風データを API レスポンス用の行リストへ変換する。"""

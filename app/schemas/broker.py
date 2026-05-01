@@ -240,3 +240,39 @@ class BrokerPermissionsResponse(BaseModel):
             }
         }
     )
+
+
+class BrokerTradingInfoResponse(BaseModel):
+    """指定銘柄・注文種別に対する取引可能数量情報を表すレスポンス。"""
+
+    status: str = Field(description="取得結果。成功時は ok、失敗時は error。", examples=["ok"])
+    trading_env: str = Field(description="取得対象の取引環境。", examples=["paper"])
+    market: str = Field(description="取得対象の市場。", examples=["US"])
+    symbol: str = Field(description="対象銘柄コード。", examples=["US.AAPL"])
+    order_type: str = Field(description="注文種別。", examples=["NORMAL"])
+    price: float = Field(description="照会時に使用した価格。", examples=[250.0])
+    rows: list[dict[str, Any]] = Field(description="acctradinginfo_query の戻り値。")
+    message: str = Field(description="取得処理の補足メッセージ。", examples=["Broker trading info retrieved."])
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "status": "ok",
+                "trading_env": "paper",
+                "market": "US",
+                "symbol": "US.AAPL",
+                "order_type": "NORMAL",
+                "price": 250.0,
+                "rows": [
+                    {
+                        "max_cash_buy": 0.0,
+                        "max_cash_and_margin_buy": 1500.0,
+                        "max_position_sell": 0.0,
+                        "max_sell_short": 0.0,
+                        "max_buy_back": 0.0,
+                    }
+                ],
+                "message": "Broker trading info retrieved.",
+            }
+        }
+    )

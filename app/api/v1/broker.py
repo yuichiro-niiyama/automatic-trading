@@ -11,6 +11,7 @@ from app.schemas.broker import (
     BrokerPermissionsResponse,
     BrokerPositionsResponse,
     BrokerStatusResponse,
+    BrokerTradingInfoResponse,
 )
 from app.services.broker_service import BrokerService
 
@@ -312,6 +313,33 @@ def broker_permissions(settings: Settings = Depends(get_settings)) -> BrokerPerm
     """口座権限の要約情報を取得する。"""
 
     result = BrokerService(settings).get_permissions()
+    if result.status != "ok":
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
+
+    return result
+
+
+@router.get(
+    "/trading-info",
+    response_model=BrokerTradingInfoResponse,
+    summary="取引可能数量の確認",
+    description=(
+        "moomoo SDK の acctradinginfo_query() を使って、指定銘柄・注文種別・価格での"
+        "最大取引可能数量を確認します。読み取り専用です。"
+    ),
+)
+def broker_trading_info(
+    symbol: Annotated[str, Query(description="対象銘柄。例: US.AAPL", examples=["US.AAPL"])],
+    order_type: Annotated[
+        str,
+        Query(description="注文種別。例: NORMAL / MARKET", examples=["NORMAL"]),
+    ] = "NORMAL",
+    price: Annotated[float, Query(description="照会時に利用する価格", gt=0, examples=[250.0])] = 250.0,
+    settings: Settings = Depends(get_settings),
+) -> BrokerTradingInfoResponse:
+    """注文前の取引可能数量を確認する。"""
+
+    result = BrokerService(settings).get_trading_info(symbol=symbol, order_type=order_type, price=price)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 

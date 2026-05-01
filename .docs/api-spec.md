@@ -35,6 +35,12 @@ GET /api/broker/permissions
 - `get_acc_list()` を利用する。
 - 読み取り専用で、注文送信は行わない。
 
+GET /api/broker/trading-info
+
+- 指定銘柄、注文種別、価格に対する取引可能数量を取得する。
+- `acctradinginfo_query()` を利用する。
+- 主なクエリは `symbol`, `order_type`, `price`。
+
 GET /api/broker/positions
 
 - 現在の保有ポジション一覧を取得する。

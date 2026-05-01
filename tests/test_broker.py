@@ -94,6 +94,10 @@ class DummySdk:
     class KLType:
         K_1M = "K_1M"
 
+    class OrderType:
+        NORMAL = "NORMAL"
+        MARKET = "MARKET"
+
     RET_OK = 0
     OpenQuoteContext = DummyQuoteContext
     OpenSecTradeContext = None
@@ -141,6 +145,15 @@ class DummyTradeContext:
 
     def close(self) -> None:
         self.closed = True
+
+    def acctradinginfo_query(
+        self, order_type: str, code: str, price: float, trd_env: str
+    ) -> tuple[int, list[dict[str, object]]]:
+        assert order_type == "NORMAL"
+        assert code == "US.AAPL"
+        assert price == 250.0
+        assert trd_env == "SIMULATE"
+        return 0, [{"max_cash_and_margin_buy": 1500.0, "max_position_sell": 0.0}]
 
 
 DummySdk.OpenSecTradeContext = DummyTradeContext
@@ -281,3 +294,19 @@ def test_broker_service_gets_market_candles() -> None:
     assert result.ktype == "K_1M"
     assert result.count == 2
     assert result.rows == [{"code": "US.AAPL", "time_key": "2026-05-01 20:30:00", "close": 271.35}]
+
+
+def test_broker_service_gets_trading_info() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DummySdk).get_trading_info(  # type: ignore[arg-type]
+        symbol="US.AAPL",
+        order_type="NORMAL",
+        price=250.0,
+    )
+
+    assert result.status == "ok"
+    assert result.symbol == "US.AAPL"
+    assert result.order_type == "NORMAL"
+    assert result.price == 250.0
+    assert result.rows == [{"max_cash_and_margin_buy": 1500.0, "max_position_sell": 0.0}]
