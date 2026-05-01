@@ -37,7 +37,16 @@ GET /api/broker/positions
 - 読み取り専用で、注文送信やポジション変更は行わない。
 
 GET /api/broker/orders
+
+- 当日注文または履歴注文を取得する。
+- `history=false` の場合は `order_list_query()`、`history=true` の場合は `history_order_list_query()` を利用する。
+- 読み取り専用で、注文作成、変更、キャンセルは行わない。
+
 GET /api/broker/executions
+
+- 当日約定または履歴約定を取得する。
+- `history=false` の場合は `deal_list_query()`、`history=true` の場合は `history_deal_list_query()` を利用する。
+- 読み取り専用で、注文送信やポジション変更は行わない。
 
 ## Market Data
 

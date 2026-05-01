@@ -107,11 +107,42 @@ class DummyTradeContext:
         assert trd_env == "SIMULATE"
         return 0, [{"code": "US.AAPL", "qty": 10}]
 
+    def order_list_query(self, order_market: str, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+        assert order_market == "US"
+        assert trd_env == "SIMULATE"
+        return 0, [{"order_id": "1", "code": "US.AAPL", "order_status": "SUBMITTED"}]
+
+    def history_order_list_query(self, order_market: str, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+        assert order_market == "US"
+        assert trd_env == "SIMULATE"
+        return 0, [{"order_id": "2", "code": "US.MSFT", "order_status": "FILLED_ALL"}]
+
+    def deal_list_query(self, deal_market: str, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+        assert deal_market == "US"
+        assert trd_env == "SIMULATE"
+        return 0, [{"deal_id": "1", "order_id": "1", "code": "US.AAPL"}]
+
+    def history_deal_list_query(self, deal_market: str, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+        assert deal_market == "US"
+        assert trd_env == "SIMULATE"
+        return 0, [{"deal_id": "2", "order_id": "2", "code": "US.MSFT"}]
+
     def close(self) -> None:
         self.closed = True
 
 
 DummySdk.OpenSecTradeContext = DummyTradeContext
+
+
+class UnsupportedDealTradeContext(DummyTradeContext):
+    def deal_list_query(self, deal_market: str, trd_env: str) -> tuple[int, str]:
+        assert deal_market == "US"
+        assert trd_env == "SIMULATE"
+        return 1, "Paper trading does not support deal data."
+
+
+class UnsupportedDealSdk(DummySdk):
+    OpenSecTradeContext = UnsupportedDealTradeContext
 
 
 def test_broker_service_checks_sdk_connection() -> None:
@@ -161,3 +192,53 @@ def test_broker_service_gets_positions() -> None:
 
     assert result.status == "ok"
     assert result.positions == [{"code": "US.AAPL", "qty": 10}]
+
+
+def test_broker_service_gets_orders() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DummySdk).get_orders()  # type: ignore[arg-type]
+
+    assert result.status == "ok"
+    assert result.history is False
+    assert result.orders == [{"order_id": "1", "code": "US.AAPL", "order_status": "SUBMITTED"}]
+
+
+def test_broker_service_gets_history_orders() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DummySdk).get_orders(history=True)  # type: ignore[arg-type]
+
+    assert result.status == "ok"
+    assert result.history is True
+    assert result.orders == [{"order_id": "2", "code": "US.MSFT", "order_status": "FILLED_ALL"}]
+
+
+def test_broker_service_gets_executions() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DummySdk).get_executions()  # type: ignore[arg-type]
+
+    assert result.status == "ok"
+    assert result.history is False
+    assert result.executions == [{"deal_id": "1", "order_id": "1", "code": "US.AAPL"}]
+
+
+def test_broker_service_gets_history_executions() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DummySdk).get_executions(history=True)  # type: ignore[arg-type]
+
+    assert result.status == "ok"
+    assert result.history is True
+    assert result.executions == [{"deal_id": "2", "order_id": "2", "code": "US.MSFT"}]
+
+
+def test_broker_service_treats_unsupported_paper_deals_as_empty_result() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=UnsupportedDealSdk).get_executions()  # type: ignore[arg-type]
+
+    assert result.status == "ok"
+    assert result.executions == []
+    assert result.message == "Paper trading does not support deal data."

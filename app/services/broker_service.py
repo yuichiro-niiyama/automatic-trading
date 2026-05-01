@@ -8,6 +8,8 @@ from app.core.config import Settings
 from app.schemas.broker import (
     BrokerAccountResponse,
     BrokerConnectionResponse,
+    BrokerExecutionsResponse,
+    BrokerOrdersResponse,
     BrokerPositionsResponse,
     BrokerStatusResponse,
 )
@@ -234,6 +236,122 @@ class BrokerService:
             market=self.settings.moomoo_market,
             positions=self._dataframe_to_rows(data),
             message="Broker positions retrieved.",
+        )
+
+    def get_orders(self, history: bool = False) -> BrokerOrdersResponse:
+        """注文一覧を取得する。
+
+        `history=False` は当日注文、`history=True` は履歴注文を取得します。どちらも読み取り専用で、
+        注文の作成・変更・キャンセルは行いません。
+        """
+
+        try:
+            sdk = self._load_sdk()
+            trade_ctx = self._create_security_trade_context(sdk)
+            try:
+                if history:
+                    ret, data = trade_ctx.history_order_list_query(
+                        order_market=self._get_trade_market(sdk),
+                        trd_env=self._get_trade_env(sdk),
+                    )
+                else:
+                    ret, data = trade_ctx.order_list_query(
+                        order_market=self._get_trade_market(sdk),
+                        trd_env=self._get_trade_env(sdk),
+                    )
+            finally:
+                trade_ctx.close()
+        except Exception as exc:
+            return BrokerOrdersResponse(
+                status="error",
+                trading_env=self.settings.moomoo_trading_env,
+                market=self.settings.moomoo_market,
+                history=history,
+                orders=[],
+                message=str(exc),
+            )
+
+        if ret != getattr(sdk, "RET_OK", 0):
+            return BrokerOrdersResponse(
+                status="error",
+                trading_env=self.settings.moomoo_trading_env,
+                market=self.settings.moomoo_market,
+                history=history,
+                orders=[],
+                message=str(data),
+            )
+
+        return BrokerOrdersResponse(
+            status="ok",
+            trading_env=self.settings.moomoo_trading_env,
+            market=self.settings.moomoo_market,
+            history=history,
+            orders=self._dataframe_to_rows(data),
+            message="Broker orders retrieved.",
+        )
+
+    def get_executions(self, history: bool = False) -> BrokerExecutionsResponse:
+        """約定一覧を取得する。
+
+        `history=False` は当日約定、`history=True` は履歴約定を取得します。約定確認は
+        自動売買のログ整合性に関わるため、Phase2 の読み取り確認として先に実装します。
+        """
+
+        try:
+            sdk = self._load_sdk()
+            trade_ctx = self._create_security_trade_context(sdk)
+            try:
+                if history:
+                    ret, data = trade_ctx.history_deal_list_query(
+                        deal_market=self._get_trade_market(sdk),
+                        trd_env=self._get_trade_env(sdk),
+                    )
+                else:
+                    ret, data = trade_ctx.deal_list_query(
+                        deal_market=self._get_trade_market(sdk),
+                        trd_env=self._get_trade_env(sdk),
+                    )
+            finally:
+                trade_ctx.close()
+        except Exception as exc:
+            return BrokerExecutionsResponse(
+                status="error",
+                trading_env=self.settings.moomoo_trading_env,
+                market=self.settings.moomoo_market,
+                history=history,
+                executions=[],
+                message=str(exc),
+            )
+
+        if ret != getattr(sdk, "RET_OK", 0):
+            # moomoo のペーパートレードでは約定データ API が未対応の場合がある。
+            # 接続失敗ではないため、Swagger で確認しやすいよう空配列の成功レスポンスに寄せる。
+            if "Paper trading does not support deal data." in str(data):
+                return BrokerExecutionsResponse(
+                    status="ok",
+                    trading_env=self.settings.moomoo_trading_env,
+                    market=self.settings.moomoo_market,
+                    history=history,
+                    executions=[],
+                    message=str(data),
+                )
+
+            return BrokerExecutionsResponse(
+                status="error",
+                trading_env=self.settings.moomoo_trading_env,
+                market=self.settings.moomoo_market,
+                history=history,
+                executions=[],
+                message=str(data),
+            )
+
+        return BrokerExecutionsResponse(
+            status="ok",
+            trading_env=self.settings.moomoo_trading_env,
+            market=self.settings.moomoo_market,
+            history=history,
+            executions=self._dataframe_to_rows(data),
+            message="Broker executions retrieved.",
         )
 
     def _load_sdk(self) -> ModuleType:

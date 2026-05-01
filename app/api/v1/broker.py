@@ -1,9 +1,13 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.core.config import Settings, get_settings
 from app.schemas.broker import (
     BrokerAccountResponse,
     BrokerConnectionResponse,
+    BrokerExecutionsResponse,
+    BrokerOrdersResponse,
     BrokerPositionsResponse,
     BrokerStatusResponse,
 )
@@ -169,6 +173,104 @@ def broker_positions(settings: Settings = Depends(get_settings)) -> BrokerPositi
     """保有ポジション一覧を取得する。"""
 
     result = BrokerService(settings).get_positions()
+    if result.status != "ok":
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
+
+    return result
+
+
+@router.get(
+    "/orders",
+    response_model=BrokerOrdersResponse,
+    summary="注文一覧の取得",
+    description=(
+        "moomoo SDK の order_list_query() または history_order_list_query() を使い、注文一覧を取得します。"
+        "読み取り専用で、注文作成・変更・キャンセルは行いません。"
+    ),
+    responses={
+        503: {
+            "description": "注文一覧を取得できない場合",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "detail": {
+                            "status": "error",
+                            "trading_env": "paper",
+                            "market": "US",
+                            "history": False,
+                            "orders": [],
+                            "message": "order_list_query failed.",
+                        }
+                    }
+                }
+            },
+        }
+    },
+)
+def broker_orders(
+    history: Annotated[
+        bool,
+        Query(
+            description="false の場合は当日注文、true の場合は履歴注文を取得します。",
+            examples=[False],
+        ),
+    ] = False,
+    settings: Settings = Depends(get_settings),
+) -> BrokerOrdersResponse:
+    """注文一覧を取得する。
+
+    Swagger ではまず `history=false` で当日注文を確認し、必要に応じて `history=true` で
+    履歴注文を確認します。
+    """
+
+    result = BrokerService(settings).get_orders(history=history)
+    if result.status != "ok":
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
+
+    return result
+
+
+@router.get(
+    "/executions",
+    response_model=BrokerExecutionsResponse,
+    summary="約定一覧の取得",
+    description=(
+        "moomoo SDK の deal_list_query() または history_deal_list_query() を使い、約定一覧を取得します。"
+        "読み取り専用で、注文送信やポジション変更は行いません。"
+    ),
+    responses={
+        503: {
+            "description": "約定一覧を取得できない場合",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "detail": {
+                            "status": "error",
+                            "trading_env": "paper",
+                            "market": "US",
+                            "history": False,
+                            "executions": [],
+                            "message": "deal_list_query failed.",
+                        }
+                    }
+                }
+            },
+        }
+    },
+)
+def broker_executions(
+    history: Annotated[
+        bool,
+        Query(
+            description="false の場合は当日約定、true の場合は履歴約定を取得します。",
+            examples=[False],
+        ),
+    ] = False,
+    settings: Settings = Depends(get_settings),
+) -> BrokerExecutionsResponse:
+    """約定一覧を取得する。"""
+
+    result = BrokerService(settings).get_executions(history=history)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 

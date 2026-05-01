@@ -135,3 +135,72 @@ class BrokerPositionsResponse(BaseModel):
             }
         }
     )
+
+
+class BrokerOrdersResponse(BaseModel):
+    """注文一覧を表すレスポンス。"""
+
+    status: str = Field(description="取得結果。成功時は ok、失敗時は error。", examples=["ok"])
+    trading_env: str = Field(description="取得対象の取引環境。", examples=["paper"])
+    market: str = Field(description="取得対象の市場。", examples=["US"])
+    history: bool = Field(description="履歴注文を取得したか。false の場合は当日注文。", examples=[False])
+    orders: list[dict[str, Any]] = Field(description="OpenD から取得した注文一覧。")
+    message: str = Field(description="取得処理の補足メッセージ。", examples=["Broker orders retrieved."])
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "status": "ok",
+                "trading_env": "paper",
+                "market": "US",
+                "history": False,
+                "orders": [
+                    {
+                        "order_id": "123456789",
+                        "code": "US.AAPL",
+                        "stock_name": "Apple",
+                        "trd_side": "BUY",
+                        "order_type": "NORMAL",
+                        "order_status": "SUBMITTED",
+                        "qty": 10,
+                        "price": 250.0,
+                    }
+                ],
+                "message": "Broker orders retrieved.",
+            }
+        }
+    )
+
+
+class BrokerExecutionsResponse(BaseModel):
+    """約定一覧を表すレスポンス。"""
+
+    status: str = Field(description="取得結果。成功時は ok、失敗時は error。", examples=["ok"])
+    trading_env: str = Field(description="取得対象の取引環境。", examples=["paper"])
+    market: str = Field(description="取得対象の市場。", examples=["US"])
+    history: bool = Field(description="履歴約定を取得したか。false の場合は当日約定。", examples=[False])
+    executions: list[dict[str, Any]] = Field(description="OpenD から取得した約定一覧。")
+    message: str = Field(description="取得処理の補足メッセージ。", examples=["Broker executions retrieved."])
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "status": "ok",
+                "trading_env": "paper",
+                "market": "US",
+                "history": False,
+                "executions": [
+                    {
+                        "deal_id": "987654321",
+                        "order_id": "123456789",
+                        "code": "US.AAPL",
+                        "stock_name": "Apple",
+                        "trd_side": "BUY",
+                        "qty": 10,
+                        "price": 250.0,
+                    }
+                ],
+                "message": "Broker executions retrieved.",
+            }
+        }
+    )
