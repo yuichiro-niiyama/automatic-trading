@@ -322,7 +322,7 @@ def test_broker_service_returns_error_for_unsupported_order_type() -> None:
     )
 
     assert result.status == "error"
-    assert "Unsupported order type" in result.message
+    assert "not allowed by configuration" in result.message
 
 
 def test_broker_service_checks_order_types() -> None:
@@ -340,3 +340,40 @@ def test_broker_service_checks_order_types() -> None:
     assert result.checks[0].supported is True
     assert result.checks[1].order_type == "UNKNOWN_TYPE"
     assert result.checks[1].supported is False
+
+
+def test_broker_service_rejects_disallowed_order_type_by_config() -> None:
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_OPEND_HOST="127.0.0.1",
+        MOOMOO_OPEND_PORT=11111,
+        MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
+    )
+
+    result = BrokerService(settings, sdk=DummySdk).get_trading_info(  # type: ignore[arg-type]
+        symbol="US.AAPL",
+        order_type="MARKET",
+        price=250.0,
+    )
+
+    assert result.status == "error"
+    assert "not allowed by configuration" in result.message
+
+
+def test_broker_service_order_types_default_uses_allowed_list() -> None:
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_OPEND_HOST="127.0.0.1",
+        MOOMOO_OPEND_PORT=11111,
+        MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
+    )
+
+    result = BrokerService(settings, sdk=DummySdk).check_order_types(  # type: ignore[arg-type]
+        symbol="US.AAPL",
+        price=250.0,
+    )
+
+    assert result.allowed_order_types == ["NORMAL"]
+    assert len(result.checks) == 1
+    assert result.checks[0].order_type == "NORMAL"
+    assert result.checks[0].supported is True

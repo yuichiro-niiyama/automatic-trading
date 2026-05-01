@@ -468,12 +468,26 @@ class BrokerService:
     def get_trading_info(self, symbol: str, order_type: str, price: float) -> BrokerTradingInfoResponse:
         """指定銘柄・注文種別の取引可能数量情報を取得する。"""
 
+        normalized_order_type = order_type.upper()
+        allowed_order_types = self._get_allowed_order_types()
+        if normalized_order_type not in allowed_order_types:
+            return BrokerTradingInfoResponse(
+                status="error",
+                trading_env=self.settings.moomoo_trading_env,
+                market=self.settings.moomoo_market,
+                symbol=symbol,
+                order_type=normalized_order_type,
+                price=price,
+                rows=[],
+                message=f"Order type is not allowed by configuration: {normalized_order_type}",
+            )
+
         try:
             sdk = self._load_sdk()
             trade_ctx = self._create_security_trade_context(sdk)
             try:
                 ret, data = trade_ctx.acctradinginfo_query(
-                    order_type=self._get_order_type(sdk, order_type),
+                    order_type=self._get_order_type(sdk, normalized_order_type),
                     code=symbol,
                     price=price,
                     trd_env=self._get_trade_env(sdk),
@@ -486,7 +500,7 @@ class BrokerService:
                 trading_env=self.settings.moomoo_trading_env,
                 market=self.settings.moomoo_market,
                 symbol=symbol,
-                order_type=order_type,
+                order_type=normalized_order_type,
                 price=price,
                 rows=[],
                 message=str(exc),
@@ -498,7 +512,7 @@ class BrokerService:
                 trading_env=self.settings.moomoo_trading_env,
                 market=self.settings.moomoo_market,
                 symbol=symbol,
-                order_type=order_type,
+                order_type=normalized_order_type,
                 price=price,
                 rows=[],
                 message=str(data),
@@ -509,7 +523,7 @@ class BrokerService:
             trading_env=self.settings.moomoo_trading_env,
             market=self.settings.moomoo_market,
             symbol=symbol,
-            order_type=order_type,
+            order_type=normalized_order_type,
             price=price,
             rows=self._dataframe_to_rows(data),
             message="Broker trading info retrieved.",
@@ -523,7 +537,8 @@ class BrokerService:
     ) -> BrokerOrderTypesResponse:
         """注文種別の利用可否を確認する。"""
 
-        target_order_types = order_types or ["NORMAL", "MARKET"]
+        allowed_order_types = self._get_allowed_order_types()
+        target_order_types = [item.upper() for item in order_types] if order_types else allowed_order_types
         checks: list[BrokerOrderTypeCheck] = []
 
         try:
@@ -531,6 +546,16 @@ class BrokerService:
             trade_ctx = self._create_security_trade_context(sdk)
             try:
                 for order_type in target_order_types:
+                    if order_type not in allowed_order_types:
+                        checks.append(
+                            BrokerOrderTypeCheck(
+                                order_type=order_type,
+                                supported=False,
+                                message=f"Order type is not allowed by configuration: {order_type}",
+                            )
+                        )
+                        continue
+
                     try:
                         order_type_enum = self._get_order_type(sdk, order_type)
                     except ValueError as exc:
@@ -561,6 +586,7 @@ class BrokerService:
             market=self.settings.moomoo_market,
             symbol=symbol,
             price=price,
+            allowed_order_types=allowed_order_types,
             checks=checks,
             message="Order type checks completed.",
         )
@@ -625,6 +651,13 @@ class BrokerService:
         if not hasattr(sdk.OrderType, normalized):
             raise ValueError(f"Unsupported order type: {order_type}")
         return getattr(sdk.OrderType, normalized)
+
+    def _get_allowed_order_types(self) -> list[str]:
+        """設定値から許可注文種別リストを生成する。"""
+
+        raw_value = self.settings.moomoo_allowed_order_types
+        parsed = [item.strip().upper() for item in raw_value.split(",") if item.strip()]
+        return parsed or ["NORMAL"]
 
     def _dataframe_to_rows(self, data: Any) -> list[dict[str, Any]]:
         """SDK の DataFrame 風データを API レスポンス用の行リストへ変換する。"""

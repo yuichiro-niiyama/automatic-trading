@@ -294,6 +294,7 @@ class BrokerOrderTypesResponse(BaseModel):
     market: str = Field(description="確認対象の市場。", examples=["US"])
     symbol: str = Field(description="確認対象銘柄。", examples=["US.AAPL"])
     price: float = Field(description="確認時に利用する価格。", examples=[250.0])
+    allowed_order_types: list[str] = Field(description="設定上、利用を許可している注文種別。")
     checks: list[BrokerOrderTypeCheck] = Field(description="注文種別ごとの確認結果。")
     message: str = Field(description="処理全体の補足メッセージ。", examples=["Order type checks completed."])
 
@@ -305,6 +306,7 @@ class BrokerOrderTypesResponse(BaseModel):
                 "market": "US",
                 "symbol": "US.AAPL",
                 "price": 250.0,
+                "allowed_order_types": ["NORMAL", "MARKET"],
                 "checks": [
                     {"order_type": "NORMAL", "supported": True, "message": "ok"},
                     {"order_type": "MARKET", "supported": False, "message": "unsupported in current environment"},

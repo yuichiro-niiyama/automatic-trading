@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     moomoo_trading_env: str = Field(default="paper", alias="MOOMOO_TRADING_ENV")
     moomoo_market: str = Field(default="US", alias="MOOMOO_MARKET")
     moomoo_security_firm: str = Field(default="FUTUINC", alias="MOOMOO_SECURITY_FIRM")
+    moomoo_allowed_order_types: str = Field(default="NORMAL,MARKET", alias="MOOMOO_ALLOWED_ORDER_TYPES")
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
