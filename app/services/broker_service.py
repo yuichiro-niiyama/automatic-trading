@@ -91,7 +91,7 @@ class BrokerService:
                 port=port,
                 trading_env=self.settings.moomoo_trading_env,
                 market=self.settings.moomoo_market,
-                message=f"moomoo SDK connection failed: {exc}",
+                message=self._build_sdk_error_message("get_global_state", exc),
             )
 
         if ret != getattr(sdk, "RET_OK", 0):
@@ -138,7 +138,12 @@ class BrokerService:
                 # スナップショット取得だけでも SDK 接続は明示的に閉じる。
                 quote_ctx.close()
         except Exception as exc:
-            return MarketSnapshotResponse(status="error", symbols=symbols, rows=[], message=str(exc))
+            return MarketSnapshotResponse(
+                status="error",
+                symbols=symbols,
+                rows=[],
+                message=self._build_sdk_error_message("get_market_snapshot", exc),
+            )
 
         if ret != getattr(sdk, "RET_OK", 0):
             return MarketSnapshotResponse(status="error", symbols=symbols, rows=[], message=str(data))
@@ -188,7 +193,7 @@ class BrokerService:
                 market=self.settings.moomoo_market,
                 accounts=[],
                 funds=[],
-                message=str(exc),
+                message=self._build_sdk_error_message("get_account_information", exc),
             )
 
         return BrokerAccountResponse(
@@ -222,7 +227,7 @@ class BrokerService:
                 trading_env=self.settings.moomoo_trading_env,
                 market=self.settings.moomoo_market,
                 positions=[],
-                message=str(exc),
+                message=self._build_sdk_error_message("get_positions", exc),
             )
 
         if ret != getattr(sdk, "RET_OK", 0):
@@ -272,7 +277,7 @@ class BrokerService:
                 market=self.settings.moomoo_market,
                 history=history,
                 orders=[],
-                message=str(exc),
+                message=self._build_sdk_error_message("get_orders", exc),
             )
 
         if ret != getattr(sdk, "RET_OK", 0):
@@ -324,7 +329,7 @@ class BrokerService:
                 market=self.settings.moomoo_market,
                 history=history,
                 executions=[],
-                message=str(exc),
+                message=self._build_sdk_error_message("get_executions", exc),
             )
 
         if ret != getattr(sdk, "RET_OK", 0):
@@ -381,7 +386,7 @@ class BrokerService:
                 available_acc_types=[],
                 account_count=0,
                 accounts=[],
-                message=str(exc),
+                message=self._build_sdk_error_message("get_permissions", exc),
             )
 
         if ret != getattr(sdk, "RET_OK", 0):
@@ -436,7 +441,14 @@ class BrokerService:
             finally:
                 quote_ctx.close()
         except Exception as exc:
-            return MarketCandlesResponse(status="error", symbol=symbol, ktype=ktype, count=count, rows=[], message=str(exc))
+            return MarketCandlesResponse(
+                status="error",
+                symbol=symbol,
+                ktype=ktype,
+                count=count,
+                rows=[],
+                message=self._build_sdk_error_message("request_history_kline", exc),
+            )
 
         # SDK バージョン差分で戻り値が (ret, data) / (ret, data, page_req_key) の両方あるため吸収する。
         if isinstance(ret_payload, tuple) and len(ret_payload) >= 2:
@@ -503,7 +515,7 @@ class BrokerService:
                 order_type=normalized_order_type,
                 price=price,
                 rows=[],
-                message=str(exc),
+                message=self._build_sdk_error_message("acctradinginfo_query", exc),
             )
 
         if ret != getattr(sdk, "RET_OK", 0):
@@ -578,7 +590,13 @@ class BrokerService:
             finally:
                 trade_ctx.close()
         except Exception as exc:
-            checks.append(BrokerOrderTypeCheck(order_type="*", supported=False, message=str(exc)))
+            checks.append(
+                BrokerOrderTypeCheck(
+                    order_type="*",
+                    supported=False,
+                    message=self._build_sdk_error_message("check_order_types", exc),
+                )
+            )
 
         return BrokerOrderTypesResponse(
             status="ok",
@@ -665,6 +683,27 @@ class BrokerService:
 
         parsed = [item.strip().upper() for item in raw_value.split(",") if item.strip()]
         return parsed or ["NORMAL"]
+
+    def _build_sdk_error_message(self, action: str, exc: Exception) -> str:
+        """SDK 呼び出し失敗時のメッセージを種別ごとに整形する。
+
+        タイムアウト・接続拒否・切断を判別できるようにし、運用時の切り分けを容易にします。
+        """
+
+        detail = str(exc) or exc.__class__.__name__
+
+        if isinstance(exc, (TimeoutError, socket.timeout)):
+            return f"{action} failed: timeout while waiting for OpenD response. detail={detail}"
+
+        if isinstance(exc, OSError):
+            if getattr(exc, "errno", None) in {54, 61, 104, 111}:
+                return f"{action} failed: OpenD connection was closed or refused. detail={detail}"
+            return f"{action} failed: OpenD network error. detail={detail}"
+
+        if isinstance(exc, ConnectionError):
+            return f"{action} failed: OpenD connection error. detail={detail}"
+
+        return f"{action} failed: {detail}"
 
     def _dataframe_to_rows(self, data: Any) -> list[dict[str, Any]]:
         """SDK の DataFrame 風データを API レスポンス用の行リストへ変換する。"""

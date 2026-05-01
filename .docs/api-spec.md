@@ -22,6 +22,7 @@ GET /api/broker/connection
 - moomoo Python SDK 経由で OpenD に接続し、`get_global_state()` を確認する。
 - `qot_logined`、`trd_logined`、OpenD バージョン、プログラム状態を返す。
 - この API は注文送信を行わない。
+- 失敗時メッセージは `timeout while waiting for OpenD response` / `OpenD connection was closed or refused` など原因分類つきで返す。
 
 GET /api/broker/account
 

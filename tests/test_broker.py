@@ -170,6 +170,24 @@ class UnsupportedDealSdk(DummySdk):
     OpenSecTradeContext = UnsupportedDealTradeContext
 
 
+class TimeoutQuoteContext(DummyQuoteContext):
+    def get_global_state(self) -> tuple[int, dict[str, object]]:
+        raise TimeoutError("timed out")
+
+
+class TimeoutSdk(DummySdk):
+    OpenQuoteContext = TimeoutQuoteContext
+
+
+class DisconnectedTradeContext(DummyTradeContext):
+    def position_list_query(self, position_market: str, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+        raise ConnectionResetError(54, "connection reset by peer")
+
+
+class DisconnectedSdk(DummySdk):
+    OpenSecTradeContext = DisconnectedTradeContext
+
+
 def test_broker_service_checks_sdk_connection() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
@@ -180,6 +198,15 @@ def test_broker_service_checks_sdk_connection() -> None:
     assert result.trd_logined is False
     assert result.server_version == "100"
     assert result.program_status == "READY"
+
+
+def test_broker_service_returns_timeout_message_on_sdk_connection() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=TimeoutSdk).check_sdk_connection()  # type: ignore[arg-type]
+
+    assert result.status == "error"
+    assert "timeout while waiting for OpenD response" in result.message
 
 
 def test_broker_service_gets_market_snapshot() -> None:
@@ -217,6 +244,15 @@ def test_broker_service_gets_positions() -> None:
 
     assert result.status == "ok"
     assert result.positions == [{"code": "US.AAPL", "qty": 10}]
+
+
+def test_broker_service_returns_disconnect_message_on_positions() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DisconnectedSdk).get_positions()  # type: ignore[arg-type]
+
+    assert result.status == "error"
+    assert "OpenD connection was closed or refused" in result.message
 
 
 def test_broker_service_gets_orders() -> None:
