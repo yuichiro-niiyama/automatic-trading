@@ -1,7 +1,9 @@
 autoflush
+FUTUINC
 healthcheck
 isready
 moomoo
+OPEND
 psycopg
 Pydantic
 pysqlite

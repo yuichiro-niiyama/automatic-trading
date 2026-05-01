@@ -15,9 +15,11 @@ services:
         ports:
             - "8000:8000"
         volumes:
+            # 開発中のアプリ・マイグレーション・テストをコンテナへ反映します。
             - ./app:/app/app
             - ./alembic:/app/alembic
             - ./alembic.ini:/app/alembic.ini
+            - ./tests:/app/tests
         depends_on:
             db:
                 condition: service_healthy

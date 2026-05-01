@@ -72,8 +72,46 @@ class DummyQuoteContext:
 
 
 class DummySdk:
+    class TrdEnv:
+        REAL = "REAL"
+        SIMULATE = "SIMULATE"
+
+    class TrdMarket:
+        US = "US"
+
+    class SecurityFirm:
+        FUTUINC = "FUTUINC"
+
     RET_OK = 0
     OpenQuoteContext = DummyQuoteContext
+    OpenSecTradeContext = None
+
+
+class DummyTradeContext:
+    def __init__(self, filter_trdmarket: str, host: str, port: int, security_firm: str) -> None:
+        self.filter_trdmarket = filter_trdmarket
+        self.host = host
+        self.port = port
+        self.security_firm = security_firm
+        self.closed = False
+
+    def get_acc_list(self) -> tuple[int, list[dict[str, object]]]:
+        return 0, [{"acc_id": 1, "trd_env": "SIMULATE", "trdmarket_auth": ["US"]}]
+
+    def accinfo_query(self, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+        assert trd_env == "SIMULATE"
+        return 0, [{"power": 100000.0, "cash": 100000.0}]
+
+    def position_list_query(self, position_market: str, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+        assert position_market == "US"
+        assert trd_env == "SIMULATE"
+        return 0, [{"code": "US.AAPL", "qty": 10}]
+
+    def close(self) -> None:
+        self.closed = True
+
+
+DummySdk.OpenSecTradeContext = DummyTradeContext
 
 
 def test_broker_service_checks_sdk_connection() -> None:
@@ -104,3 +142,22 @@ def test_broker_service_normalizes_nan_values() -> None:
     result = service._normalize_payload({"value": float("nan")})
 
     assert result == {"value": None}
+
+
+def test_broker_service_gets_account_information() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DummySdk).get_account_information()  # type: ignore[arg-type]
+
+    assert result.status == "ok"
+    assert result.accounts == [{"acc_id": 1, "trd_env": "SIMULATE", "trdmarket_auth": ["US"]}]
+    assert result.funds == [{"power": 100000.0, "cash": 100000.0}]
+
+
+def test_broker_service_gets_positions() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DummySdk).get_positions()  # type: ignore[arg-type]
+
+    assert result.status == "ok"
+    assert result.positions == [{"code": "US.AAPL", "qty": 10}]

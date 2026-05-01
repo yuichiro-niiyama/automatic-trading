@@ -24,8 +24,18 @@ GET /api/broker/connection
 - この API は注文送信を行わない。
 
 GET /api/broker/account
+
+- 口座一覧、取引権限、資金情報を取得する。
+- `get_acc_list()` と `accinfo_query()` を利用する。
+- 読み取り専用で、取引パスワードの unlock や注文送信は行わない。
+
 GET /api/broker/permissions
 GET /api/broker/positions
+
+- 現在の保有ポジション一覧を取得する。
+- `position_list_query()` を利用する。
+- 読み取り専用で、注文送信やポジション変更は行わない。
+
 GET /api/broker/orders
 GET /api/broker/executions
 

@@ -65,3 +65,73 @@ class BrokerConnectionResponse(BaseModel):
             }
         }
     )
+
+
+class BrokerAccountResponse(BaseModel):
+    """口座一覧と資金情報を表すレスポンス。"""
+
+    status: str = Field(description="取得結果。成功時は ok、失敗時は error。", examples=["ok"])
+    trading_env: str = Field(description="取得対象の取引環境。", examples=["paper"])
+    market: str = Field(description="取得対象の市場。", examples=["US"])
+    accounts: list[dict[str, Any]] = Field(description="OpenD から取得した口座一覧。")
+    funds: list[dict[str, Any]] = Field(description="OpenD から取得した資金情報。")
+    message: str = Field(description="取得処理の補足メッセージ。", examples=["Broker account information retrieved."])
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "status": "ok",
+                "trading_env": "paper",
+                "market": "US",
+                "accounts": [
+                    {
+                        "acc_id": 12345678,
+                        "trd_env": "SIMULATE",
+                        "acc_type": "MARGIN",
+                        "trdmarket_auth": ["US"],
+                        "acc_status": "ACTIVE",
+                    }
+                ],
+                "funds": [
+                    {
+                        "power": 100000.0,
+                        "total_assets": 100000.0,
+                        "cash": 100000.0,
+                        "market_val": 0.0,
+                    }
+                ],
+                "message": "Broker account information retrieved.",
+            }
+        }
+    )
+
+
+class BrokerPositionsResponse(BaseModel):
+    """保有ポジション一覧を表すレスポンス。"""
+
+    status: str = Field(description="取得結果。成功時は ok、失敗時は error。", examples=["ok"])
+    trading_env: str = Field(description="取得対象の取引環境。", examples=["paper"])
+    market: str = Field(description="取得対象の市場。", examples=["US"])
+    positions: list[dict[str, Any]] = Field(description="OpenD から取得したポジション一覧。")
+    message: str = Field(description="取得処理の補足メッセージ。", examples=["Broker positions retrieved."])
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "status": "ok",
+                "trading_env": "paper",
+                "market": "US",
+                "positions": [
+                    {
+                        "code": "US.AAPL",
+                        "stock_name": "Apple",
+                        "qty": 10,
+                        "cost_price": 250.0,
+                        "market_val": 2713.5,
+                        "pl_val": 213.5,
+                    }
+                ],
+                "message": "Broker positions retrieved.",
+            }
+        }
+    )

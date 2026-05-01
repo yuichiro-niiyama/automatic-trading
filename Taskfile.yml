@@ -33,4 +33,5 @@ tasks:
 
     test:
         desc: pytestを実行します。
-        cmd: docker compose exec api pytest -q
+        # `python -m pytest` で実行し、コンテナ内でも import パスを安定させます。
+        cmd: docker compose exec api python -m pytest -q

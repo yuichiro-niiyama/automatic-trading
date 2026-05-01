@@ -5,7 +5,12 @@ from types import ModuleType
 from typing import Any
 
 from app.core.config import Settings
-from app.schemas.broker import BrokerConnectionResponse, BrokerStatusResponse
+from app.schemas.broker import (
+    BrokerAccountResponse,
+    BrokerConnectionResponse,
+    BrokerPositionsResponse,
+    BrokerStatusResponse,
+)
 from app.schemas.market import MarketSnapshotResponse
 
 
@@ -135,6 +140,102 @@ class BrokerService:
         rows = self._dataframe_to_rows(data)
         return MarketSnapshotResponse(status="ok", symbols=symbols, rows=rows, message="Market snapshot retrieved.")
 
+    def get_account_information(self) -> BrokerAccountResponse:
+        """口座一覧と資金情報を取得する。
+
+        `get_acc_list()` と `accinfo_query()` は読み取り系 API です。取引パスワードの unlock や
+        注文送信は行わず、Phase2 では口座・権限・資金状態の確認だけに使います。
+        """
+
+        try:
+            sdk = self._load_sdk()
+            trade_ctx = self._create_security_trade_context(sdk)
+            try:
+                ret_accounts, account_data = trade_ctx.get_acc_list()
+                if ret_accounts != getattr(sdk, "RET_OK", 0):
+                    return BrokerAccountResponse(
+                        status="error",
+                        trading_env=self.settings.moomoo_trading_env,
+                        market=self.settings.moomoo_market,
+                        accounts=[],
+                        funds=[],
+                        message=str(account_data),
+                    )
+
+                ret_funds, fund_data = trade_ctx.accinfo_query(trd_env=self._get_trade_env(sdk))
+                if ret_funds != getattr(sdk, "RET_OK", 0):
+                    return BrokerAccountResponse(
+                        status="error",
+                        trading_env=self.settings.moomoo_trading_env,
+                        market=self.settings.moomoo_market,
+                        accounts=self._dataframe_to_rows(account_data),
+                        funds=[],
+                        message=str(fund_data),
+                    )
+            finally:
+                # 取引コンテキストも接続数を消費するため、読み取りだけでも必ず閉じる。
+                trade_ctx.close()
+        except Exception as exc:
+            return BrokerAccountResponse(
+                status="error",
+                trading_env=self.settings.moomoo_trading_env,
+                market=self.settings.moomoo_market,
+                accounts=[],
+                funds=[],
+                message=str(exc),
+            )
+
+        return BrokerAccountResponse(
+            status="ok",
+            trading_env=self.settings.moomoo_trading_env,
+            market=self.settings.moomoo_market,
+            accounts=self._dataframe_to_rows(account_data),
+            funds=self._dataframe_to_rows(fund_data),
+            message="Broker account information retrieved.",
+        )
+
+    def get_positions(self) -> BrokerPositionsResponse:
+        """保有ポジション一覧を取得する。
+
+        実売買・ペーパートレードのどちらでも、現在の保有状況を確認するための読み取り API です。
+        """
+
+        try:
+            sdk = self._load_sdk()
+            trade_ctx = self._create_security_trade_context(sdk)
+            try:
+                ret, data = trade_ctx.position_list_query(
+                    position_market=self._get_trade_market(sdk),
+                    trd_env=self._get_trade_env(sdk),
+                )
+            finally:
+                trade_ctx.close()
+        except Exception as exc:
+            return BrokerPositionsResponse(
+                status="error",
+                trading_env=self.settings.moomoo_trading_env,
+                market=self.settings.moomoo_market,
+                positions=[],
+                message=str(exc),
+            )
+
+        if ret != getattr(sdk, "RET_OK", 0):
+            return BrokerPositionsResponse(
+                status="error",
+                trading_env=self.settings.moomoo_trading_env,
+                market=self.settings.moomoo_market,
+                positions=[],
+                message=str(data),
+            )
+
+        return BrokerPositionsResponse(
+            status="ok",
+            trading_env=self.settings.moomoo_trading_env,
+            market=self.settings.moomoo_market,
+            positions=self._dataframe_to_rows(data),
+            message="Broker positions retrieved.",
+        )
+
     def _load_sdk(self) -> ModuleType:
         """moomoo SDK を読み込む。
 
@@ -148,6 +249,39 @@ class BrokerService:
             return importlib.import_module("moomoo")
         except ImportError as exc:
             raise RuntimeError("moomoo-api package is not installed.") from exc
+
+    def _create_security_trade_context(self, sdk: ModuleType) -> Any:
+        """株式・ETF 用の取引コンテキストを作成する。
+
+        このコンテキストは口座・資金・ポジションなどの読み取りにも利用します。
+        """
+
+        return sdk.OpenSecTradeContext(
+            filter_trdmarket=self._get_trade_market(sdk),
+            host=self.settings.moomoo_opend_host,
+            port=self.settings.moomoo_opend_port,
+            security_firm=self._get_security_firm(sdk),
+        )
+
+    def _get_trade_env(self, sdk: ModuleType) -> Any:
+        """設定値から moomoo SDK の取引環境定数へ変換する。"""
+
+        trading_env = self.settings.moomoo_trading_env.lower()
+        if trading_env in {"real", "live"}:
+            return sdk.TrdEnv.REAL
+        return sdk.TrdEnv.SIMULATE
+
+    def _get_trade_market(self, sdk: ModuleType) -> Any:
+        """設定値から moomoo SDK の市場定数へ変換する。"""
+
+        market = self.settings.moomoo_market.upper()
+        return getattr(sdk.TrdMarket, market, sdk.TrdMarket.US)
+
+    def _get_security_firm(self, sdk: ModuleType) -> Any:
+        """設定値から moomoo SDK の証券会社定数へ変換する。"""
+
+        security_firm = self.settings.moomoo_security_firm.upper()
+        return getattr(sdk.SecurityFirm, security_firm, sdk.SecurityFirm.FUTUINC)
 
     def _dataframe_to_rows(self, data: Any) -> list[dict[str, Any]]:
         """SDK の DataFrame 風データを API レスポンス用の行リストへ変換する。"""
