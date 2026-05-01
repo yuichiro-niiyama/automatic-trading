@@ -16,19 +16,16 @@ tasks:
             - docker compose up -d
 
     build:
-        desc: dockerコンテナをビルドします。
-        # 通常はローカルキャッシュを優先し、Docker Hub へのメタデータ取得失敗を避けます。
+        desc: dockerコンテナをビルドします。通常はローカルキャッシュを優先し、Docker Hub へのメタデータ取得失敗を避けます。
         cmd: docker compose build --pull=false
 
     rebuild:
-        desc: dockerコンテナをキャッシュなしで再ビルドします。
-        # ベースイメージや依存関係を完全に取り直したい場合だけ使用します。
+        desc: dockerコンテナをキャッシュなしで再ビルドします。ベースイメージや依存関係を完全に取り直したい場合だけ使用します。
         cmd: docker compose build --no-cache
 
     init:
-        desc: 初期化を行います。
+        desc: 初期化を行います。初期化時は依存関係やDockerfileの変更も反映するため、明示的にビルドします。
         cmds:
-            # 初期化時は依存関係やDockerfileの変更も反映するため、明示的にビルドします。
             - task build
             - task up
             - task migrate
@@ -38,6 +35,5 @@ tasks:
         cmd: docker compose exec api alembic upgrade head
 
     test:
-        desc: pytestを実行します。
-        # `python -m pytest` で実行し、コンテナ内でも import パスを安定させます。
+        desc: pytestを実行します。`python -m pytest` で実行し、コンテナ内でも import パスを安定させます。
         cmd: docker compose exec api python -m pytest -q
