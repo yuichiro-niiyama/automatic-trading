@@ -8,6 +8,7 @@ from app.schemas.broker import (
     BrokerConnectionResponse,
     BrokerExecutionsResponse,
     BrokerOrdersResponse,
+    BrokerPermissionsResponse,
     BrokerPositionsResponse,
     BrokerStatusResponse,
 )
@@ -271,6 +272,46 @@ def broker_executions(
     """約定一覧を取得する。"""
 
     result = BrokerService(settings).get_executions(history=history)
+    if result.status != "ok":
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
+
+    return result
+
+
+@router.get(
+    "/permissions",
+    response_model=BrokerPermissionsResponse,
+    summary="口座権限の要約取得",
+    description=(
+        "moomoo SDK の get_acc_list() を使って口座権限を要約します。"
+        "利用可能市場、口座種別、口座件数を確認できます。読み取り専用です。"
+    ),
+    responses={
+        503: {
+            "description": "権限情報を取得できない場合",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "detail": {
+                            "status": "error",
+                            "trading_env": "paper",
+                            "market": "US",
+                            "available_markets": [],
+                            "available_acc_types": [],
+                            "account_count": 0,
+                            "accounts": [],
+                            "message": "No trading account is available.",
+                        }
+                    }
+                }
+            },
+        }
+    },
+)
+def broker_permissions(settings: Settings = Depends(get_settings)) -> BrokerPermissionsResponse:
+    """口座権限の要約情報を取得する。"""
+
+    result = BrokerService(settings).get_permissions()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 

@@ -204,3 +204,39 @@ class BrokerExecutionsResponse(BaseModel):
             }
         }
     )
+
+
+class BrokerPermissionsResponse(BaseModel):
+    """口座権限の要約情報を表すレスポンス。"""
+
+    status: str = Field(description="取得結果。成功時は ok、失敗時は error。", examples=["ok"])
+    trading_env: str = Field(description="取得対象の取引環境。", examples=["paper"])
+    market: str = Field(description="主対象市場。", examples=["US"])
+    available_markets: list[str] = Field(description="口座が持つ取引市場権限。")
+    available_acc_types: list[str] = Field(description="利用可能な口座種別。")
+    account_count: int = Field(description="取得できた口座数。", examples=[1])
+    accounts: list[dict[str, Any]] = Field(description="OpenD から取得した口座一覧。")
+    message: str = Field(description="取得処理の補足メッセージ。", examples=["Broker permissions retrieved."])
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "status": "ok",
+                "trading_env": "paper",
+                "market": "US",
+                "available_markets": ["US"],
+                "available_acc_types": ["MARGIN"],
+                "account_count": 1,
+                "accounts": [
+                    {
+                        "acc_id": 12345678,
+                        "trd_env": "SIMULATE",
+                        "acc_type": "MARGIN",
+                        "trdmarket_auth": ["US"],
+                        "acc_status": "ACTIVE",
+                    }
+                ],
+                "message": "Broker permissions retrieved.",
+            }
+        }
+    )

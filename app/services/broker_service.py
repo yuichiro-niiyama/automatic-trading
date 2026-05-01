@@ -10,10 +10,11 @@ from app.schemas.broker import (
     BrokerConnectionResponse,
     BrokerExecutionsResponse,
     BrokerOrdersResponse,
+    BrokerPermissionsResponse,
     BrokerPositionsResponse,
     BrokerStatusResponse,
 )
-from app.schemas.market import MarketSnapshotResponse
+from app.schemas.market import MarketCandlesResponse, MarketSnapshotResponse
 
 
 class BrokerService:
@@ -354,6 +355,113 @@ class BrokerService:
             message="Broker executions retrieved.",
         )
 
+    def get_permissions(self) -> BrokerPermissionsResponse:
+        """口座権限を要約して取得する。
+
+        `get_acc_list()` の結果から市場権限や口座種別を抽出し、運用前チェックに使える
+        形で返します。注文送信などの副作用はありません。
+        """
+
+        try:
+            sdk = self._load_sdk()
+            trade_ctx = self._create_security_trade_context(sdk)
+            try:
+                ret, data = trade_ctx.get_acc_list()
+            finally:
+                trade_ctx.close()
+        except Exception as exc:
+            return BrokerPermissionsResponse(
+                status="error",
+                trading_env=self.settings.moomoo_trading_env,
+                market=self.settings.moomoo_market,
+                available_markets=[],
+                available_acc_types=[],
+                account_count=0,
+                accounts=[],
+                message=str(exc),
+            )
+
+        if ret != getattr(sdk, "RET_OK", 0):
+            return BrokerPermissionsResponse(
+                status="error",
+                trading_env=self.settings.moomoo_trading_env,
+                market=self.settings.moomoo_market,
+                available_markets=[],
+                available_acc_types=[],
+                account_count=0,
+                accounts=[],
+                message=str(data),
+            )
+
+        accounts = self._dataframe_to_rows(data)
+        market_set: set[str] = set()
+        acc_type_set: set[str] = set()
+        for account in accounts:
+            for market in account.get("trdmarket_auth", []) or []:
+                market_set.add(str(market))
+            acc_type = account.get("acc_type")
+            if acc_type:
+                acc_type_set.add(str(acc_type))
+
+        return BrokerPermissionsResponse(
+            status="ok",
+            trading_env=self.settings.moomoo_trading_env,
+            market=self.settings.moomoo_market,
+            available_markets=sorted(market_set),
+            available_acc_types=sorted(acc_type_set),
+            account_count=len(accounts),
+            accounts=accounts,
+            message="Broker permissions retrieved.",
+        )
+
+    def get_market_candles(self, symbol: str, ktype: str, count: int) -> MarketCandlesResponse:
+        """指定銘柄の履歴ローソク足を取得する。
+
+        OpenD の `request_history_kline()` を利用し、最新側から `count` 件を返します。
+        """
+
+        try:
+            sdk = self._load_sdk()
+            quote_ctx = sdk.OpenQuoteContext(host=self.settings.moomoo_opend_host, port=self.settings.moomoo_opend_port)
+            try:
+                ret_payload = quote_ctx.request_history_kline(
+                    code=symbol,
+                    ktype=self._get_kline_type(sdk, ktype),
+                    max_count=count,
+                    extended_time=True,
+                )
+            finally:
+                quote_ctx.close()
+        except Exception as exc:
+            return MarketCandlesResponse(status="error", symbol=symbol, ktype=ktype, count=count, rows=[], message=str(exc))
+
+        # SDK バージョン差分で戻り値が (ret, data) / (ret, data, page_req_key) の両方あるため吸収する。
+        if isinstance(ret_payload, tuple) and len(ret_payload) >= 2:
+            ret = ret_payload[0]
+            data = ret_payload[1]
+        else:
+            return MarketCandlesResponse(
+                status="error",
+                symbol=symbol,
+                ktype=ktype,
+                count=count,
+                rows=[],
+                message=f"Unexpected response: {ret_payload}",
+            )
+
+        if ret != getattr(sdk, "RET_OK", 0):
+            return MarketCandlesResponse(status="error", symbol=symbol, ktype=ktype, count=count, rows=[], message=str(data))
+
+        rows = self._dataframe_to_rows(data)
+        return MarketCandlesResponse(
+            status="ok",
+            symbol=symbol,
+            ktype=ktype,
+            count=count,
+            rows=rows,
+            message="Market candles retrieved.",
+        )
+
     def _load_sdk(self) -> ModuleType:
         """moomoo SDK を読み込む。
 
@@ -400,6 +508,12 @@ class BrokerService:
 
         security_firm = self.settings.moomoo_security_firm.upper()
         return getattr(sdk.SecurityFirm, security_firm, sdk.SecurityFirm.FUTUINC)
+
+    def _get_kline_type(self, sdk: ModuleType, ktype: str) -> Any:
+        """文字列で受けた足種別を SDK の `KLType` 定数へ変換する。"""
+
+        normalized = ktype.upper()
+        return getattr(sdk.KLType, normalized, sdk.KLType.K_1M)
 
     def _dataframe_to_rows(self, data: Any) -> list[dict[str, Any]]:
         """SDK の DataFrame 風データを API レスポンス用の行リストへ変換する。"""

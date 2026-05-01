@@ -30,6 +30,11 @@ GET /api/broker/account
 - 読み取り専用で、取引パスワードの unlock や注文送信は行わない。
 
 GET /api/broker/permissions
+
+- 口座一覧から取引市場権限と口座種別を要約して取得する。
+- `get_acc_list()` を利用する。
+- 読み取り専用で、注文送信は行わない。
+
 GET /api/broker/positions
 
 - 現在の保有ポジション一覧を取得する。
@@ -56,6 +61,10 @@ DELETE /api/market/symbols/{symbol}
 GET /api/market/quotes
 GET /api/market/snapshots
 GET /api/market/candles
+
+- 指定銘柄のローソク足を取得する。
+- `request_history_kline()` を利用する。
+- 主なクエリは `symbol`, `ktype`, `count`。
 
 ## Bot制御
 

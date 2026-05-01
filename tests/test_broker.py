@@ -67,6 +67,15 @@ class DummyQuoteContext:
     def get_market_snapshot(self, symbols: list[str]) -> tuple[int, list[dict[str, object]]]:
         return 0, [{"code": symbols[0], "last_price": 123.45}]
 
+    def request_history_kline(
+        self, code: str, ktype: str, max_count: int, extended_time: bool
+    ) -> tuple[int, list[dict[str, object]], None]:
+        assert code == "US.AAPL"
+        assert ktype == "K_1M"
+        assert max_count == 2
+        assert extended_time is True
+        return 0, [{"code": "US.AAPL", "time_key": "2026-05-01 20:30:00", "close": 271.35}], None
+
     def close(self) -> None:
         self.closed = True
 
@@ -82,6 +91,9 @@ class DummySdk:
     class SecurityFirm:
         FUTUINC = "FUTUINC"
 
+    class KLType:
+        K_1M = "K_1M"
+
     RET_OK = 0
     OpenQuoteContext = DummyQuoteContext
     OpenSecTradeContext = None
@@ -96,7 +108,7 @@ class DummyTradeContext:
         self.closed = False
 
     def get_acc_list(self) -> tuple[int, list[dict[str, object]]]:
-        return 0, [{"acc_id": 1, "trd_env": "SIMULATE", "trdmarket_auth": ["US"]}]
+        return 0, [{"acc_id": 1, "trd_env": "SIMULATE", "trdmarket_auth": ["US"], "acc_type": "MARGIN"}]
 
     def accinfo_query(self, trd_env: str) -> tuple[int, list[dict[str, object]]]:
         assert trd_env == "SIMULATE"
@@ -181,7 +193,7 @@ def test_broker_service_gets_account_information() -> None:
     result = BrokerService(settings, sdk=DummySdk).get_account_information()  # type: ignore[arg-type]
 
     assert result.status == "ok"
-    assert result.accounts == [{"acc_id": 1, "trd_env": "SIMULATE", "trdmarket_auth": ["US"]}]
+    assert result.accounts == [{"acc_id": 1, "trd_env": "SIMULATE", "trdmarket_auth": ["US"], "acc_type": "MARGIN"}]
     assert result.funds == [{"power": 100000.0, "cash": 100000.0}]
 
 
@@ -242,3 +254,30 @@ def test_broker_service_treats_unsupported_paper_deals_as_empty_result() -> None
     assert result.status == "ok"
     assert result.executions == []
     assert result.message == "Paper trading does not support deal data."
+
+
+def test_broker_service_gets_permissions_summary() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DummySdk).get_permissions()  # type: ignore[arg-type]
+
+    assert result.status == "ok"
+    assert result.available_markets == ["US"]
+    assert result.available_acc_types == ["MARGIN"]
+    assert result.account_count == 1
+
+
+def test_broker_service_gets_market_candles() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DummySdk).get_market_candles(  # type: ignore[arg-type]
+        symbol="US.AAPL",
+        ktype="K_1M",
+        count=2,
+    )
+
+    assert result.status == "ok"
+    assert result.symbol == "US.AAPL"
+    assert result.ktype == "K_1M"
+    assert result.count == 2
+    assert result.rows == [{"code": "US.AAPL", "time_key": "2026-05-01 20:30:00", "close": 271.35}]
