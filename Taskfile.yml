@@ -17,6 +17,12 @@ tasks:
 
     build:
         desc: dockerコンテナをビルドします。
+        # 通常はローカルキャッシュを優先し、Docker Hub へのメタデータ取得失敗を避けます。
+        cmd: docker compose build --pull=false
+
+    rebuild:
+        desc: dockerコンテナをキャッシュなしで再ビルドします。
+        # ベースイメージや依存関係を完全に取り直したい場合だけ使用します。
         cmd: docker compose build --no-cache
 
     init:
