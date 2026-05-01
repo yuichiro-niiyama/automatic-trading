@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.database import get_db
 from app.main import app
+from app.services.health_service import HealthService
 
 engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
 TestingSessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
@@ -28,3 +29,14 @@ def test_health_check() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "database": "ok"}
+
+
+def test_health_service_returns_error_when_database_fails() -> None:
+    class FailingSession:
+        def execute(self, *_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("database unavailable")
+
+    result = HealthService().check(FailingSession())  # type: ignore[arg-type]
+
+    assert result.status == "error"
+    assert result.database == "error"

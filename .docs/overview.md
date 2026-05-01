@@ -13,8 +13,8 @@ moomoo証券の API または OpenD を利用し、米国株のデイトレー�
 
 ## 初期目標
 
-- API エンドポイント統一（`domain/api/**`）
-- Swagger での API 確認（`domain/api/docs`）
+- API エンドポイント統一（`/api/**`）
+- Swagger での API 確認（`/api/docs`）
 - OpenD または moomoo API の接続確認
 - 口座情報、取引権限、対応注文種別の確認
 - 株価、気配値、ローソク足の取得

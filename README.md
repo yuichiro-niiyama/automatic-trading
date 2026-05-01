@@ -15,9 +15,9 @@ FastAPI + PostgreSQL + SQLAlchemy + Alembic で構築する自動売買Botのバ
 
 ## APIルール
 
-- APIエンドポイントはすべて `domain/api/**` 配下
-- Swagger UI: `domain/api/docs`
-- OpenAPI JSON: `domain/api/openapi.json`
+- APIエンドポイントはすべて `/api/**` 配下
+- Swagger UI: `/api/docs`
+- OpenAPI JSON: `/api/openapi.json`
 
 ローカルで起動した場合:
 

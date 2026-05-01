@@ -1,9 +1,9 @@
 # API仕様
 
-ベースURL: `domain/api/**`
+ベースURL: `/api/**`
 
-Swagger UI: `domain/api/docs`
-OpenAPI JSON: `domain/api/openapi.json`
+Swagger UI: `/api/docs`
+OpenAPI JSON: `/api/openapi.json`
 
 ## Health
 

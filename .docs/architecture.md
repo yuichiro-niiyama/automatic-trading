@@ -45,5 +45,5 @@ B --> K[Discord / Slack / Email通知]
 
 ## API設計ルール
 
-- すべてのHTTPエンドポイントは `domain/api/**` 配下に統一する
-- API確認は Swagger UI（`domain/api/docs`）を利用する
+- すべてのHTTPエンドポイントは `/api/**` 配下に統一する
+- API確認は Swagger UI（`/api/docs`）を利用する

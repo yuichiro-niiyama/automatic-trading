@@ -1,5 +1,10 @@
 # 開発ロードマップ
 
+## 現在の進捗
+
+- Phase1 基盤構築は実装済み
+- 次は Phase2 moomoo/OpenD 接続に向けて、OpenD の接続条件と利用可能 API を確認する
+
 ## Phase0 仕様確認・準備
 
 - moomoo証券 API / OpenD の利用条件確認

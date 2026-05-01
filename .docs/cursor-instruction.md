@@ -47,5 +47,5 @@
 
 ## APIパス規約
 
-- すべてのAPIエンドポイントは `domain/api/**` とすること
-- Swagger UI は `domain/api/docs` で確認できるようにすること
+- すべてのAPIエンドポイントは `/api/**` とすること
+- Swagger UI は `/api/docs` で確認できるようにすること
