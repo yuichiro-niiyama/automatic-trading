@@ -17,6 +17,12 @@ GET /api/broker/status
 - デフォルトは `127.0.0.1:11111`。
 - この API は口座情報取得や注文送信を行わない。
 
+GET /api/broker/connection
+
+- moomoo Python SDK 経由で OpenD に接続し、`get_global_state()` を確認する。
+- `qot_logined`、`trd_logined`、OpenD バージョン、プログラム状態を返す。
+- この API は注文送信を行わない。
+
 GET /api/broker/account
 GET /api/broker/permissions
 GET /api/broker/positions
@@ -29,6 +35,7 @@ GET /api/market/symbols
 POST /api/market/symbols
 DELETE /api/market/symbols/{symbol}
 GET /api/market/quotes
+GET /api/market/snapshots
 GET /api/market/candles
 
 ## Bot制御

@@ -5,7 +5,11 @@ from app.schemas.health import HealthResponse
 
 
 class HealthService:
+    """アプリケーションのヘルスチェックを担当するサービス。"""
+
     def check(self, db: Session) -> HealthResponse:
+        """DB に軽量な `SELECT 1` を投げて接続状態を確認する。"""
+
         try:
             db.execute(text("SELECT 1"))
         except Exception:

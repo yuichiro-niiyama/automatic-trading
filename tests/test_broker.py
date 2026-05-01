@@ -45,3 +45,62 @@ def test_broker_service_returns_error_when_opend_is_not_reachable(monkeypatch) -
 
     assert result.status == "error"
     assert "connection refused" in result.message
+
+
+class DummyQuoteContext:
+    def __init__(self, host: str, port: int) -> None:
+        self.host = host
+        self.port = port
+        self.closed = False
+
+    def get_global_state(self) -> tuple[int, dict[str, object]]:
+        return (
+            0,
+            {
+                "qot_logined": True,
+                "trd_logined": False,
+                "server_ver": "100",
+                "program_status_type": "READY",
+            },
+        )
+
+    def get_market_snapshot(self, symbols: list[str]) -> tuple[int, list[dict[str, object]]]:
+        return 0, [{"code": symbols[0], "last_price": 123.45}]
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class DummySdk:
+    RET_OK = 0
+    OpenQuoteContext = DummyQuoteContext
+
+
+def test_broker_service_checks_sdk_connection() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DummySdk).check_sdk_connection()  # type: ignore[arg-type]
+
+    assert result.status == "ok"
+    assert result.qot_logined is True
+    assert result.trd_logined is False
+    assert result.server_version == "100"
+    assert result.program_status == "READY"
+
+
+def test_broker_service_gets_market_snapshot() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+
+    result = BrokerService(settings, sdk=DummySdk).get_market_snapshot(["US.AAPL"])  # type: ignore[arg-type]
+
+    assert result.status == "ok"
+    assert result.symbols == ["US.AAPL"]
+    assert result.rows == [{"code": "US.AAPL", "last_price": 123.45}]
+
+
+def test_broker_service_normalizes_nan_values() -> None:
+    service = BrokerService(Settings(_env_file=None))
+
+    result = service._normalize_payload({"value": float("nan")})
+
+    assert result == {"value": None}
