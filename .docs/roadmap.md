@@ -3,7 +3,8 @@
 ## 現在の進捗
 
 - Phase1 基盤構築は実装済み
-- 次は Phase2 moomoo/OpenD 接続に向けて、OpenD の接続条件と利用可能 API を確認する
+- Phase2 moomoo/OpenD 接続は、OpenD 疎通確認 API から着手中
+- 次は moomoo Python SDK を利用した口座情報、株価取得の検証に進む
 
 ## Phase0 仕様確認・準備
 
@@ -27,7 +28,7 @@
 
 ## Phase2 moomoo/OpenD 接続
 
-- OpenD 起動状態確認
+- OpenD 起動状態確認: 実装済み
 - API 接続疎通確認
 - 口座情報取得
 - 取引権限、注文種別、対応市場の確認

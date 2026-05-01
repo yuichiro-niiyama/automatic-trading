@@ -12,6 +12,11 @@ GET /api/health
 ## Broker / moomoo
 
 GET /api/broker/status
+
+- OpenD の待受ホスト、ポートへ接続できるかを確認する。
+- デフォルトは `127.0.0.1:11111`。
+- この API は口座情報取得や注文送信を行わない。
+
 GET /api/broker/account
 GET /api/broker/permissions
 GET /api/broker/positions

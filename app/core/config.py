@@ -11,6 +11,10 @@ class Settings(BaseSettings):
         default="postgresql+psycopg2://postgres:postgres@db:5432/trading",
         alias="DATABASE_URL",
     )
+    moomoo_opend_host: str = Field(default="127.0.0.1", alias="MOOMOO_OPEND_HOST")
+    moomoo_opend_port: int = Field(default=11111, alias="MOOMOO_OPEND_PORT")
+    moomoo_trading_env: str = Field(default="paper", alias="MOOMOO_TRADING_ENV")
+    moomoo_market: str = Field(default="US", alias="MOOMOO_MARKET")
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
