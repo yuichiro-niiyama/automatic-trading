@@ -36,6 +36,13 @@ GET /api/broker/permissions
 - `get_acc_list()` を利用する。
 - 読み取り専用で、注文送信は行わない。
 
+GET /api/broker/capabilities
+
+- 取引権限、設定市場の利用可否、許可済み注文種別の利用可否を一括確認する。
+- `get_acc_list()` と `acctradinginfo_query()` を利用する。
+- 主なクエリは `symbol`, `price`。
+- 運用前の最終チェック用途（Phase2 完了判定）として利用する。
+
 GET /api/broker/trading-info
 
 - 指定銘柄、注文種別、価格に対する取引可能数量を取得する。

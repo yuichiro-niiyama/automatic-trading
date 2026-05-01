@@ -316,6 +316,49 @@ def test_broker_service_gets_permissions_summary() -> None:
     assert result.account_count == 1
 
 
+def test_broker_service_gets_capabilities_summary() -> None:
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_OPEND_HOST="127.0.0.1",
+        MOOMOO_OPEND_PORT=11111,
+        MOOMOO_MARKET="US",
+        MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
+    )
+
+    result = BrokerService(settings, sdk=DummySdk).get_capabilities(  # type: ignore[arg-type]
+        symbol="US.AAPL",
+        price=250.0,
+    )
+
+    assert result.status == "ok"
+    assert result.market_supported is True
+    assert result.available_markets == ["US"]
+    assert result.allowed_order_types == ["NORMAL"]
+    assert len(result.order_type_checks) == 1
+    assert result.order_type_checks[0].order_type == "NORMAL"
+    assert result.order_type_checks[0].supported is True
+
+
+def test_broker_service_capabilities_reports_unsupported_market() -> None:
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_OPEND_HOST="127.0.0.1",
+        MOOMOO_OPEND_PORT=11111,
+        MOOMOO_MARKET="HK",
+        MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
+    )
+
+    result = BrokerService(settings, sdk=DummySdk).get_capabilities(  # type: ignore[arg-type]
+        symbol="US.AAPL",
+        price=250.0,
+    )
+
+    assert result.status == "ok"
+    assert result.market_supported is False
+    assert result.order_type_checks[0].supported is False
+    assert "Configured market is not allowed by account permissions" in result.order_type_checks[0].message
+
+
 def test_broker_service_gets_market_candles() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 

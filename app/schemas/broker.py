@@ -242,6 +242,47 @@ class BrokerPermissionsResponse(BaseModel):
     )
 
 
+class BrokerCapabilityOrderType(BaseModel):
+    """注文種別の最終確認結果。"""
+
+    order_type: str = Field(description="確認対象の注文種別。", examples=["NORMAL"])
+    supported: bool = Field(description="現在の環境設定と権限で利用可能か。", examples=[True])
+    message: str = Field(description="確認結果の補足メッセージ。", examples=["ok"])
+
+
+class BrokerCapabilitiesResponse(BaseModel):
+    """取引権限・市場・注文種別の最終確認結果を表すレスポンス。"""
+
+    status: str = Field(description="取得結果。成功時は ok、失敗時は error。", examples=["ok"])
+    trading_env: str = Field(description="確認対象の取引環境。", examples=["paper"])
+    configured_market: str = Field(description="設定ファイル上の対象市場。", examples=["US"])
+    available_markets: list[str] = Field(description="口座権限上、利用可能な市場。")
+    market_supported: bool = Field(description="設定市場が口座権限に含まれるか。", examples=[True])
+    available_acc_types: list[str] = Field(description="利用可能な口座種別。")
+    allowed_order_types: list[str] = Field(description="設定上、利用を許可している注文種別。")
+    order_type_checks: list[BrokerCapabilityOrderType] = Field(description="注文種別ごとの最終確認結果。")
+    message: str = Field(description="確認処理の補足メッセージ。", examples=["Broker capabilities retrieved."])
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "status": "ok",
+                "trading_env": "paper",
+                "configured_market": "US",
+                "available_markets": ["US"],
+                "market_supported": True,
+                "available_acc_types": ["MARGIN"],
+                "allowed_order_types": ["NORMAL", "MARKET"],
+                "order_type_checks": [
+                    {"order_type": "NORMAL", "supported": True, "message": "ok"},
+                    {"order_type": "MARKET", "supported": False, "message": "unsupported in current environment"},
+                ],
+                "message": "Broker capabilities retrieved.",
+            }
+        }
+    )
+
+
 class BrokerTradingInfoResponse(BaseModel):
     """指定銘柄・注文種別に対する取引可能数量情報を表すレスポンス。"""
 

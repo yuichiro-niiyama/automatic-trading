@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from app.core.config import Settings, get_settings
 from app.schemas.broker import (
     BrokerAccountResponse,
+    BrokerCapabilitiesResponse,
     BrokerConnectionResponse,
     BrokerExecutionsResponse,
     BrokerOrderTypesResponse,
@@ -314,6 +315,51 @@ def broker_permissions(settings: Settings = Depends(get_settings)) -> BrokerPerm
     """口座権限の要約情報を取得する。"""
 
     result = BrokerService(settings).get_permissions()
+    if result.status != "ok":
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
+
+    return result
+
+
+@router.get(
+    "/capabilities",
+    response_model=BrokerCapabilitiesResponse,
+    summary="取引権限・市場・注文種別の最終確認",
+    description=(
+        "口座権限、設定市場の利用可否、許可済み注文種別の利用可否を一括で確認します。"
+        "Phase2 の最終確認用 API で、読み取り専用です。"
+    ),
+    responses={
+        503: {
+            "description": "OpenD または SDK 連携の異常で確認できない場合",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "detail": {
+                            "status": "error",
+                            "trading_env": "paper",
+                            "configured_market": "US",
+                            "available_markets": [],
+                            "market_supported": False,
+                            "available_acc_types": [],
+                            "allowed_order_types": ["NORMAL", "MARKET"],
+                            "order_type_checks": [],
+                            "message": "get_capabilities failed: timeout while waiting for OpenD response. detail=timed out",
+                        }
+                    }
+                }
+            },
+        }
+    },
+)
+def broker_capabilities(
+    symbol: Annotated[str, Query(description="確認対象銘柄。例: US.AAPL", examples=["US.AAPL"])],
+    price: Annotated[float, Query(description="確認時に利用する価格", gt=0, examples=[250.0])] = 250.0,
+    settings: Settings = Depends(get_settings),
+) -> BrokerCapabilitiesResponse:
+    """運用前に必要な権限・市場・注文種別の整合性を一括確認する。"""
+
+    result = BrokerService(settings).get_capabilities(symbol=symbol, price=price)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 

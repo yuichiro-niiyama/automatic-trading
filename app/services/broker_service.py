@@ -7,6 +7,8 @@ from typing import Any
 from app.core.config import Settings
 from app.schemas.broker import (
     BrokerAccountResponse,
+    BrokerCapabilitiesResponse,
+    BrokerCapabilityOrderType,
     BrokerConnectionResponse,
     BrokerExecutionsResponse,
     BrokerOrderTypeCheck,
@@ -420,6 +422,107 @@ class BrokerService:
             account_count=len(accounts),
             accounts=accounts,
             message="Broker permissions retrieved.",
+        )
+
+    def get_capabilities(self, symbol: str, price: float) -> BrokerCapabilitiesResponse:
+        """取引権限・対象市場・注文種別の最終確認をまとめて取得する。"""
+
+        allowed_order_types = self._get_allowed_order_types()
+        configured_market = self.settings.moomoo_market.upper()
+
+        try:
+            sdk = self._load_sdk()
+            trade_ctx = self._create_security_trade_context(sdk)
+            try:
+                ret, data = trade_ctx.get_acc_list()
+                if ret != getattr(sdk, "RET_OK", 0):
+                    return BrokerCapabilitiesResponse(
+                        status="error",
+                        trading_env=self.settings.moomoo_trading_env,
+                        configured_market=configured_market,
+                        available_markets=[],
+                        market_supported=False,
+                        available_acc_types=[],
+                        allowed_order_types=allowed_order_types,
+                        order_type_checks=[],
+                        message=str(data),
+                    )
+
+                accounts = self._dataframe_to_rows(data)
+                market_set: set[str] = set()
+                acc_type_set: set[str] = set()
+                for account in accounts:
+                    for market in account.get("trdmarket_auth", []) or []:
+                        market_set.add(str(market))
+                    acc_type = account.get("acc_type")
+                    if acc_type:
+                        acc_type_set.add(str(acc_type))
+
+                available_markets = sorted(market_set)
+                market_supported = configured_market in market_set
+                checks: list[BrokerCapabilityOrderType] = []
+
+                for order_type in allowed_order_types:
+                    if not market_supported:
+                        checks.append(
+                            BrokerCapabilityOrderType(
+                                order_type=order_type,
+                                supported=False,
+                                message=f"Configured market is not allowed by account permissions: {configured_market}",
+                            )
+                        )
+                        continue
+
+                    try:
+                        order_type_enum = self._get_order_type(sdk, order_type)
+                    except ValueError as exc:
+                        checks.append(
+                            BrokerCapabilityOrderType(
+                                order_type=order_type,
+                                supported=False,
+                                message=str(exc),
+                            )
+                        )
+                        continue
+
+                    ret_info, data_info = trade_ctx.acctradinginfo_query(
+                        order_type=order_type_enum,
+                        code=symbol,
+                        price=price,
+                        trd_env=self._get_trade_env(sdk),
+                    )
+                    checks.append(
+                        BrokerCapabilityOrderType(
+                            order_type=order_type,
+                            supported=ret_info == getattr(sdk, "RET_OK", 0),
+                            message="ok" if ret_info == getattr(sdk, "RET_OK", 0) else str(data_info),
+                        )
+                    )
+            finally:
+                trade_ctx.close()
+        except Exception as exc:
+            return BrokerCapabilitiesResponse(
+                status="error",
+                trading_env=self.settings.moomoo_trading_env,
+                configured_market=configured_market,
+                available_markets=[],
+                market_supported=False,
+                available_acc_types=[],
+                allowed_order_types=allowed_order_types,
+                order_type_checks=[],
+                message=self._build_sdk_error_message("get_capabilities", exc),
+            )
+
+        return BrokerCapabilitiesResponse(
+            status="ok",
+            trading_env=self.settings.moomoo_trading_env,
+            configured_market=configured_market,
+            available_markets=available_markets,
+            market_supported=market_supported,
+            available_acc_types=sorted(acc_type_set),
+            allowed_order_types=allowed_order_types,
+            order_type_checks=checks,
+            message="Broker capabilities retrieved.",
         )
 
     def get_market_candles(self, symbol: str, ktype: str, count: int) -> MarketCandlesResponse:
