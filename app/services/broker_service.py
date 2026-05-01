@@ -655,7 +655,14 @@ class BrokerService:
     def _get_allowed_order_types(self) -> list[str]:
         """設定値から許可注文種別リストを生成する。"""
 
-        raw_value = self.settings.moomoo_allowed_order_types
+        trading_env = self.settings.moomoo_trading_env.lower()
+        if trading_env in {"real", "live"} and self.settings.moomoo_allowed_order_types_live.strip():
+            raw_value = self.settings.moomoo_allowed_order_types_live
+        elif trading_env not in {"real", "live"} and self.settings.moomoo_allowed_order_types_paper.strip():
+            raw_value = self.settings.moomoo_allowed_order_types_paper
+        else:
+            raw_value = self.settings.moomoo_allowed_order_types
+
         parsed = [item.strip().upper() for item in raw_value.split(",") if item.strip()]
         return parsed or ["NORMAL"]
 

@@ -377,3 +377,27 @@ def test_broker_service_order_types_default_uses_allowed_list() -> None:
     assert len(result.checks) == 1
     assert result.checks[0].order_type == "NORMAL"
     assert result.checks[0].supported is True
+
+
+def test_broker_service_uses_paper_specific_allowed_order_types() -> None:
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_TRADING_ENV="paper",
+        MOOMOO_ALLOWED_ORDER_TYPES="NORMAL,MARKET",
+        MOOMOO_ALLOWED_ORDER_TYPES_PAPER="NORMAL",
+    )
+
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    assert service._get_allowed_order_types() == ["NORMAL"]
+
+
+def test_broker_service_uses_live_specific_allowed_order_types() -> None:
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_TRADING_ENV="live",
+        MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
+        MOOMOO_ALLOWED_ORDER_TYPES_LIVE="NORMAL,MARKET",
+    )
+
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    assert service._get_allowed_order_types() == ["NORMAL", "MARKET"]

@@ -47,6 +47,7 @@ GET /api/broker/order-types
 - `acctradinginfo_query()` を注文種別ごとに実行する。
 - 主なクエリは `symbol`, `price`, `order_types`。
 - `order_types` 未指定時は `MOOMOO_ALLOWED_ORDER_TYPES` の設定値を利用する。
+- `MOOMOO_ALLOWED_ORDER_TYPES_PAPER` / `MOOMOO_ALLOWED_ORDER_TYPES_LIVE` が設定されている場合はそちらを優先する。
 
 GET /api/broker/positions
 
