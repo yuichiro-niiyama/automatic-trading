@@ -1,3 +1,8 @@
+---
+description: "短い出荷報告を作る"
+allowed-tools: ["Read", "Glob", "Grep", "Bash"]
+---
+
 # Ship Note Generator
 
 実装完了後の共有文を短く作成してください。

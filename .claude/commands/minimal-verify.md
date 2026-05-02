@@ -1,3 +1,8 @@
+---
+description: "最小コストで検証を実行する"
+allowed-tools: ["Read", "Glob", "Grep", "Bash"]
+---
+
 # Minimal Verification Runner
 
 変更に対して、最小コストで妥当性確認を実施してください。

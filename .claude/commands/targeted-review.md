@@ -1,3 +1,8 @@
+---
+description: "変更差分を重点レビューする"
+allowed-tools: ["Read", "Glob", "Grep", "Bash"]
+---
+
 # Targeted Code Review
 
 現在の変更を、短時間で高密度にレビューしてください。

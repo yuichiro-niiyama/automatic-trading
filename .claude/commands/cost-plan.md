@@ -1,3 +1,8 @@
+---
+description: "低トークンで実装計画を作る"
+allowed-tools: ["Read", "Glob", "Grep"]
+---
+
 # Cost-Aware Execution Plan
 
 このリポジトリでの作業を、品質を落とさずに低トークンで実行する計画を作成してください。

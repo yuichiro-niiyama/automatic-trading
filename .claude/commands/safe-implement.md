@@ -1,3 +1,8 @@
+---
+description: "安全に最小差分で実装する"
+allowed-tools: ["Read", "Glob", "Grep", "Edit", "MultiEdit", "Write", "Bash"]
+---
+
 # Secure Minimal Implementation
 
 要求を実装してください。次の制約を必ず守ってください。
