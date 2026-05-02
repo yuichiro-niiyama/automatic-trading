@@ -1,0 +1,32 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(.envrc)",
+      "Read(**/.envrc)",
+      "Read(.claude-proxy.env)",
+      "Read(**/.claude-proxy.env)",
+      "Read(**/secrets/**)",
+      "Read(**/*secret*)",
+      "Read(**/*token*)",
+      "Read(**/credentials*)",
+      "Read(**/.aws/credentials*)",
+      "Read(**/.ssh/**)",
+      "Read(**/.gnupg/**)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/*.p12)",
+      "Read(**/id_rsa*)",
+      "Bash(printenv*)",
+      "Bash(env)",
+      "Bash(export)",
+      "Bash(cat .env*)",
+      "Bash(cat **/.env*)",
+      "Bash(cat ~/.aws/credentials*)",
+      "Bash(cat ~/.ssh/*)"
+    ]
+  }
+}

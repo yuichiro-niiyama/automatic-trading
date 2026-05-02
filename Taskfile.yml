@@ -37,3 +37,8 @@ tasks:
     test:
         desc: pytestを実行します。`python -m pytest` で実行し、コンテナ内でも import パスを安定させます。
         cmd: docker compose exec api python -m pytest -q
+
+    ai:
+        desc: Launch Claude Code via local DeepSeek proxy
+        cmds:
+            - ./scripts/claude-code.sh {{.CLI_ARGS}}

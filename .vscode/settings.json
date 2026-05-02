@@ -5,7 +5,8 @@
     "**/.hg": true,
     "**/.DS_Store": true,
     "**/Thumbs.db": true,
-    "**/__pycache__": true
+    "**/__pycache__": true,
+    ".pytest_cache": true
   },
   "editor.formatOnSave": true,
   "prettier.printWidth": 120,

@@ -1,0 +1,21 @@
+---
+description: トークン効率と機密情報保護の共通ガードレール
+alwaysApply: true
+---
+
+# Token & Security Guardrails
+
+## Token efficiency
+
+- 探索前に対象ファイル/機能を確定する。
+- 無関係な全体探索をしない。
+- 同じ長いファイルの再読を避ける。
+- 変更は差分中心で行い、説明は短く保つ。
+- 検証は最小コマンドから段階的に実行する。
+
+## Security
+
+- `.env`, `.env.*`, `.claude-proxy.env` の内容を読まない。
+- `*.pem`, `*.key`, `id_rsa*` の内容を読まない。
+- APIキー、トークン、秘密値を出力しない。
+- 例示時の秘密値は `***REDACTED***` に置換する。
