@@ -2,9 +2,7 @@
   "permissions": {
     "deny": [
       "Read(.env)",
-      "Read(.env.*)",
       "Read(**/.env)",
-      "Read(**/.env.*)",
       "Read(.envrc)",
       "Read(**/.envrc)",
       "Read(.claude-proxy.env)",
