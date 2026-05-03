@@ -1,6 +1,6 @@
 """日次損益集計サービス。実現損益＋含み損益の計算と日次サマリを担当する。"""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
@@ -10,7 +10,7 @@ from app.models.daily_pnl import DailyPnl
 from app.models.order import Order
 from app.models.paper_position import PaperPosition
 from app.repositories.daily_pnl_repository import DailyPnlRepository
-from app.schemas.pnl import DailyPnlResponse
+from app.schemas.pnl import DailyPnlResponse, PnlSummaryResponse, SymbolPerformance
 from app.services.broker_service import BrokerService
 
 
@@ -76,9 +76,113 @@ class PnlService:
             for r in records
         ]
 
+    def get_summary(self, period: str = "all") -> PnlSummaryResponse:
+        """指定期間の損益サマリと銘柄別・戦略別パフォーマンスを返す。
+
+        Args:
+            period: 集計期間。week / month / all。
+
+        Returns:
+            PnlSummaryResponse。
+        """
+        start = self._period_start(period)
+        filled = self._get_filled_sell_orders(start)
+        realized_pl, trades = self._analyze_trades(filled)
+        unrealized_pl = self._compute_unrealized_pl()
+
+        return PnlSummaryResponse(
+            period=period,
+            realized_pl=realized_pl,
+            unrealized_pl=unrealized_pl,
+            total_pl=realized_pl + unrealized_pl,
+            total_trades=len(trades),
+            by_symbol=self._group_by_symbol(trades),
+            by_strategy=self._group_by_strategy(trades),
+        )
+
     # ------------------------------------------------------------------
     # private helpers
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _period_start(period: str) -> datetime:
+        """期間に応じた開始日時を返す。"""
+        now = datetime.now(timezone.utc)
+        if period == "week":
+            return now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=7)
+        if period == "month":
+            return now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=30)
+        return datetime(2000, 1, 1, tzinfo=timezone.utc)
+
+    def _get_filled_sell_orders(self, start: datetime) -> list[Order]:
+        """指定日時以降の FILLED 売り注文を取得する。"""
+        return self.db.query(Order).filter(
+            Order.status == "FILLED",
+            Order.updated_at >= start,
+            Order.side == "SELL",
+        ).all()
+
+    def _analyze_trades(self, orders: list[Order]) -> tuple[Decimal, list[Order]]:
+        """注文リストから利益のあるものだけを抽出し、実現損益を計算する。"""
+        pl = Decimal("0")
+        valid: list[Order] = []
+        for o in orders:
+            if o.filled_price is not None and o.price is not None and o.filled_qty > 0:
+                pl += (o.filled_price - o.price) * o.filled_qty
+                valid.append(o)
+        return pl, valid
+
+    @staticmethod
+    def _group_by_symbol(orders: list[Order]) -> list[SymbolPerformance]:
+        """注文を銘柄別に集計する。"""
+        groups: dict[str, list[Order]] = {}
+        for o in orders:
+            groups.setdefault(o.symbol, []).append(o)
+
+        result: list[SymbolPerformance] = []
+        for symbol, sym_orders in sorted(groups.items()):
+            wins = sum(1 for o in sym_orders if o.filled_price and o.price and o.filled_price > o.price)
+            losses = sum(1 for o in sym_orders if o.filled_price and o.price and o.filled_price <= o.price)
+            total = wins + losses
+            realized = sum(
+                ((o.filled_price - o.price) * o.filled_qty if o.filled_price and o.price else Decimal("0"))
+                for o in sym_orders
+            )
+            result.append(SymbolPerformance(
+                symbol=symbol,
+                total_trades=total,
+                winning_trades=wins,
+                losing_trades=losses,
+                win_rate=Decimal(str(round(wins / total, 4))) if total > 0 else Decimal("0"),
+                total_realized_pl=realized,
+                avg_profit_per_trade=(realized / total) if total > 0 else Decimal("0"),
+            ))
+        return result
+
+    @staticmethod
+    def _group_by_strategy(orders: list[Order]) -> list[dict]:
+        """注文を戦略別に集計する。"""
+        groups: dict[str, list[Order]] = {}
+        for o in orders:
+            key = o.strategy_name or "unknown"
+            groups.setdefault(key, []).append(o)
+
+        result: list[dict] = []
+        for strategy, strat_orders in sorted(groups.items()):
+            realized = sum(
+                ((o.filled_price - o.price) * o.filled_qty if o.filled_price and o.price else Decimal("0"))
+                for o in strat_orders
+            )
+            wins = sum(1 for o in strat_orders if o.filled_price and o.price and o.filled_price > o.price)
+            total = len(strat_orders)
+            result.append({
+                "strategy_name": strategy,
+                "total_trades": total,
+                "winning_trades": wins,
+                "win_rate": round(wins / total, 4) if total > 0 else 0,
+                "total_realized_pl": realized,
+            })
+        return result
 
     def _compute_realized_pl(self) -> Decimal:
         """本日約定した売り注文から実現損益を計算する。"""

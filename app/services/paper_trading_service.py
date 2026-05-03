@@ -167,6 +167,7 @@ class PaperTradingService:
             limit_price=Decimal(str(limit_price)) if limit_price else None,
             broker_order_id=broker_order_id,
             idempotency_key=request.idempotency_key,
+            strategy_name=request.strategy_name,
             status="PENDING",
             message="Order sent to broker.",
         )
@@ -489,6 +490,7 @@ class PaperTradingService:
             symbol=request.symbol, side=request.side, order_type=request.order_type,
             qty=request.qty, limit_price=request.limit_price,
             idempotency_key=request.idempotency_key,
+            strategy_name=request.strategy_name,
             status="REJECTED", message=message,
         )
         self.order_repo.create(order)
@@ -516,6 +518,7 @@ class PaperTradingService:
             limit_price=order.limit_price,
             broker_order_id=order.broker_order_id,
             idempotency_key=order.idempotency_key,
+            strategy_name=order.strategy_name,
             filled_qty=order.filled_qty,
             filled_price=order.filled_price,
             status=order.status,

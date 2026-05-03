@@ -222,6 +222,18 @@ GET /api/pnl/history
 - 直近 n 日分の日次損益サマリを返す（デフォルト 30 日）。
 - クエリ: `days`（1-365）。
 
+GET /api/pnl/summary
+
+- 指定期間の損益サマリと銘柄別・戦略別パフォーマンスを返す。
+- クエリ: `period`（week / month / all）。
+- レスポンス: `realized_pl`, `unrealized_pl`, `total_pl`, `total_trades`, `by_symbol[]`, `by_strategy[]`。
+- `by_symbol`: `symbol`, `total_trades`, `winning_trades`, `losing_trades`, `win_rate`, `total_realized_pl`, `avg_profit_per_trade`。
+- `by_strategy`: `strategy_name`, `total_trades`, `winning_trades`, `win_rate`, `total_realized_pl`。
+
+GET /api/pnl/by-symbol
+
+- 銘柄別パフォーマンスを返す。全期間の全銘柄対象。
+
 ## 設定
 
 GET /api/settings

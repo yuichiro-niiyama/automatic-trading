@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
-from app.schemas.pnl import DailyPnlResponse
+from app.schemas.pnl import DailyPnlResponse, PnlSummaryResponse, SymbolPerformance
 from app.services.pnl_service import PnlService
 
 router = APIRouter(prefix="/pnl")
@@ -40,3 +40,32 @@ def get_pnl_history(
 ) -> list[DailyPnlResponse]:
     """損益履歴を取得する。"""
     return PnlService(db, settings).get_history(days)
+
+
+@router.get(
+    "/summary",
+    response_model=PnlSummaryResponse,
+    summary="期間損益サマリを取得",
+    description="指定期間の実現損益・含み損益・銘柄別・戦略別パフォーマンスを返します。",
+)
+def get_pnl_summary(
+    period: Annotated[str, Query(description="集計期間。week / month / all。", examples=["month"], pattern="^(week|month|all)$")] = "all",
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> PnlSummaryResponse:
+    """期間別損益サマリとパフォーマンス分析を返す。"""
+    return PnlService(db, settings).get_summary(period)
+
+
+@router.get(
+    "/by-symbol",
+    response_model=list[SymbolPerformance],
+    summary="銘柄別パフォーマンスを取得",
+    description="銘柄別の総取引数・勝率・累積損益・平均損益を返します。",
+)
+def get_pnl_by_symbol(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> list[SymbolPerformance]:
+    """銘柄別パフォーマンスを返す。"""
+    return PnlService(db, settings).get_summary("all").by_symbol

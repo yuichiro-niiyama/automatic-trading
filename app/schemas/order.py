@@ -34,6 +34,12 @@ class PaperOrderRequest(BaseModel):
         examples=["signal_buy_US.AAPL_[MASKED_PHONE]"],
         max_length=100,
     )
+    strategy_name: str | None = Field(
+        default=None,
+        description="使用した戦略名。パフォーマンス分析に利用。",
+        examples=["sma_crossover"],
+        max_length=100,
+    )
 
 
 class PaperOrderResponse(BaseModel):
@@ -47,6 +53,7 @@ class PaperOrderResponse(BaseModel):
     limit_price: Decimal | None = None
     broker_order_id: str | None = None
     idempotency_key: str | None = None
+    strategy_name: str | None = None
     filled_qty: int = 0
     filled_price: Decimal | None = None
     status: str
