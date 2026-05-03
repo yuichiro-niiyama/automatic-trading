@@ -49,21 +49,12 @@ class PnlService:
         )
 
     def get_today(self) -> DailyPnlResponse:
-        """本日の DailyPnl を取得する。存在しなければ未計算のまま返す。
+        """本日の DailyPnl を返す。常に最新の損益を再計算する。
 
         Returns:
             DailyPnlResponse。
         """
-        today = date.today()
-        record = self.repo.get_by_date(today)
-        if record is None:
-            return self.compute_today()
-        return DailyPnlResponse(
-            date=record.date,
-            realized_pl=record.realized_pl,
-            unrealized_pl=record.unrealized_pl,
-            total_pl=record.total_pl,
-        )
+        return self.compute_today()
 
     def get_history(self, days: int = 30) -> list[DailyPnlResponse]:
         """直近 n 日分の DailyPnl 履歴を返す。

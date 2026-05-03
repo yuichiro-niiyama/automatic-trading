@@ -358,9 +358,13 @@ class PaperTradingService:
         """
         if result.decision in (FillDecision.FILL, FillDecision.PARTIAL):
             fill_price = result.fill_price or current_price
-            previously_filled = order.filled_qty
             order.filled_qty += result.filled_qty
             order.filled_price = Decimal(str(fill_price))
+            # SELL 注文の場合はポジションの平均原価を order.price に設定（損益計算用）
+            if order.side == "SELL" and order.price is None:
+                pos = self.position_repo.get_by_symbol(order.symbol)
+                if pos is not None:
+                    order.price = pos.avg_cost_price
             order.message = result.message
 
             if result.decision == FillDecision.FILL:

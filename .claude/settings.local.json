@@ -1,7 +1,15 @@
 {
   "permissions": {
     "allow": [
-      "Bash(python *)"
+      "Bash(python *)",
+      "Bash(docker *)",
+      "Bash(git *)",
+      "Bash(nc *)",
+      "Bash(curl *localhost:8000/api/*)",
+      "Bash(find . *)",
+      "Bash(grep * *automatic-trading/*)",
+      "Bash(grep * ./*)",
+      "Bash(ls *)"
     ]
   }
 }
