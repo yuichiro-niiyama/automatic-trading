@@ -18,6 +18,7 @@ from app.repositories.paper_position_repository import PaperPositionRepository
 from app.repositories.risk_state_repository import RiskStateRepository
 from app.services.broker_service import BrokerService
 from app.services.execution_simulator import ExecutionSimulator, FillDecision
+from app.services.notification_service import NotificationEvent, NotificationService
 
 
 @dataclass
@@ -58,6 +59,7 @@ class RiskService:
         self.order_repo = OrderRepository(db)
         self.risk_state_repo = RiskStateRepository(db)
         self.simulator = ExecutionSimulator()
+        self.notification = NotificationService()
 
     # ------------------------------------------------------------------
     # 緊急停止
@@ -79,6 +81,12 @@ class RiskService:
         state.emergency_stop_active = True
         state.emergency_stop_reason = reason
         self.risk_state_repo.update(state)
+
+        self.notification.notify(
+            NotificationEvent.EMERGENCY_STOP_ACTIVATED,
+            f"Emergency stop activated: {reason}",
+            {"reason": reason},
+        )
 
         # 全ポジションを成行でクローズ
         closed: list[str] = []
@@ -201,6 +209,11 @@ class RiskService:
                     "cost": float(pos.avg_cost_price), "current": current_price,
                     "change_pct": round(change_pct, 2), "threshold_pct": stop_loss_pct,
                 })
+                self.notification.notify(
+                    NotificationEvent.STOP_LOSS_TRIGGERED,
+                    f"Stop loss: {pos.symbol} {pos.qty}株 @ {current_price} ({round(change_pct, 2)}%)",
+                    {"symbol": pos.symbol, "qty": pos.qty, "price": current_price, "change_pct": round(change_pct, 2)},
+                )
             elif take_profit_pct > 0 and change_pct >= take_profit_pct:
                 self._create_close_order(pos, current_price)
                 take_profit_hits.append({
@@ -208,6 +221,11 @@ class RiskService:
                     "cost": float(pos.avg_cost_price), "current": current_price,
                     "change_pct": round(change_pct, 2), "threshold_pct": take_profit_pct,
                 })
+                self.notification.notify(
+                    NotificationEvent.TAKE_PROFIT_TRIGGERED,
+                    f"Take profit: {pos.symbol} {pos.qty}株 @ {current_price} (+{round(change_pct, 2)}%)",
+                    {"symbol": pos.symbol, "qty": pos.qty, "price": current_price, "change_pct": round(change_pct, 2)},
+                )
 
         daily_pl = self._compute_daily_realized_pl()
         max_daily_loss = bot_setting.max_daily_loss if bot_setting else Decimal("0")

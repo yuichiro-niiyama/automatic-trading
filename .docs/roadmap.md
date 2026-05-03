@@ -4,7 +4,7 @@
 
 - [x] Phase1 基盤構築
 - [x] Phase2 moomoo/OpenD 接続
-- [ ] Phase3 dry-run / paper-trade
+- [x] Phase3 dry-run / paper-trade
 - [ ] Phase4 小額実売買
 - [ ] Phase5 分析・改善
 - [ ] Phase6 高度化
@@ -88,8 +88,8 @@
 
 ### 3.4 運用・検証（依存先: 3.3）
 
-- [ ] 通知 — 注文成立・損切発動・緊急停止をログ + Slack/Console 通知
-- [ ] テスター向け検証シナリオ — 正常系・異常系・境界値のテストケースと期待結果一覧
+- [x] 通知 — 注文成立・損切発動・緊急停止をログ + Slack/Console 通知
+- [x] テスター向け検証シナリオ — 正常系・異常系・境界値のテストケースと期待結果一覧
 
 ## Phase4 小額実売買
 

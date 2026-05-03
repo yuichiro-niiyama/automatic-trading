@@ -10,6 +10,7 @@ from app.schemas.order import PaperOrderRequest, PaperOrderResponse
 from app.schemas.position import PaperPositionResponse, PaperPositionSummaryResponse
 from app.services.broker_service import BrokerService
 from app.services.execution_simulator import ExecutionSimulator, FillDecision
+from app.services.notification_service import NotificationEvent, NotificationService
 from app.services.order_validation_service import OrderValidationService
 from app.services.risk_service import EmergencyStopResult, RiskCheckResult, RiskService
 
@@ -33,6 +34,7 @@ class PaperTradingService:
         self.validator = OrderValidationService()
         self.simulator = ExecutionSimulator()
         self.risk_service = RiskService(db, settings)
+        self.notification = NotificationService()
 
     def place_order(self, request: PaperOrderRequest) -> PaperOrderResponse:
         """注文を受け付け、バリデーション → リスクチェック → 約定シミュレーションまで一括実行する。
@@ -52,9 +54,13 @@ class PaperTradingService:
         # 0. リスクチェック
         risk = self.risk_service.check_before_order()
         if not risk.passed:
-            return self._build_response(
-                self._create_rejected(request, risk.message),
+            order = self._create_rejected(request, risk.message)
+            self.notification.notify(
+                NotificationEvent.ORDER_REJECTED,
+                f"{request.symbol} {request.side} rejected: {risk.message}",
+                {"symbol": request.symbol, "side": request.side, "qty": request.qty, "reason": risk.message},
             )
+            return self._build_response(order)
 
         # 1. 現在価格と資金情報を取得
         current_price, bid_price, ask_price = self._fetch_prices(request.symbol)
@@ -80,9 +86,13 @@ class PaperTradingService:
             existing_pending_qty=pending_qty,
         )
         if not validation.valid:
-            return self._build_response(
-                self._create_rejected(request, validation.message),
+            order = self._create_rejected(request, validation.message)
+            self.notification.notify(
+                NotificationEvent.ORDER_REJECTED,
+                f"{request.symbol} {request.side} validation failed: {validation.message}",
+                {"symbol": request.symbol, "side": request.side, "qty": request.qty, "reason": validation.message},
             )
+            return self._build_response(order)
 
         # 3. 注文レコード作成
         order = Order(
@@ -113,9 +123,20 @@ class PaperTradingService:
 
             qty_delta = order.qty if order.side == "BUY" else -order.qty
             self.position_repo.upsert(order.symbol, qty_delta, Decimal(str(fill_price)))
+
+            self.notification.notify(
+                NotificationEvent.ORDER_FILLED,
+                f"{order.symbol} {order.side} {order.qty} @ {fill_price}",
+                {"symbol": order.symbol, "side": order.side, "qty": order.qty, "price": fill_price},
+            )
         else:
             order.message = result.message
             self.order_repo.update(order)
+            self.notification.notify(
+                NotificationEvent.ORDER_PENDING,
+                f"{order.symbol} {order.side} {order.qty} pending: {result.message}",
+                {"symbol": order.symbol, "side": order.side, "qty": order.qty},
+            )
 
         return self._build_response(order)
 
