@@ -3,8 +3,14 @@ from fastapi import APIRouter
 from app.api.v1.broker import router as broker_router
 from app.api.v1.health import router as health_router
 from app.api.v1.market import router as market_router
+from app.api.v1.signal import router as signal_router
+from app.api.v1.strategy import router as strategy_router
+from app.api.v1.watchlist import router as watchlist_router
 
 api_router = APIRouter()
 api_router.include_router(broker_router, tags=["broker"])
 api_router.include_router(health_router, tags=["health"])
 api_router.include_router(market_router, tags=["market"])
+api_router.include_router(signal_router, tags=["signals"])
+api_router.include_router(strategy_router, tags=["strategies"])
+api_router.include_router(watchlist_router, tags=["watchlist"])

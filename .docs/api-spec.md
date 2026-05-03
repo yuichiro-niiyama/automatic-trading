@@ -108,12 +108,53 @@ GET /api/orders
 GET /api/positions
 POST /api/positions/close-all
 
+## 監視銘柄
+
+GET /api/watchlist/
+
+- 登録されている監視銘柄の一覧を返す。
+- クエリ `enabled_only=true` で有効な銘柄のみに絞り込み。
+
+POST /api/watchlist/
+
+- 新しい銘柄を監視リストに追加する。
+- Body: `symbol`（市場プレフィックス付き）, `name`, `market`（デフォルト US）, `enabled`（デフォルト true）。
+- 同一シンボルは重複登録不可（409）。
+
+PATCH /api/watchlist/{item_id}
+
+- 指定銘柄の `enabled` フラグを更新する。
+
+DELETE /api/watchlist/{item_id}
+
+- 指定銘柄を監視リストから削除する。
+
 ## 戦略
 
-GET /api/strategies
-GET /api/strategies/{strategy_id}
-PATCH /api/strategies/{strategy_id}
-GET /api/signals
+GET /api/strategies/
+
+- 登録されている全戦略設定を返す。
+
+POST /api/strategies/
+
+- 新しい戦略設定を登録する。
+- Body: `name`, `strategy_type`（例: sma_crossover）, `parameters`（JSONB）, `enabled`。
+
+PATCH /api/strategies/{config_id}
+
+- 指定戦略設定のパラメータ、名前、有効/無効を部分的に更新する。
+
+DELETE /api/strategies/{config_id}
+
+- 指定戦略設定を削除する。
+
+## シグナル
+
+GET /api/signals/evaluate
+
+- 指定銘柄に対して有効な戦略を適用し、売買シグナル（BUY/SELL/HOLD）を返す。
+- 初版は `sma_crossover` 戦略のみ対応。
+- クエリ: `symbol`（必須）, `strategy_type`（デフォルト sma_crossover）, `ktype`（デフォルト K_DAY）。
 
 ## 損益
 
