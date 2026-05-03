@@ -1,9 +1,12 @@
 autoflush
+autouse
+checkfirst
 FUTUINC
 healthcheck
 isready
 moomoo
 OPEND
+poolclass
 psycopg
 Pydantic
 pysqlite
@@ -11,3 +14,4 @@ pytest
 sessionmaker
 uvicorn
 VARCHAR
+watchlist
