@@ -28,6 +28,12 @@ class PaperOrderRequest(BaseModel):
         description="live モード時の発注確認。true の場合のみ実際に発注される。paper モードでは無視。",
         examples=[False],
     )
+    idempotency_key: str | None = Field(
+        default=None,
+        description="冪等性キー。同一キーの注文は重複作成されず既存注文が返る。シグナル重複実行防止に利用。",
+        examples=["signal_buy_US.AAPL_[MASKED_PHONE]"],
+        max_length=100,
+    )
 
 
 class PaperOrderResponse(BaseModel):
@@ -39,6 +45,7 @@ class PaperOrderResponse(BaseModel):
     order_type: str
     qty: int
     limit_price: Decimal | None = None
+    idempotency_key: str | None = None
     filled_qty: int = 0
     filled_price: Decimal | None = None
     status: str
@@ -52,3 +59,13 @@ class PaperOrderResponse(BaseModel):
     updated_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class CancelOrderResponse(BaseModel):
+    """注文キャンセルレスポンス。"""
+
+    order_id: uuid.UUID = Field(description="キャンセルされた注文の ID。")
+    symbol: str = Field(description="注文の銘柄コード。")
+    previous_status: str = Field(description="キャンセル前の注文ステータス。", examples=["PENDING"])
+    current_status: str = Field(description="キャンセル後の注文ステータス。", examples=["CANCELED"])
+    message: str = Field(description="キャンセル結果の補足メッセージ。", examples=["Order canceled."])

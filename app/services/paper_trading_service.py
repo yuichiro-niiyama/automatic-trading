@@ -1,3 +1,4 @@
+import uuid
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
@@ -7,10 +8,10 @@ from app.models.order import Order
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.order_repository import OrderRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
-from app.schemas.order import PaperOrderRequest, PaperOrderResponse
+from app.schemas.order import CancelOrderResponse, PaperOrderRequest, PaperOrderResponse
 from app.schemas.position import PaperPositionResponse, PaperPositionSummaryResponse
 from app.services.broker_service import BrokerService
-from app.services.execution_simulator import ExecutionSimulator, FillDecision
+from app.services.execution_simulator import ExecutionSimulator, FillDecision, FillResult
 from app.services.notification_service import NotificationEvent, NotificationService
 from app.services.order_validation_service import OrderValidationService
 from app.services.risk_service import EmergencyStopResult, RiskCheckResult, RiskService
@@ -42,14 +43,16 @@ class PaperTradingService:
     def place_order(self, request: PaperOrderRequest) -> PaperOrderResponse:
         """注文を受け付け、バリデーション → リスクチェック → 約定シミュレーションまで一括実行する。
 
-        1. リスクチェック（緊急停止・日次損失上限）
-        2. BrokerService から現在価格と資金情報を取得
-        3. バリデーション（資金余力・ポジション上限・二重発注・保有数量）
-        4. 注文レコードを PENDING で作成
-        5. ExecutionSimulator で約定判定、FILL ならポジション更新
+        0. 取引モード確認（live 時は二段階確認）
+        1. idempotency_key 重複チェック（既存注文があれば返却）
+        2. リスクチェック（緊急停止・日次損失上限）
+        3. BrokerService から現在価格と資金情報を取得
+        4. バリデーション（資金余力・ポジション上限・二重発注・保有数量）
+        5. 注文レコードを PENDING で作成
+        6. ExecutionSimulator で約定判定（部分約定対応）
 
         Args:
-            request: 注文内容（symbol, side, order_type, qty, limit_price）。
+            request: 注文内容（symbol, side, order_type, qty, limit_price, idempotency_key, confirmed）。
 
         Returns:
             作成された注文の結果（status が FILLED / PENDING / REJECTED のいずれか）。
@@ -69,7 +72,13 @@ class PaperTradingService:
                 confirmation_required=True,
             )
 
-        # 1. リスクチェック
+        # 1. idempotency_key 重複チェック
+        if request.idempotency_key:
+            existing = self.order_repo.find_by_idempotency_key(request.idempotency_key)
+            if existing:
+                return self._build_response(existing)
+
+        # 2. リスクチェック
         risk = self.risk_service.check_before_order()
         if not risk.passed:
             order = self._create_rejected(request, risk.message)
@@ -80,7 +89,7 @@ class PaperTradingService:
             )
             return self._build_response(order)
 
-        # 2. 現在価格と資金情報を取得
+        # 3. 現在価格と資金情報を取得
         current_price, bid_price, ask_price = self._fetch_prices(request.symbol)
         available_cash = self._fetch_available_cash()
         if current_price <= 0:
@@ -88,7 +97,7 @@ class PaperTradingService:
                 self._create_rejected(request, "Failed to fetch current price."),
             )
 
-        # 3. バリデーション
+        # 4. バリデーション
         pos = self.position_repo.get_by_symbol(request.symbol)
         current_qty = pos.qty if pos else 0
         pending_orders = self.order_repo.get_pending_by_symbol(request.symbol, request.side)
@@ -112,49 +121,27 @@ class PaperTradingService:
             )
             return self._build_response(order)
 
-        # 4. 注文レコード作成
+        # 5. 注文レコード作成
         order = Order(
             symbol=request.symbol,
             side=request.side,
             order_type=request.order_type,
             qty=request.qty,
             limit_price=Decimal(str(request.limit_price)) if request.limit_price else None,
+            idempotency_key=request.idempotency_key,
             status="PENDING",
             message="Order accepted.",
         )
         self.order_repo.create(order)
 
-        # 4. 約定シミュレーション
+        # 6. 約定シミュレーション
         result = self.simulator.evaluate(
             order,
             current_price=current_price,
             bid_price=bid_price,
             ask_price=ask_price,
         )
-        if result.decision == FillDecision.FILL:
-            fill_price = result.fill_price or current_price
-            order.filled_qty = order.qty
-            order.filled_price = Decimal(str(fill_price))
-            order.status = "FILLED"
-            order.message = result.message
-            self.order_repo.update(order)
-
-            qty_delta = order.qty if order.side == "BUY" else -order.qty
-            self.position_repo.upsert(order.symbol, qty_delta, Decimal(str(fill_price)))
-
-            self.notification.notify(
-                NotificationEvent.ORDER_FILLED,
-                f"{order.symbol} {order.side} {order.qty} @ {fill_price}",
-                {"symbol": order.symbol, "side": order.side, "qty": order.qty, "price": fill_price},
-            )
-        else:
-            order.message = result.message
-            self.order_repo.update(order)
-            self.notification.notify(
-                NotificationEvent.ORDER_PENDING,
-                f"{order.symbol} {order.side} {order.qty} pending: {result.message}",
-                {"symbol": order.symbol, "side": order.side, "qty": order.qty},
-            )
+        self._apply_fill_result(order, result, current_price)
 
         return self._build_response(order)
 
@@ -214,19 +201,53 @@ class PaperTradingService:
                 bid_price=bid_price,
                 ask_price=ask_price,
             )
-            if result.decision == FillDecision.FILL:
-                fill_price = result.fill_price or current_price
-                order.filled_qty = order.qty
-                order.filled_price = Decimal(str(fill_price))
-                order.status = "FILLED"
-                order.message = result.message
-                self.order_repo.update(order)
-
-                qty_delta = order.qty if order.side == "BUY" else -order.qty
-                self.position_repo.upsert(order.symbol, qty_delta, Decimal(str(fill_price)))
+            self._apply_fill_result(order, result, current_price)
             results.append(self._build_response(order))
 
         return results
+
+    def cancel_order(self, order_id: uuid.UUID) -> CancelOrderResponse:
+        """指定された注文をキャンセルする。
+
+        キャンセル可能なのは PENDING または PARTIAL 状態の注文のみ。
+        既に FILLED / CANCELED / REJECTED の注文はキャンセル不可。
+
+        Args:
+            order_id: キャンセルする注文の ID。
+
+        Returns:
+            キャンセル結果を含む CancelOrderResponse。
+
+        Raises:
+            ValueError: 注文が存在しない場合。
+        """
+        order = self.order_repo.get_by_id(order_id)
+        if order is None:
+            raise ValueError(f"Order not found: {order_id}")
+
+        previous_status = order.status
+        if previous_status in ("CANCELED", "FILLED", "REJECTED"):
+            return CancelOrderResponse(
+                order_id=order.id,
+                symbol=order.symbol,
+                previous_status=previous_status,
+                current_status=previous_status,
+                message=f"Cannot cancel order in {previous_status} status.",
+            )
+
+        self.order_repo.cancel_order(order)
+        self.notification.notify(
+            NotificationEvent.ORDER_PENDING,
+            f"Order {order.symbol} {order.side} canceled.",
+            {"order_id": str(order.id), "symbol": order.symbol, "side": order.side},
+        )
+        return CancelOrderResponse(
+            order_id=order.id,
+            symbol=order.symbol,
+            previous_status=previous_status,
+            current_status=order.status,
+            message="Order canceled.",
+        )
 
     # ------------------------------------------------------------------
     # Risk management delegation
@@ -262,6 +283,49 @@ class PaperTradingService:
     # ------------------------------------------------------------------
     # private helpers
     # ------------------------------------------------------------------
+
+    def _apply_fill_result(self, order: Order, result: FillResult, current_price: float) -> None:
+        """FillResult に基づいて注文とポジションを更新する。
+
+        FILL/PARTIAL の場合は filled_qty/filled_price を更新し、ポジション反映。
+        PARTIAL 時は注文ステータスを "PARTIAL" に設定し、未約定残を保持。
+        PENDING の場合はステータス・メッセージのみ更新。
+
+        Args:
+            order: 更新対象の Order。
+            result: ExecutionSimulator の評価結果。
+            current_price: 現在価格（fill_price が None のときのフォールバック）。
+        """
+        if result.decision in (FillDecision.FILL, FillDecision.PARTIAL):
+            fill_price = result.fill_price or current_price
+            previously_filled = order.filled_qty
+            order.filled_qty += result.filled_qty
+            order.filled_price = Decimal(str(fill_price))
+            order.message = result.message
+
+            if result.decision == FillDecision.FILL:
+                order.status = "FILLED"
+            else:
+                order.status = "PARTIAL"
+            self.order_repo.update(order)
+
+            qty_delta = result.filled_qty if order.side == "BUY" else -result.filled_qty
+            self.position_repo.upsert(order.symbol, qty_delta, Decimal(str(fill_price)))
+
+            self.notification.notify(
+                NotificationEvent.ORDER_FILLED,
+                f"{order.symbol} {order.side} {result.filled_qty}/{order.qty} @ {fill_price}",
+                {"symbol": order.symbol, "side": order.side, "qty": result.filled_qty, "total_qty": order.qty, "price": fill_price},
+            )
+        else:
+            order.message = result.message
+            self.order_repo.update(order)
+            if result.decision == FillDecision.PENDING:
+                self.notification.notify(
+                    NotificationEvent.ORDER_PENDING,
+                    f"{order.symbol} {order.side} {order.qty} pending: {result.message}",
+                    {"symbol": order.symbol, "side": order.side, "qty": order.qty},
+                )
 
     def _fetch_prices(self, symbol: str) -> tuple[float, float | None, float | None]:
         """BrokerService から指定銘柄の現在価格・bid・ask を取得する。
@@ -317,6 +381,7 @@ class PaperTradingService:
         order = Order(
             symbol=request.symbol, side=request.side, order_type=request.order_type,
             qty=request.qty, limit_price=request.limit_price,
+            idempotency_key=request.idempotency_key,
             status="REJECTED", message=message,
         )
         self.order_repo.create(order)
@@ -339,6 +404,7 @@ class PaperTradingService:
             order_type=order.order_type,
             qty=order.qty,
             limit_price=order.limit_price,
+            idempotency_key=order.idempotency_key,
             filled_qty=order.filled_qty,
             filled_price=order.filled_price,
             status=order.status,

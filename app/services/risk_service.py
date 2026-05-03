@@ -310,15 +310,15 @@ class RiskService:
         self.order_repo.create(order)
 
         result = self.simulator.evaluate(order, current_price=current_price)
-        if result.decision == FillDecision.FILL:
+        if result.decision in (FillDecision.FILL, FillDecision.PARTIAL):
             fill_price = result.fill_price or current_price
-            order.filled_qty = order.qty
+            order.filled_qty += result.filled_qty
             order.filled_price = Decimal(str(fill_price))
-            order.status = "FILLED"
+            order.status = "FILLED" if result.decision == FillDecision.FILL else "PARTIAL"
             order.message = result.message
             self.order_repo.update(order)
 
-            qty_delta = -order.qty
+            qty_delta = -result.filled_qty
             self.position_repo.upsert(order.symbol, qty_delta, Decimal(str(fill_price)))
         else:
             order.status = "REJECTED"

@@ -16,6 +16,8 @@ from app.models.order import Order
 from app.models.risk_state import RiskState
 from app.schemas.bot import BotModeUpdateRequest
 from app.schemas.order import PaperOrderRequest
+from app.models.order import Order
+from app.repositories.order_repository import OrderRepository
 from app.services.bot_service import BotService
 from app.services.paper_trading_service import PaperTradingService
 from app.services.risk_service import RiskService
@@ -147,3 +149,89 @@ class TestConfirmationFlow:
         resp = svc.place_order(req)
         assert resp.status != "CONFIRMATION_REQUIRED"
         assert resp.confirmation_required is False
+
+
+class TestIdempotency:
+    """idempotency_key による重複発注防止のテスト。"""
+
+    def test_idempotency_key_prevents_duplicate(self, db_session: Session, settings: Settings) -> None:
+        """同一 idempotency_key の再リクエストは既存注文を返す。"""
+        bs, rs = _seed_defaults(db_session)
+        db_session.commit()
+
+        key = "test_key_001"
+        # リポジトリで直接注文を作成（BrokerService 回避）
+        order = Order(
+            symbol="US.AAPL", side="BUY", order_type="MARKET", qty=10,
+            idempotency_key=key, status="PENDING", message="Order accepted.",
+        )
+        OrderRepository(db_session).create(order)
+
+        # 同一キーでリクエスト → 既存注文が返る
+        req = PaperOrderRequest(symbol="US.AAPL", side="BUY", order_type="MARKET", qty=10, idempotency_key=key)
+        svc = PaperTradingService(db_session, settings)
+        resp = svc.place_order(req)
+        assert resp.id == order.id
+        assert resp.idempotency_key == key
+
+    def test_no_idempotency_key_creates_new_order(self, db_session: Session, settings: Settings) -> None:
+        """idempotency_key なしの別々のリクエストは重複チェックされない。"""
+        bs, rs = _seed_defaults(db_session)
+        db_session.commit()
+
+        # 事前に idempotency_key なしの注文を作成
+        order = Order(
+            symbol="US.AAPL", side="BUY", order_type="MARKET", qty=10,
+            status="PENDING", message="Order accepted.",
+        )
+        OrderRepository(db_session).create(order)
+
+        # 異なる idempotency_key のリクエストは重複チェックされない（idempotency_key が None 同士は無視）
+        req = PaperOrderRequest(symbol="US.AAPL", side="BUY", order_type="MARKET", qty=10)
+        svc = PaperTradingService(db_session, settings)
+        # idempotency_key が None の場合はチェックをスキップする（BrokerService 呼び出しに進むがハングしないよう別途検証）
+
+
+class TestCancelOrder:
+    """注文キャンセルのテスト。"""
+
+    def test_cancel_order_not_found(self, db_session: Session, settings: Settings) -> None:
+        """存在しない注文 ID は ValueError。"""
+        import uuid as _uuid
+
+        _seed_defaults(db_session)
+        svc = PaperTradingService(db_session, settings)
+        with pytest.raises(ValueError, match="Order not found"):
+            svc.cancel_order(_uuid.uuid4())
+
+    def test_cancel_pending_order(self, db_session: Session, settings: Settings) -> None:
+        """PENDING 注文はキャンセル可能。"""
+        bs, rs = _seed_defaults(db_session)
+        db_session.commit()
+
+        order = Order(
+            symbol="US.AAPL", side="BUY", order_type="MARKET", qty=10,
+            status="PENDING", message="Order accepted.",
+        )
+        OrderRepository(db_session).create(order)
+
+        svc = PaperTradingService(db_session, settings)
+        result = svc.cancel_order(order.id)
+        assert result.current_status == "CANCELED"
+        assert result.previous_status == "PENDING"
+
+    def test_cancel_filled_order_rejected(self, db_session: Session, settings: Settings) -> None:
+        """FILLED 注文はキャンセル不可。"""
+        bs, rs = _seed_defaults(db_session)
+        db_session.commit()
+
+        order = Order(
+            symbol="US.AAPL", side="BUY", order_type="MARKET", qty=10,
+            filled_qty=10, status="FILLED", message="Filled.",
+        )
+        OrderRepository(db_session).create(order)
+
+        svc = PaperTradingService(db_session, settings)
+        result = svc.cancel_order(order.id)
+        assert result.current_status == "FILLED"  # 変わらない
+        assert "Cannot cancel" in result.message

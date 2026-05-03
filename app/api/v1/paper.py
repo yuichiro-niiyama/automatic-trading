@@ -1,11 +1,13 @@
+import uuid
+
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
-from app.schemas.order import PaperOrderRequest, PaperOrderResponse
+from app.schemas.order import CancelOrderResponse, PaperOrderRequest, PaperOrderResponse
 from app.schemas.position import PaperPositionSummaryResponse
 from app.services.paper_trading_service import PaperTradingService
 from app.services.risk_service import RiskCheckResult, EmergencyStopResult
@@ -118,3 +120,24 @@ def toggle_emergency_stop(
     if activate:
         return svc.activate_emergency_stop(reason)
     return svc.deactivate_emergency_stop()
+
+
+@router.delete(
+    "/orders/{order_id}",
+    response_model=CancelOrderResponse,
+    summary="注文をキャンセル",
+    description=(
+        "指定された注文をキャンセルします。"
+        "キャンセル可能なのは PENDING または PARTIAL 状態の注文のみです。"
+    ),
+)
+def cancel_order(
+    order_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> CancelOrderResponse:
+    """注文をキャンセルする。"""
+    try:
+        return PaperTradingService(db, settings).cancel_order(order_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))

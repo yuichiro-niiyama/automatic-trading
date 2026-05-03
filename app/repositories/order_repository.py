@@ -45,3 +45,29 @@ class OrderRepository(BaseRepository):
             PENDING 状態の Order のリスト。
         """
         return self.db.query(Order).filter(Order.status == "PENDING").all()
+
+    def find_by_idempotency_key(self, key: str) -> Order | None:
+        """idempotency_key で既存注文を検索する。
+
+        Args:
+            key: 検索する idempotency_key。
+
+        Returns:
+            該当する Order、存在しない場合は None。
+        """
+        return self.db.query(Order).filter(Order.idempotency_key == key).first()
+
+    def cancel_order(self, order: Order) -> Order:
+        """注文をキャンセル（CANCELED 状態に更新）する。
+
+        Args:
+            order: キャンセルする Order。
+
+        Returns:
+            更新された Order。
+        """
+        order.status = "CANCELED"
+        order.message = "Order canceled by user."
+        self.db.commit()
+        self.db.refresh(order)
+        return order

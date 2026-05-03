@@ -168,11 +168,19 @@ GET /api/signals/evaluate
 POST /api/paper/orders
 
 - 模擬注文を発行し、バリデーションと約定シミュレーションを一括実行する。
-- Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), `qty`, `limit_price` (LIMIT時必須), `confirmed`（live モード時に true 必須）。
+- Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), `qty`, `limit_price` (LIMIT時必須), `confirmed`（live モード時に true 必須）, `idempotency_key`（重複発注防止用の冪等性キー）。
 - live モード時、`confirmed: false` では発注されず `CONFIRMATION_REQUIRED` が返る。
 - paper モードでは `confirmed` は無視される。
+- `idempotency_key` を指定すると同一キーの重複発注が防止される（既存注文が返る）。
 - バリデーション: 資金余力、ポジション上限、二重発注、保有数量をチェック。
 - MARKET 注文は即時約定、LIMIT 注文は条件一致時に約定、条件不一致時は PENDING。
+- 部分約定時は `PARTIAL` ステータス、`filled_qty` < `qty` となり、未約定残は再評価可能。
+
+DELETE /api/paper/orders/{order_id}
+
+- 指定注文をキャンセルする。
+- キャンセル可能なのは PENDING または PARTIAL 状態の注文のみ。
+- FILLED / CANCELED / REJECTED 状態の注文はキャンセル不可。
 
 GET /api/paper/orders
 

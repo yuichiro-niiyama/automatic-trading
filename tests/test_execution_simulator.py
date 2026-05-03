@@ -75,3 +75,40 @@ def test_limit_sell_pending_below_limit() -> None:
     order = make_order(order_type="LIMIT", side="SELL", limit_price=Decimal("150.0"))
     result = sim.evaluate(order, current_price=148.0)
     assert result.decision == FillDecision.PENDING
+
+
+def test_partial_fill_with_ratio() -> None:
+    """fill_ratio が 1.0 未満の場合、PARTIAL が返る。"""
+    sim = ExecutionSimulator(fill_ratio=0.6)
+    order = make_order(order_type="MARKET", side="BUY", qty=10)
+    result = sim.evaluate(order, current_price=150.0)
+    assert result.decision == FillDecision.PARTIAL
+    assert result.filled_qty == 6  # 0.6 * 10 = 6
+
+
+def test_partial_fill_on_already_partially_filled() -> None:
+    """既に部分約定済みの注文は残数量に対して部分的に約定。"""
+    sim = ExecutionSimulator(fill_ratio=0.5)
+    order = make_order(order_type="MARKET", side="BUY", qty=10, filled_qty=6)
+    result = sim.evaluate(order, current_price=150.0)
+    # 残 4 の 50% = 2 が約定（残 4 > 2 なので PARTIAL）
+    assert result.decision == FillDecision.PARTIAL
+    assert result.filled_qty == 2
+
+
+def test_partial_fill_rounds_up_on_small_remaining() -> None:
+    """fill_ratio が小さくても最低 1 株は約定。"""
+    sim = ExecutionSimulator(fill_ratio=0.01)
+    order = make_order(order_type="MARKET", side="BUY", qty=5)
+    result = sim.evaluate(order, current_price=150.0)
+    assert result.decision == FillDecision.PARTIAL
+    assert result.filled_qty == 1  # max(1, int(5*0.01)) = 1
+
+
+def test_fully_filled_order_returns_fill_with_zero_qty() -> None:
+    """既に全量約定済みの注文は FILL + filled_qty=0 が返る。"""
+    sim = ExecutionSimulator()
+    order = make_order(order_type="MARKET", side="BUY", qty=10, filled_qty=10)
+    result = sim.evaluate(order, current_price=150.0)
+    assert result.decision == FillDecision.FILL
+    assert result.filled_qty == 0
