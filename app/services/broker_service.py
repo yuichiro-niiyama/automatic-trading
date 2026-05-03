@@ -738,6 +738,130 @@ class BrokerService:
             message="Order type checks completed.",
         )
 
+    # ------------------------------------------------------------------
+    # 注文発行
+    # ------------------------------------------------------------------
+
+    def place_order(
+        self,
+        symbol: str,
+        side: str,
+        order_type: str,
+        qty: int,
+        price: float | None = None,
+    ) -> dict:
+        """moomoo SDK 経由で注文を発行する。
+
+        Args:
+            symbol: 銘柄コード（例: US.AAPL）。
+            side: 売買方向（BUY / SELL）。
+            order_type: 注文種別（MARKET / LIMIT / NORMAL）。
+            qty: 注文数量。
+            price: 指値価格（LIMIT 注文時に必須）。
+
+        Returns:
+            status: ok / error
+            broker_order_id: moomoo 側の注文 ID
+            message: 補足メッセージ
+        """
+        host = self.settings.moomoo_opend_host
+        port = self.settings.moomoo_opend_port
+
+        try:
+            sdk = self._load_sdk()
+            trade_ctx = self._create_security_trade_context(sdk)
+            try:
+                trd_side = sdk.TrdSide.BUY if side.upper() == "BUY" else sdk.TrdSide.SELL
+                otype = self._get_order_type(sdk, order_type)
+                trd_env = self._get_trade_env(sdk)
+
+                ret, data = trade_ctx.place_order(
+                    code=symbol,
+                    price=price or 0.0,
+                    qty=qty,
+                    trd_side=trd_side,
+                    order_type=otype,
+                    trd_env=trd_env,
+                )
+            finally:
+                trade_ctx.close()
+        except Exception as exc:
+            return {"status": "error", "broker_order_id": None, "message": self._build_sdk_error_message("place_order", exc)}
+
+        if ret != getattr(sdk, "RET_OK", 0):
+            return {"status": "error", "broker_order_id": None, "message": str(data)}
+
+        rows = self._dataframe_to_rows(data)
+        if not rows:
+            return {"status": "error", "broker_order_id": None, "message": "No order data returned."}
+        order_id = str(rows[0].get("order_id", ""))
+        return {"status": "ok", "broker_order_id": order_id, "message": "Order placed."}
+
+    def cancel_order(self, broker_order_id: str) -> dict:
+        """moomoo SDK 経由で注文をキャンセルする。
+
+        Args:
+            broker_order_id: moomoo 側の注文 ID。
+
+        Returns:
+            status: ok / error
+            message: 補足メッセージ
+        """
+        host = self.settings.moomoo_opend_host
+        port = self.settings.moomoo_opend_port
+
+        try:
+            sdk = self._load_sdk()
+            trade_ctx = self._create_security_trade_context(sdk)
+            try:
+                trd_env = self._get_trade_env(sdk)
+                ret, data = trade_ctx.modify_order(
+                    modify_order_op=sdk.ModifyOrderOp.CANCEL,
+                    order_id=broker_order_id,
+                    qty=0,
+                    price=0.0,
+                    trd_env=trd_env,
+                )
+            finally:
+                trade_ctx.close()
+        except Exception as exc:
+            return {"status": "error", "message": self._build_sdk_error_message("cancel_order", exc)}
+
+        if ret != getattr(sdk, "RET_OK", 0):
+            return {"status": "error", "message": str(data)}
+        return {"status": "ok", "message": "Order canceled."}
+
+    def sync_order_status(self, broker_order_id: str | None = None) -> list[dict]:
+        """moomoo から当日の注文ステータスを取得する。
+
+        Args:
+            broker_order_id: 特定の注文 ID（None の場合は全件）。
+
+        Returns:
+            注文情報のリスト。
+        """
+        try:
+            sdk = self._load_sdk()
+            trade_ctx = self._create_security_trade_context(sdk)
+            try:
+                trd_env = self._get_trade_env(sdk)
+                ret, data = trade_ctx.order_list_query(
+                    trd_env=trd_env,
+                    order_market=self._get_trade_market(sdk),
+                )
+            finally:
+                trade_ctx.close()
+        except Exception as exc:
+            return [{"status": "error", "message": self._build_sdk_error_message("order_list_query", exc)}]
+
+        if ret != getattr(sdk, "RET_OK", 0):
+            return [{"status": "error", "message": str(data)}]
+
+        rows = self._dataframe_to_rows(data)
+        if broker_order_id:
+            rows = [r for r in rows if str(r.get("order_id", "")) == broker_order_id]
+        return rows
+
     def _load_sdk(self) -> ModuleType:
         """moomoo SDK を読み込む。
 

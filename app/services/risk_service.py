@@ -18,7 +18,6 @@ from app.repositories.paper_position_repository import PaperPositionRepository
 from app.repositories.risk_state_repository import RiskStateRepository
 from app.services.audit_service import AuditService
 from app.services.broker_service import BrokerService
-from app.services.execution_simulator import ExecutionSimulator, FillDecision
 from app.services.notification_service import NotificationEvent, NotificationService
 
 
@@ -59,8 +58,8 @@ class RiskService:
         self.position_repo = PaperPositionRepository(db)
         self.order_repo = OrderRepository(db)
         self.risk_state_repo = RiskStateRepository(db)
-        self.simulator = ExecutionSimulator()
         self.audit = AuditService(db)
+        self.broker = BrokerService(settings)
         self.notification = NotificationService()
 
     # ------------------------------------------------------------------
@@ -299,7 +298,7 @@ class RiskService:
         return current, bid, ask
 
     def _create_close_order(self, pos: PaperPosition, current_price: float) -> Order:
-        """ポジション決済の成行注文を作成し、即時約定させる。
+        """ポジション決済の成行注文を moomoo 経由で発行する。
 
         Args:
             pos: 決済する PaperPosition。
@@ -308,31 +307,55 @@ class RiskService:
         Returns:
             作成された Order。
         """
+        result = self.broker.place_order(
+            symbol=pos.symbol,
+            side="SELL",
+            order_type="MARKET",
+            qty=pos.qty,
+        )
+        if result["status"] != "ok":
+            order = Order(
+                symbol=pos.symbol,
+                side="SELL",
+                order_type="MARKET",
+                qty=pos.qty,
+                price=pos.avg_cost_price,
+                status="REJECTED",
+                message=f"Broker rejected: {result['message']}",
+            )
+            self.order_repo.create(order)
+            return order
+
         order = Order(
             symbol=pos.symbol,
             side="SELL",
             order_type="MARKET",
             qty=pos.qty,
+            price=pos.avg_cost_price,
+            broker_order_id=result["broker_order_id"],
             status="PENDING",
             message="Risk management close.",
-            price=pos.avg_cost_price,
         )
         self.order_repo.create(order)
 
-        result = self.simulator.evaluate(order, current_price=current_price)
-        if result.decision in (FillDecision.FILL, FillDecision.PARTIAL):
-            fill_price = result.fill_price or current_price
-            order.filled_qty += result.filled_qty
-            order.filled_price = Decimal(str(fill_price))
-            order.status = "FILLED" if result.decision == FillDecision.FILL else "PARTIAL"
-            order.message = result.message
-            self.order_repo.update(order)
+        # moomoo からステータス同期
+        rows = self.broker.sync_order_status(broker_order_id=result["broker_order_id"])
+        if rows and rows[0].get("status") != "error":
+            row = rows[0]
+            dealt_qty = int(row.get("dealt_qty", 0) or 0)
+            dealt_avg = float(row.get("dealt_avg_price", 0) or 0)
+            moomoo_status = str(row.get("order_status", ""))
 
-            qty_delta = -result.filled_qty
-            self.position_repo.upsert(order.symbol, qty_delta, Decimal(str(fill_price)))
-        else:
-            order.status = "REJECTED"
-            order.message = f"Close failed: {result.message}"
-            self.order_repo.update(order)
+            if dealt_qty > 0:
+                order.filled_qty = dealt_qty
+                order.filled_price = Decimal(str(dealt_avg)) if dealt_avg > 0 else order.filled_price
+                order.status = "FILLED" if moomoo_status == "FILLED_ALL" else "PARTIAL"
+                order.message = f"Broker status: {moomoo_status}"
 
+                qty_delta = -dealt_qty
+                self.position_repo.upsert(order.symbol, qty_delta, Decimal(str(dealt_avg)))
+            else:
+                order.message = f"Broker status: {moomoo_status}"
+
+        self.order_repo.update(order)
         return order

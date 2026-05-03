@@ -12,18 +12,37 @@ from app.schemas.order import CancelOrderResponse, PaperOrderRequest, PaperOrder
 from app.schemas.position import PaperPositionResponse, PaperPositionSummaryResponse
 from app.services.audit_service import AuditService
 from app.services.broker_service import BrokerService
-from app.services.execution_simulator import ExecutionSimulator, FillDecision, FillResult
 from app.services.notification_service import NotificationEvent, NotificationService
 from app.services.order_validation_service import OrderValidationService
 from app.services.risk_service import EmergencyStopResult, RiskCheckResult, RiskService
 
 
 class PaperTradingService:
-    """紙取引の注文ライフサイクル全体を管理するサービス。
+    """paper/live 取引の注文ライフサイクル全体を管理するサービス。
 
-    バリデーション → リスクチェック → 注文作成 → 約定シミュレーション → ポジション更新までを一括実行する。
+    バリデーション → リスクチェック → BrokerService 経由で moomoo に発注 → ステータス同期。
     live モード時は confirmed フラグによる二段階確認が必要。
     """
+
+    # moomoo の order_status から内部ステータスへの対応
+    _STATUS_MAP: dict[str, str] = {
+        "SUBMITTED": "PENDING",
+        "SUBMITTING": "PENDING",
+        "WAITING_SUBMIT": "PENDING",
+        "UNSUBMITTED": "PENDING",
+        "FILLED_ALL": "FILLED",
+        "FILLED_PART": "PARTIAL",
+        "CANCELLED_ALL": "CANCELED",
+        "CANCELLED_PART": "CANCELED",
+        "CANCELLING_ALL": "CANCELED",
+        "CANCELLING_PART": "CANCELED",
+        "FILL_CANCELLED": "FILLED",
+        "FAILED": "REJECTED",
+        "SUBMIT_FAILED": "REJECTED",
+        "TIMEOUT": "REJECTED",
+        "DISABLED": "CANCELED",
+        "DELETED": "CANCELED",
+    }
 
     def __init__(self, db: Session, settings: Settings) -> None:
         """
@@ -37,7 +56,7 @@ class PaperTradingService:
         self.position_repo = PaperPositionRepository(db)
         self.bot_setting_repo = BotSettingRepository(db)
         self.validator = OrderValidationService()
-        self.simulator = ExecutionSimulator()
+        self.broker = BrokerService(settings)
         self.risk_service = RiskService(db, settings)
         self.audit = AuditService(db)
         self.notification = NotificationService()
@@ -92,7 +111,7 @@ class PaperTradingService:
             return self._build_response(order)
 
         # 3. 現在価格と資金情報を取得
-        current_price, bid_price, ask_price = self._fetch_prices(request.symbol)
+        current_price, _, _ = self._fetch_prices(request.symbol)
         available_cash = self._fetch_available_cash()
         if current_price <= 0:
             return self._build_response(
@@ -123,31 +142,42 @@ class PaperTradingService:
             )
             return self._build_response(order)
 
-        # 5. 注文レコード作成
+        # 5. moomoo に発注
+        limit_price = float(request.limit_price) if request.limit_price else None
+        result = self.broker.place_order(
+            symbol=request.symbol,
+            side=request.side,
+            order_type=request.order_type,
+            qty=request.qty,
+            price=limit_price,
+        )
+
+        if result["status"] != "ok":
+            order = self._create_rejected(request, f"Broker rejected: {result['message']}")
+            return self._build_response(order)
+
+        broker_order_id = result["broker_order_id"]
+
+        # 6. 注文レコード作成（moomoo の broker_order_id を紐付け）
         order = Order(
             symbol=request.symbol,
             side=request.side,
             order_type=request.order_type,
             qty=request.qty,
-            limit_price=Decimal(str(request.limit_price)) if request.limit_price else None,
+            limit_price=Decimal(str(limit_price)) if limit_price else None,
+            broker_order_id=broker_order_id,
             idempotency_key=request.idempotency_key,
             status="PENDING",
-            message="Order accepted.",
+            message="Order sent to broker.",
         )
         self.order_repo.create(order)
         self.audit.log("ORDER_CREATED", "order", str(order.id), {
             "symbol": order.symbol, "side": order.side, "order_type": order.order_type,
-            "qty": order.qty, "trading_mode": trading_mode,
+            "qty": order.qty, "broker_order_id": broker_order_id, "trading_mode": trading_mode,
         })
 
-        # 6. 約定シミュレーション
-        result = self.simulator.evaluate(
-            order,
-            current_price=current_price,
-            bid_price=bid_price,
-            ask_price=ask_price,
-        )
-        self._apply_fill_result(order, result, current_price)
+        # 7. moomoo から注文ステータスを同期
+        self._sync_order_with_broker(order)
 
         return self._build_response(order)
 
@@ -187,27 +217,17 @@ class PaperTradingService:
         return [self._build_response(o) for o in self.order_repo.get_all()]
 
     def evaluate_pending_orders(self) -> list[PaperOrderResponse]:
-        """未決済（PENDING）注文を現在価格で再評価し、条件を満たせば約定させる。
+        """未決済（PENDING/PARTIAL）注文を moomoo と同期し、ステータスを更新する。
 
         Returns:
-            再評価後の全 PENDING 注文の結果リスト。
+            同期後の全未決済注文の結果リスト。
         """
         pending = self.order_repo.get_open_orders()
         results: list[PaperOrderResponse] = []
 
         for order in pending:
-            current_price, bid_price, ask_price = self._fetch_prices(order.symbol)
-            if current_price <= 0:
-                results.append(self._build_response(order))
-                continue
-
-            result = self.simulator.evaluate(
-                order,
-                current_price=current_price,
-                bid_price=bid_price,
-                ask_price=ask_price,
-            )
-            self._apply_fill_result(order, result, current_price)
+            if order.broker_order_id:
+                self._sync_order_with_broker(order)
             results.append(self._build_response(order))
 
         return results
@@ -241,10 +261,14 @@ class PaperTradingService:
                 message=f"Cannot cancel order in {previous_status} status.",
             )
 
+        # moomoo 側でキャンセル（broker_order_id がある場合）
+        if order.broker_order_id:
+            self.broker.cancel_order(order.broker_order_id)
+
         self.order_repo.cancel_order(order)
         self.audit.log("ORDER_CANCELED", "order", str(order.id), {
             "symbol": order.symbol, "side": order.side, "qty": order.qty,
-            "previous_status": previous_status,
+            "previous_status": previous_status, "broker_order_id": order.broker_order_id,
         })
         self.notification.notify(
             NotificationEvent.ORDER_PENDING,
@@ -275,27 +299,34 @@ class PaperTradingService:
         for pos in positions:
             if pos.qty <= 0:
                 continue
-            current_price, _, _ = self._fetch_prices(pos.symbol)
-            if current_price <= 0:
+
+            result = self.broker.place_order(
+                symbol=pos.symbol,
+                side="SELL",
+                order_type="MARKET",
+                qty=pos.qty,
+            )
+            if result["status"] != "ok":
                 failed.append(pos.symbol)
                 continue
 
+            broker_order_id = result["broker_order_id"]
             order = Order(
                 symbol=pos.symbol,
                 side="SELL",
                 order_type="MARKET",
                 qty=pos.qty,
                 price=pos.avg_cost_price,
+                broker_order_id=broker_order_id,
                 status="PENDING",
                 message=f"Session close liquidation: {reason}.",
             )
             self.order_repo.create(order)
             self.audit.log("POSITION_CLOSED", "order", str(order.id), {
-                "symbol": pos.symbol, "qty": pos.qty, "reason": reason,
+                "symbol": pos.symbol, "qty": pos.qty, "reason": reason, "broker_order_id": broker_order_id,
             })
 
-            result = self.simulator.evaluate(order, current_price=current_price)
-            self._apply_fill_result(order, result, current_price)
+            self._sync_order_with_broker(order)
             if order.status in ("FILLED", "PARTIAL"):
                 closed.append(pos.symbol)
             else:
@@ -344,57 +375,64 @@ class PaperTradingService:
     # private helpers
     # ------------------------------------------------------------------
 
-    def _apply_fill_result(self, order: Order, result: FillResult, current_price: float) -> None:
-        """FillResult に基づいて注文とポジションを更新する。
-
-        FILL/PARTIAL の場合は filled_qty/filled_price を更新し、ポジション反映。
-        PARTIAL 時は注文ステータスを "PARTIAL" に設定し、未約定残を保持。
-        PENDING の場合はステータス・メッセージのみ更新。
+    def _sync_order_with_broker(self, order: Order) -> None:
+        """moomoo から注文ステータスを同期し、約定していればポジションを更新する。
 
         Args:
-            order: 更新対象の Order。
-            result: ExecutionSimulator の評価結果。
-            current_price: 現在価格（fill_price が None のときのフォールバック）。
+            order: 同期対象の Order（broker_order_id 必須）。
         """
-        if result.decision in (FillDecision.FILL, FillDecision.PARTIAL):
-            fill_price = result.fill_price or current_price
-            order.filled_qty += result.filled_qty
-            order.filled_price = Decimal(str(fill_price))
-            # SELL 注文の場合はポジションの平均原価を order.price に設定（損益計算用）
+        if not order.broker_order_id:
+            return
+
+        rows = self.broker.sync_order_status(broker_order_id=order.broker_order_id)
+        if not rows or rows[0].get("status") == "error":
+            return
+
+        row = rows[0]
+        moomoo_status = str(row.get("order_status", ""))
+        internal_status = self._STATUS_MAP.get(moomoo_status, "PENDING")
+
+        # 既に同じ状態ならスキップ
+        if internal_status == order.status and order.filled_qty == int(row.get("dealt_qty", 0) or 0):
+            return
+
+        previous_status = order.status
+        order.status = internal_status
+
+        # 約定数量・価格を更新
+        dealt_qty = int(row.get("dealt_qty", 0) or 0)
+        dealt_avg = float(row.get("dealt_avg_price", 0) or 0)
+
+        if dealt_qty > 0 and dealt_qty != order.filled_qty:
+            new_filled = dealt_qty - order.filled_qty
+            order.filled_qty = dealt_qty
+            order.filled_price = Decimal(str(dealt_avg)) if dealt_avg > 0 else order.filled_price
+
+            # SELL 注文の場合はポジション原価を設定
             if order.side == "SELL" and order.price is None:
                 pos = self.position_repo.get_by_symbol(order.symbol)
                 if pos is not None:
                     order.price = pos.avg_cost_price
-            order.message = result.message
 
-            if result.decision == FillDecision.FILL:
-                order.status = "FILLED"
-            else:
-                order.status = "PARTIAL"
-            self.order_repo.update(order)
+            qty_delta = new_filled if order.side == "BUY" else -new_filled
+            self.position_repo.upsert(order.symbol, qty_delta, Decimal(str(dealt_avg)))
 
-            qty_delta = result.filled_qty if order.side == "BUY" else -result.filled_qty
-            self.position_repo.upsert(order.symbol, qty_delta, Decimal(str(fill_price)))
+        order.message = f"Broker status: {moomoo_status}"
 
-            self.notification.notify(
-                NotificationEvent.ORDER_FILLED,
-                f"{order.symbol} {order.side} {result.filled_qty}/{order.qty} @ {fill_price}",
-                {"symbol": order.symbol, "side": order.side, "qty": result.filled_qty, "total_qty": order.qty, "price": fill_price},
-            )
-            event_type = "ORDER_FILLED" if result.decision == FillDecision.FILL else "ORDER_PARTIAL"
+        if internal_status in ("FILLED", "PARTIAL") and previous_status != internal_status:
+            event_type = "ORDER_FILLED" if internal_status == "FILLED" else "ORDER_PARTIAL"
             self.audit.log(event_type, "order", str(order.id), {
                 "symbol": order.symbol, "side": order.side,
-                "filled_qty": result.filled_qty, "total_qty": order.qty, "fill_price": fill_price,
+                "filled_qty": order.filled_qty, "total_qty": order.qty, "fill_price": dealt_avg,
+                "broker_status": moomoo_status,
             })
-        else:
-            order.message = result.message
-            self.order_repo.update(order)
-            if result.decision == FillDecision.PENDING:
-                self.notification.notify(
-                    NotificationEvent.ORDER_PENDING,
-                    f"{order.symbol} {order.side} {order.qty} pending: {result.message}",
-                    {"symbol": order.symbol, "side": order.side, "qty": order.qty},
-                )
+            self.notification.notify(
+                NotificationEvent.ORDER_FILLED,
+                f"{order.symbol} {order.side} {order.filled_qty}/{order.qty} @ {dealt_avg}",
+                {"symbol": order.symbol, "side": order.side, "qty": order.filled_qty, "total_qty": order.qty, "price": dealt_avg},
+            )
+
+        self.order_repo.update(order)
 
     def _fetch_prices(self, symbol: str) -> tuple[float, float | None, float | None]:
         """BrokerService から指定銘柄の現在価格・bid・ask を取得する。
@@ -476,6 +514,7 @@ class PaperTradingService:
             order_type=order.order_type,
             qty=order.qty,
             limit_price=order.limit_price,
+            broker_order_id=order.broker_order_id,
             idempotency_key=order.idempotency_key,
             filled_qty=order.filled_qty,
             filled_price=order.filled_price,

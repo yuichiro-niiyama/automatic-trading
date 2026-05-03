@@ -45,6 +45,7 @@ class PaperOrderResponse(BaseModel):
     order_type: str
     qty: int
     limit_price: Decimal | None = None
+    broker_order_id: str | None = None
     idempotency_key: str | None = None
     filled_qty: int = 0
     filled_price: Decimal | None = None
