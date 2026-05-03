@@ -241,6 +241,20 @@ PATCH /api/settings
 GET /api/risk-settings
 PATCH /api/risk-settings
 
+## バックテスト
+
+POST /api/backtest/run
+
+- 過去データに対して戦略のバックテストを実行し、パフォーマンス指標を返す。
+- Body: `symbol`, `strategy_type`（デフォルト sma_crossover）, `short_window`, `long_window`, `initial_capital`, `ktype`。
+- レスポンス: `total_return_pct`, `total_trades`, `winning_trades`, `losing_trades`, `win_rate`, `profit_factor`, `max_drawdown_pct`, `avg_return_per_trade`, `equity_curve`。
+
+POST /api/backtest/compare
+
+- 複数の短期/長期 MA 期間の組み合わせでバックテストを実行し比較する。
+- Body: `symbol`, `strategy_type`, `short_windows[]`, `long_windows[]`, `ktype`。
+- レスポンス: `results[]`（総リターン降順）。
+
 ## 通知・監査
 
 GET /api/audit-logs
