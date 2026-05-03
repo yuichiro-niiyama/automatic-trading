@@ -1,11 +1,10 @@
-from sqlalchemy.orm import Session
+from typing import ClassVar
 
 from app.models.user import User
+from app.repositories.base import BaseRepository
 
 
-class UserRepository:
-    def __init__(self, db: Session) -> None:
-        self.db = db
+class UserRepository(BaseRepository):
+    """User テーブルのデータアクセスを担当するリポジトリ。"""
 
-    def list_all(self) -> list[User]:
-        return self.db.query(User).all()
+    _model_class: ClassVar[type] = User

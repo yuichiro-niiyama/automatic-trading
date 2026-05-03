@@ -14,9 +14,17 @@ from app.services.order_validation_service import OrderValidationService
 
 
 class PaperTradingService:
-    """紙取引の注文ライフサイクル全体を管理するサービス。"""
+    """紙取引の注文ライフサイクル全体を管理するサービス。
+
+    バリデーション → 注文作成 → 約定シミュレーション → ポジション更新までを一括実行する。
+    """
 
     def __init__(self, db: Session, settings: Settings) -> None:
+        """
+        Args:
+            db: SQLAlchemy セッション。
+            settings: アプリケーション設定。
+        """
         self.db = db
         self.settings = settings
         self.order_repo = OrderRepository(db)
@@ -25,8 +33,19 @@ class PaperTradingService:
         self.simulator = ExecutionSimulator()
 
     def place_order(self, request: PaperOrderRequest) -> PaperOrderResponse:
-        """注文を受け付け、バリデーション → 約定シミュレーションまで一括実行する。"""
+        """注文を受け付け、バリデーション → 約定シミュレーションまで一括実行する。
 
+        1. BrokerService から現在価格と資金情報を取得
+        2. バリデーション（資金余力・ポジション上限・二重発注・保有数量）
+        3. 注文レコードを PENDING で作成
+        4. ExecutionSimulator で約定判定、FILL ならポジション更新
+
+        Args:
+            request: 注文内容（symbol, side, order_type, qty, limit_price）。
+
+        Returns:
+            作成された注文の結果（status が FILLED / PENDING / REJECTED のいずれか）。
+        """
         # 1. 現在価格と資金情報を取得
         current_price, bid_price, ask_price = self._fetch_prices(request.symbol)
         available_cash = self._fetch_available_cash()
@@ -91,7 +110,13 @@ class PaperTradingService:
         return self._build_response(order)
 
     def get_positions(self) -> PaperPositionSummaryResponse:
-        """保有ポジション一覧と資金サマリを返す。"""
+        """保有ポジション一覧と資金サマリを返す。
+
+        BrokerService から最新の口座情報を取得し、時価総額・利用可能資金を付加する。
+
+        Returns:
+            ポジション一覧と資金サマリを含む PaperPositionSummaryResponse。
+        """
         positions = self.position_repo.get_all()
         pos_responses = [
             PaperPositionResponse(
@@ -112,11 +137,19 @@ class PaperTradingService:
         )
 
     def get_orders(self) -> list[PaperOrderResponse]:
-        """全注文の一覧を返す。"""
-        return [self._build_response(o) for o in self.order_repo.list_all()]
+        """全注文の一覧を新しい順に返す。
+
+        Returns:
+            PaperOrderResponse のリスト。
+        """
+        return [self._build_response(o) for o in self.order_repo.get_all()]
 
     def evaluate_pending_orders(self) -> list[PaperOrderResponse]:
-        """未決済注文を再評価し、約定条件を満たせば執行する。"""
+        """未決済（PENDING）注文を現在価格で再評価し、条件を満たせば約定させる。
+
+        Returns:
+            再評価後の全 PENDING 注文の結果リスト。
+        """
         pending = self.order_repo.get_open_orders()
         results: list[PaperOrderResponse] = []
 
@@ -151,7 +184,15 @@ class PaperTradingService:
     # ------------------------------------------------------------------
 
     def _fetch_prices(self, symbol: str) -> tuple[float, float | None, float | None]:
-        """銘柄の現在価格・bid・ask を取得する。"""
+        """BrokerService から指定銘柄の現在価格・bid・ask を取得する。
+
+        Args:
+            symbol: 銘柄コード。
+
+        Returns:
+            (current_price, bid_price, ask_price) のタプル。
+            取得失敗時は (0.0, None, None)。
+        """
         snapshot = BrokerService(self.settings).get_market_snapshot([symbol])
         if snapshot.status != "ok" or not snapshot.rows:
             return 0.0, None, None
@@ -162,21 +203,37 @@ class PaperTradingService:
         return current, bid, ask
 
     def _fetch_available_cash(self) -> float:
-        """口座の利用可能資金を取得する。"""
+        """BrokerService から口座の利用可能資金を取得する。
+
+        Returns:
+            利用可能資金。取得失敗時は 0.0。
+        """
         account = BrokerService(self.settings).get_account_information()
         if account.status == "ok" and account.funds:
             return float(account.funds[0].get("cash", 0) or 0)
         return 0.0
 
     def _fetch_market_value(self) -> Decimal:
-        """口座の時価総額を取得する。"""
+        """BrokerService から口座の時価総額を取得する。
+
+        Returns:
+            時価総額。取得失敗時は Decimal("0")。
+        """
         account = BrokerService(self.settings).get_account_information()
         if account.status == "ok" and account.funds:
             return Decimal(str(account.funds[0].get("market_val", 0) or 0))
         return Decimal("0")
 
     def _create_rejected(self, request: PaperOrderRequest, message: str) -> Order:
-        """リジェクトされた注文レコードを作成する。"""
+        """バリデーション失敗時のリジェクト注文レコードを作成し DB に保存する。
+
+        Args:
+            request: 元の注文リクエスト。
+            message: リジェクト理由。
+
+        Returns:
+            作成された REJECTED 状態の Order。
+        """
         order = Order(
             symbol=request.symbol, side=request.side, order_type=request.order_type,
             qty=request.qty, limit_price=request.limit_price,
@@ -187,7 +244,14 @@ class PaperTradingService:
 
     @staticmethod
     def _build_response(order: Order) -> PaperOrderResponse:
-        """Order モデルをレスポンススキーマに変換する。"""
+        """Order モデルを PaperOrderResponse スキーマに変換する。
+
+        Args:
+            order: 変換元の Order モデル。
+
+        Returns:
+            変換された PaperOrderResponse。
+        """
         return PaperOrderResponse(
             id=order.id,
             symbol=order.symbol,

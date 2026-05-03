@@ -18,6 +18,14 @@ def _configure_session_factory() -> None:
 
 
 def get_db() -> Generator[Session, None, None]:
+    """FastAPI の依存注入用データベースセッションジェネレータ。
+
+    初回呼び出し時にエンジンを設定し、以降はセッションを生成して返す。
+    リクエスト終了時に自動でクローズする。
+
+    Yields:
+        SQLAlchemy Session オブジェクト。
+    """
     if not _is_configured:
         _configure_session_factory()
 

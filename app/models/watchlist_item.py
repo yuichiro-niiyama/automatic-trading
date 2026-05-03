@@ -9,6 +9,8 @@ from app.models.base import Base
 
 
 class WatchlistItem(Base):
+    """監視対象銘柄を保持するテーブル。"""
+
     __tablename__ = "watchlist_items"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

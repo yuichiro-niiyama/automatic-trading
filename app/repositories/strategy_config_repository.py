@@ -1,37 +1,34 @@
-import uuid
+from typing import ClassVar
 
 from sqlalchemy.orm import Session
 
 from app.models.strategy_config import StrategyConfig
+from app.repositories.base import BaseRepository
 
 
-class StrategyConfigRepository:
+class StrategyConfigRepository(BaseRepository):
+    """StrategyConfig テーブルのデータアクセスを担当するリポジトリ。"""
+
+    _model_class: ClassVar[type] = StrategyConfig
+
     def __init__(self, db: Session) -> None:
-        self.db = db
+        super().__init__(db)
 
     def get_all(self) -> list[StrategyConfig]:
+        """全戦略設定を名前順に取得する。"""
         return self.db.query(StrategyConfig).order_by(StrategyConfig.name).all()
 
     def get_enabled(self) -> list[StrategyConfig]:
+        """有効な戦略設定のみを取得する。"""
         return self.db.query(StrategyConfig).filter(StrategyConfig.enabled.is_(True)).order_by(StrategyConfig.name).all()
 
-    def get_by_id(self, config_id: uuid.UUID) -> StrategyConfig | None:
-        return self.db.query(StrategyConfig).filter(StrategyConfig.id == config_id).first()
-
     def get_by_type(self, strategy_type: str) -> list[StrategyConfig]:
+        """指定種別の戦略設定を取得する。
+
+        Args:
+            strategy_type: 戦略種別（例: sma_crossover）。
+
+        Returns:
+            該当する StrategyConfig のリスト。
+        """
         return self.db.query(StrategyConfig).filter(StrategyConfig.strategy_type == strategy_type).all()
-
-    def create(self, config: StrategyConfig) -> StrategyConfig:
-        self.db.add(config)
-        self.db.commit()
-        self.db.refresh(config)
-        return config
-
-    def update(self, config: StrategyConfig) -> StrategyConfig:
-        self.db.commit()
-        self.db.refresh(config)
-        return config
-
-    def delete(self, config: StrategyConfig) -> None:
-        self.db.delete(config)
-        self.db.commit()

@@ -1,3 +1,8 @@
+"""automatic-trading アプリケーションのエントリポイント。
+
+FastAPI インスタンスを生成し、API ルーターを `/api` プレフィックスでマウントする。
+"""
+
 from fastapi import FastAPI
 
 from app.api.router import api_router

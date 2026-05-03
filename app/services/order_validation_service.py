@@ -27,7 +27,25 @@ class OrderValidationService:
         current_position_qty: int,
         existing_pending_qty: int,
     ) -> ValidationResult:
-        """注文の妥当性をチェックし、結果を返す。"""
+        """注文の妥当性を4段階でチェックし、結果を返す。
+
+        1. 資金余力（買いのみ）
+        2. ポジション上限（買いのみ、資金の MAX_POSITION_PCT まで）
+        3. 二重発注（同一銘柄・方向の未決済注文）
+        4. 売り保有数量（売りのみ、保有数量以上は不可）
+
+        Args:
+            symbol: 銘柄コード。
+            side: 売買方向（BUY または SELL）。
+            qty: 注文数量。
+            price: 想定価格。
+            available_cash: 利用可能資金。
+            current_position_qty: 現在の保有数量。
+            existing_pending_qty: 同一銘柄・方向の未決済注文数量。
+
+        Returns:
+            チェック結果を含む ValidationResult（valid=True/False, message, checks）。
+        """
 
         checks: list[dict[str, object]] = []
 

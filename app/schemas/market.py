@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class MarketSnapshotResponse(BaseModel):
-    """指定銘柄のマーケットスナップショット取得結果を表すレスポンス。"""
+    """マーケットスナップショット取得結果。"""
 
     status: str = Field(description="取得結果。成功時は ok、失敗時は error。", examples=["ok"])
     symbols: list[str] = Field(description="取得対象の銘柄コード一覧。", examples=[["US.AAPL"]])
@@ -33,7 +33,7 @@ class MarketSnapshotResponse(BaseModel):
 
 
 class MarketCandlesResponse(BaseModel):
-    """指定銘柄のローソク足取得結果を表すレスポンス。"""
+    """ローソク足取得結果。"""
 
     status: str = Field(description="取得結果。成功時は ok、失敗時は error。", examples=["ok"])
     symbol: str = Field(description="取得対象の銘柄コード。", examples=["US.AAPL"])

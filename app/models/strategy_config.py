@@ -10,6 +10,8 @@ from app.models.base import Base
 
 
 class StrategyConfig(Base):
+    """売買戦略の設定（名称・種別・JSONB パラメータ）を保持するテーブル。"""
+
     __tablename__ = "strategy_configs"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

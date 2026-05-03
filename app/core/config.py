@@ -5,6 +5,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    """アプリケーション設定を環境変数から読み込む Pydantic Settings クラス。"""
+
     app_env: str = Field(default="local", alias="APP_ENV")
     app_log_level: str = Field(default="INFO", alias="APP_LOG_LEVEL")
     database_url: str = Field(
@@ -25,4 +27,9 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    """Settings のシングルトンを返す（lru_cache で初回のみ .env を読み込む）。
+
+    Returns:
+        キャッシュされた Settings インスタンス。
+    """
     return Settings()

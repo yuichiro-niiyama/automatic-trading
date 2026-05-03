@@ -125,7 +125,12 @@ class BrokerService:
     def get_market_snapshot(self, symbols: list[str]) -> MarketSnapshotResponse:
         """指定された銘柄コードのマーケットスナップショットを取得する。
 
-        例: `US.AAPL`, `US.MSFT`。戻り値には現在値、気配値、出来高など SDK が返す情報を含めます。
+        Args:
+            symbols: 取得対象の銘柄コード一覧（例: ["US.AAPL", "US.MSFT"]）。
+
+        Returns:
+            現在値・気配値・出来高などを含む MarketSnapshotResponse。
+            取得失敗時は status="error"。
         """
 
         host = self.settings.moomoo_opend_host
@@ -528,7 +533,16 @@ class BrokerService:
     def get_market_candles(self, symbol: str, ktype: str, count: int) -> MarketCandlesResponse:
         """指定銘柄の履歴ローソク足を取得する。
 
-        OpenD の `request_history_kline()` を利用し、最新側から `count` 件を返します。
+        OpenD の `request_history_kline()` を利用し、最新側から `count` 件を返す。
+
+        Args:
+            symbol: 銘柄コード（例: US.AAPL）。
+            ktype: 足種別（K_1M, K_5M, K_15M, K_60M, K_DAY など）。
+            count: 取得件数（1-1000）。
+
+        Returns:
+            ローソク足データを含む MarketCandlesResponse。
+            取得失敗時は status="error"。
         """
 
         try:
@@ -581,7 +595,19 @@ class BrokerService:
         )
 
     def get_trading_info(self, symbol: str, order_type: str, price: float) -> BrokerTradingInfoResponse:
-        """指定銘柄・注文種別の取引可能数量情報を取得する。"""
+        """指定銘柄・注文種別の取引可能数量情報を取得する。
+
+        moomoo SDK の `acctradinginfo_query()` を利用する。
+
+        Args:
+            symbol: 銘柄コード（例: US.AAPL）。
+            order_type: 注文種別（NORMAL / MARKET など）。
+            price: 照会に使用する想定価格。
+
+        Returns:
+            取引可能数量情報を含む BrokerTradingInfoResponse。
+            取得失敗時または許可されていない注文種別の場合は status="error"。
+        """
 
         normalized_order_type = order_type.upper()
         allowed_order_types = self._get_allowed_order_types()
@@ -788,9 +814,16 @@ class BrokerService:
         return parsed or ["NORMAL"]
 
     def _build_sdk_error_message(self, action: str, exc: Exception) -> str:
-        """SDK 呼び出し失敗時のメッセージを種別ごとに整形する。
+        """SDK 呼び出し失敗時のメッセージを原因種別ごとに整形する。
 
-        タイムアウト・接続拒否・切断を判別できるようにし、運用時の切り分けを容易にします。
+        タイムアウト・接続拒否・切断を判別し、運用時の切り分けを容易にする。
+
+        Args:
+            action: 失敗した SDK アクション名（例: get_market_snapshot）。
+            exc: 発生した例外。
+
+        Returns:
+            原因分類（タイムアウト/接続拒否/DNS 解決失敗など）を含むエラーメッセージ文字列。
         """
 
         detail = str(exc) or exc.__class__.__name__

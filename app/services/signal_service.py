@@ -4,7 +4,15 @@ from app.services.broker_service import BrokerService
 
 
 def compute_sma(prices: list[float], window: int) -> float | None:
-    """`prices` の末尾 `window` 件の単純移動平均を返す。データ不足時は None。"""
+    """末尾 window 件の単純移動平均を計算する。
+
+    Args:
+        prices: 時系列価格リスト（末尾が最新）。
+        window: 移動平均の期間。
+
+    Returns:
+        移動平均値。データ不足または window <= 0 の場合は None。
+    """
     if len(prices) < window or window <= 0:
         return None
     return sum(prices[-window:]) / window
@@ -21,6 +29,16 @@ def evaluate_sma_crossover(
 
     最新足で短期 MA が長期 MA を上抜けたら BUY（ゴールデンクロス）、
     下抜けたら SELL（デッドクロス）、それ以外は HOLD。
+
+    Args:
+        symbol: 銘柄コード。
+        prices: 時系列価格リスト（末尾が最新）。
+        strategy_name: 使用する戦略の表示名。
+        short_window: 短期移動平均の期間。
+        long_window: 長期移動平均の期間。
+
+    Returns:
+        シグナル判定結果を含む SignalResult。
     """
 
     short_ma = compute_sma(prices, short_window)
@@ -89,7 +107,18 @@ class SignalService:
         long_window: int,
         ktype: str = "K_DAY",
     ) -> SignalResult:
-        """指定銘柄のローソク足を取得し、SMA クロスオーバーを評価する。"""
+        """BrokerService からローソク足を取得し、SMA クロスオーバーを評価する。
+
+        Args:
+            symbol: 銘柄コード。
+            strategy_name: 戦略の表示名。
+            short_window: 短期 MA の期間。
+            long_window: 長期 MA の期間。
+            ktype: ローソク足種別（デフォルト K_DAY）。
+
+        Returns:
+            シグナル判定結果を含む SignalResult。
+        """
 
         # 長い方の MA 計算に必要な数 + バッファ
         count = max(short_window, long_window) + 10

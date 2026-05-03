@@ -10,6 +10,8 @@ from app.models.base import Base
 
 
 class Order(Base):
+    """注文（実取引・模擬取引共通）を保持するテーブル。"""
+
     __tablename__ = "orders"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

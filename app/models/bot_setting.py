@@ -10,6 +10,8 @@ from app.models.base import Base
 
 
 class BotSetting(Base):
+    """Bot のリスク設定を保持するテーブル（max_daily_loss, take_profit_pct, stop_loss_pct）。"""
+
     __tablename__ = "bot_settings"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
