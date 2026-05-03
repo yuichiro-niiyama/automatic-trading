@@ -204,10 +204,23 @@ POST /api/paper/emergency-stop
 - 緊急停止を有効化し、全保有ポジションを成行決済する。以降の新規注文はリジェクトされる。
 - クエリ: `reason`（停止理由）, `activate`（true=有効化, false=解除）。
 
+POST /api/paper/close-all-positions
+
+- 保有中の全ポジションを成行決済する。市場終了前の手仕舞いに使用。
+- クエリ: `reason`（決済理由、デフォルト "session_close"）。
+- レスポンス: `closed_count`, `failed_count`, `closed_symbols`, `failed_symbols`, `reason`。
+
 ## 損益
 
 GET /api/pnl/today
+
+- 本日の実現損益、含み損益、合計損益を計算して返す。
+- レスポンス: `date`, `realized_pl`, `unrealized_pl`, `total_pl`。
+
 GET /api/pnl/history
+
+- 直近 n 日分の日次損益サマリを返す（デフォルト 30 日）。
+- クエリ: `days`（1-365）。
 
 ## 設定
 
@@ -218,5 +231,8 @@ PATCH /api/risk-settings
 
 ## 通知・監査
 
-GET /api/notifications/test
 GET /api/audit-logs
+
+- 全発注・取消・決済操作の監査ログを新しい順に返す。
+- クエリ: `event_type`（フィルタ用）, `limit`（デフォルト 100, 最大 500）。
+- ログ種別: ORDER_CREATED, ORDER_FILLED, ORDER_PARTIAL, ORDER_CANCELED, ORDER_REJECTED, EMERGENCY_STOP_ACTIVATED, EMERGENCY_STOP_DEACTIVATED, STOP_LOSS_TRIGGERED, TAKE_PROFIT_TRIGGERED, MODE_CHANGE, POSITION_CLOSED。

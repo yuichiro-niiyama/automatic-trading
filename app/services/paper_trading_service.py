@@ -10,6 +10,7 @@ from app.repositories.order_repository import OrderRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
 from app.schemas.order import CancelOrderResponse, PaperOrderRequest, PaperOrderResponse
 from app.schemas.position import PaperPositionResponse, PaperPositionSummaryResponse
+from app.services.audit_service import AuditService
 from app.services.broker_service import BrokerService
 from app.services.execution_simulator import ExecutionSimulator, FillDecision, FillResult
 from app.services.notification_service import NotificationEvent, NotificationService
@@ -38,6 +39,7 @@ class PaperTradingService:
         self.validator = OrderValidationService()
         self.simulator = ExecutionSimulator()
         self.risk_service = RiskService(db, settings)
+        self.audit = AuditService(db)
         self.notification = NotificationService()
 
     def place_order(self, request: PaperOrderRequest) -> PaperOrderResponse:
@@ -133,6 +135,10 @@ class PaperTradingService:
             message="Order accepted.",
         )
         self.order_repo.create(order)
+        self.audit.log("ORDER_CREATED", "order", str(order.id), {
+            "symbol": order.symbol, "side": order.side, "order_type": order.order_type,
+            "qty": order.qty, "trading_mode": trading_mode,
+        })
 
         # 6. 約定シミュレーション
         result = self.simulator.evaluate(
@@ -236,6 +242,10 @@ class PaperTradingService:
             )
 
         self.order_repo.cancel_order(order)
+        self.audit.log("ORDER_CANCELED", "order", str(order.id), {
+            "symbol": order.symbol, "side": order.side, "qty": order.qty,
+            "previous_status": previous_status,
+        })
         self.notification.notify(
             NotificationEvent.ORDER_PENDING,
             f"Order {order.symbol} {order.side} canceled.",
@@ -248,6 +258,56 @@ class PaperTradingService:
             current_status=order.status,
             message="Order canceled.",
         )
+
+    def close_all_positions(self, reason: str = "session_close") -> dict:
+        """全保有ポジションを成行決済する。市場終了前の手仕舞い用。
+
+        Args:
+            reason: 決済理由。
+
+        Returns:
+            決済結果のサマリ（closed_count, failed_count, closed_symbols）。
+        """
+        positions = self.position_repo.get_all()
+        closed: list[str] = []
+        failed: list[str] = []
+
+        for pos in positions:
+            if pos.qty <= 0:
+                continue
+            current_price, _, _ = self._fetch_prices(pos.symbol)
+            if current_price <= 0:
+                failed.append(pos.symbol)
+                continue
+
+            order = Order(
+                symbol=pos.symbol,
+                side="SELL",
+                order_type="MARKET",
+                qty=pos.qty,
+                price=pos.avg_cost_price,
+                status="PENDING",
+                message=f"Session close liquidation: {reason}.",
+            )
+            self.order_repo.create(order)
+            self.audit.log("POSITION_CLOSED", "order", str(order.id), {
+                "symbol": pos.symbol, "qty": pos.qty, "reason": reason,
+            })
+
+            result = self.simulator.evaluate(order, current_price=current_price)
+            self._apply_fill_result(order, result, current_price)
+            if order.status in ("FILLED", "PARTIAL"):
+                closed.append(pos.symbol)
+            else:
+                failed.append(pos.symbol)
+
+        return {
+            "closed_count": len(closed),
+            "failed_count": len(failed),
+            "closed_symbols": closed,
+            "failed_symbols": failed,
+            "reason": reason,
+        }
 
     # ------------------------------------------------------------------
     # Risk management delegation
@@ -317,6 +377,11 @@ class PaperTradingService:
                 f"{order.symbol} {order.side} {result.filled_qty}/{order.qty} @ {fill_price}",
                 {"symbol": order.symbol, "side": order.side, "qty": result.filled_qty, "total_qty": order.qty, "price": fill_price},
             )
+            event_type = "ORDER_FILLED" if result.decision == FillDecision.FILL else "ORDER_PARTIAL"
+            self.audit.log(event_type, "order", str(order.id), {
+                "symbol": order.symbol, "side": order.side,
+                "filled_qty": result.filled_qty, "total_qty": order.qty, "fill_price": fill_price,
+            })
         else:
             order.message = result.message
             self.order_repo.update(order)
@@ -385,6 +450,9 @@ class PaperTradingService:
             status="REJECTED", message=message,
         )
         self.order_repo.create(order)
+        self.audit.log("ORDER_REJECTED", "order", str(order.id), {
+            "symbol": order.symbol, "side": order.side, "qty": order.qty, "reason": message,
+        })
         return order
 
     @staticmethod

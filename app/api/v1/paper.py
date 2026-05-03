@@ -141,3 +141,20 @@ def cancel_order(
         return PaperTradingService(db, settings).cancel_order(order_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post(
+    "/close-all-positions",
+    summary="全ポジションを決済",
+    description=(
+        "保有中の全ポジションを成行決済します。市場終了前の手仕舞いに使用します。"
+        "reason パラメータで決済理由を指定可能です。"
+    ),
+)
+def close_all_positions(
+    reason: Annotated[str, Query(description="決済理由。", examples=["session_close"])] = "session_close",
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """全保有ポジションを成行決済する。"""
+    return PaperTradingService(db, settings).close_all_positions(reason)

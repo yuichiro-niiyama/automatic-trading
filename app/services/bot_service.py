@@ -11,6 +11,7 @@ from app.models.order import Order
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.risk_state_repository import RiskStateRepository
 from app.schemas.bot import BotModeUpdateRequest, BotModeUpdateResponse, BotStatusResponse
+from app.services.audit_service import AuditService
 
 
 @dataclass
@@ -23,6 +24,7 @@ class BotService:
     def __post_init__(self) -> None:
         self.bot_setting_repo = BotSettingRepository(self.db)
         self.risk_state_repo = RiskStateRepository(self.db)
+        self.audit = AuditService(self.db)
 
     def get_status(self) -> BotStatusResponse:
         """Bot の現在状態を集約して返す。
@@ -63,6 +65,9 @@ class BotService:
         if request.trading_mode == "paper" and previous_mode == "live":
             bot_setting.trading_mode = "paper"
             self.bot_setting_repo.update(bot_setting)
+            self.audit.log("MODE_CHANGE", "bot_setting", str(bot_setting.id), {
+                "previous_mode": previous_mode, "new_mode": "paper",
+            })
             return BotModeUpdateResponse(
                 previous_mode=previous_mode,
                 current_mode="paper",
@@ -89,6 +94,9 @@ class BotService:
 
             bot_setting.trading_mode = "live"
             self.bot_setting_repo.update(bot_setting)
+            self.audit.log("MODE_CHANGE", "bot_setting", str(bot_setting.id), {
+                "previous_mode": previous_mode, "new_mode": "live",
+            })
             return BotModeUpdateResponse(
                 previous_mode=previous_mode,
                 current_mode="live",

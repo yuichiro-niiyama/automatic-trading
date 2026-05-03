@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings
+from app.models.audit_log import AuditLog
 from app.models.base import Base
 from app.models.bot_setting import BotSetting
 from app.models.order import Order
@@ -35,6 +36,7 @@ def db_session() -> Session:
     BotSetting.__table__.create(bind=engine, checkfirst=True)
     RiskState.__table__.create(bind=engine, checkfirst=True)
     Order.__table__.create(bind=engine, checkfirst=True)
+    AuditLog.__table__.create(bind=engine, checkfirst=True)
 
     session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
     yield session

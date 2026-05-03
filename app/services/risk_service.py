@@ -16,6 +16,7 @@ from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.order_repository import OrderRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
 from app.repositories.risk_state_repository import RiskStateRepository
+from app.services.audit_service import AuditService
 from app.services.broker_service import BrokerService
 from app.services.execution_simulator import ExecutionSimulator, FillDecision
 from app.services.notification_service import NotificationEvent, NotificationService
@@ -59,6 +60,7 @@ class RiskService:
         self.order_repo = OrderRepository(db)
         self.risk_state_repo = RiskStateRepository(db)
         self.simulator = ExecutionSimulator()
+        self.audit = AuditService(db)
         self.notification = NotificationService()
 
     # ------------------------------------------------------------------
@@ -82,6 +84,7 @@ class RiskService:
         state.emergency_stop_reason = reason
         self.risk_state_repo.update(state)
 
+        self.audit.log("EMERGENCY_STOP_ACTIVATED", "risk_state", str(state.id), {"reason": reason})
         self.notification.notify(
             NotificationEvent.EMERGENCY_STOP_ACTIVATED,
             f"Emergency stop activated: {reason}",
@@ -117,6 +120,7 @@ class RiskService:
         state.emergency_stop_active = False
         state.emergency_stop_reason = None
         self.risk_state_repo.update(state)
+        self.audit.log("EMERGENCY_STOP_DEACTIVATED", "risk_state", str(state.id))
         return EmergencyStopResult(activated=False, message="Emergency stop deactivated.")
 
     def is_emergency_stop_active(self) -> bool:
@@ -209,6 +213,9 @@ class RiskService:
                     "cost": float(pos.avg_cost_price), "current": current_price,
                     "change_pct": round(change_pct, 2), "threshold_pct": stop_loss_pct,
                 })
+                self.audit.log("STOP_LOSS_TRIGGERED", "position", str(pos.id), {
+                    "symbol": pos.symbol, "qty": pos.qty, "price": current_price, "change_pct": round(change_pct, 2),
+                })
                 self.notification.notify(
                     NotificationEvent.STOP_LOSS_TRIGGERED,
                     f"Stop loss: {pos.symbol} {pos.qty}株 @ {current_price} ({round(change_pct, 2)}%)",
@@ -220,6 +227,9 @@ class RiskService:
                     "symbol": pos.symbol, "qty": pos.qty,
                     "cost": float(pos.avg_cost_price), "current": current_price,
                     "change_pct": round(change_pct, 2), "threshold_pct": take_profit_pct,
+                })
+                self.audit.log("TAKE_PROFIT_TRIGGERED", "position", str(pos.id), {
+                    "symbol": pos.symbol, "qty": pos.qty, "price": current_price, "change_pct": round(change_pct, 2),
                 })
                 self.notification.notify(
                     NotificationEvent.TAKE_PROFIT_TRIGGERED,
