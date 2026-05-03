@@ -1,0 +1,310 @@
+"""リスク管理サービス。
+
+損切・利確の監視、日次最大損失制御、緊急停止を担当する。
+"""
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.models.order import Order
+from app.models.paper_position import PaperPosition
+from app.repositories.bot_setting_repository import BotSettingRepository
+from app.repositories.order_repository import OrderRepository
+from app.repositories.paper_position_repository import PaperPositionRepository
+from app.repositories.risk_state_repository import RiskStateRepository
+from app.services.broker_service import BrokerService
+from app.services.execution_simulator import ExecutionSimulator, FillDecision
+
+
+@dataclass
+class RiskCheckResult:
+    """リスクチェックの結果。"""
+
+    passed: bool
+    message: str
+    stop_loss_hits: list[dict[str, object]] = field(default_factory=list)
+    take_profit_hits: list[dict[str, object]] = field(default_factory=list)
+    daily_realized_pl: Decimal = Decimal("0")
+    max_daily_loss: Decimal = Decimal("0")
+    emergency_stop_active: bool = False
+
+
+@dataclass
+class EmergencyStopResult:
+    """緊急停止の実行結果。"""
+
+    activated: bool
+    message: str
+    closed_positions: list[str] = field(default_factory=list)
+
+
+class RiskService:
+    """紙取引のリスク管理を担当するサービス。"""
+
+    def __init__(self, db: Session, settings: Settings) -> None:
+        """
+        Args:
+            db: SQLAlchemy セッション。
+            settings: アプリケーション設定。
+        """
+        self.db = db
+        self.settings = settings
+        self.bot_setting_repo = BotSettingRepository(db)
+        self.position_repo = PaperPositionRepository(db)
+        self.order_repo = OrderRepository(db)
+        self.risk_state_repo = RiskStateRepository(db)
+        self.simulator = ExecutionSimulator()
+
+    # ------------------------------------------------------------------
+    # 緊急停止
+    # ------------------------------------------------------------------
+
+    def activate_emergency_stop(self, reason: str) -> EmergencyStopResult:
+        """緊急停止を有効化し、全ポジションを成行決済する。
+
+        Args:
+            reason: 停止理由。
+
+        Returns:
+            実行結果（クローズされたポジション一覧を含む）。
+        """
+        state = self.risk_state_repo.get_current()
+        if state.emergency_stop_active:
+            return EmergencyStopResult(activated=False, message="Emergency stop is already active.")
+
+        state.emergency_stop_active = True
+        state.emergency_stop_reason = reason
+        self.risk_state_repo.update(state)
+
+        # 全ポジションを成行でクローズ
+        closed: list[str] = []
+        positions = self.position_repo.get_all()
+        for pos in positions:
+            current_price, _, _ = self._fetch_prices(pos.symbol)
+            if current_price <= 0:
+                continue
+            order = self._create_close_order(pos, current_price)
+            if order.status == "FILLED":
+                closed.append(pos.symbol)
+
+        return EmergencyStopResult(
+            activated=True,
+            message=f"Emergency stop activated: {reason}",
+            closed_positions=closed,
+        )
+
+    def deactivate_emergency_stop(self) -> EmergencyStopResult:
+        """緊急停止を解除する。
+
+        Returns:
+            実行結果。
+        """
+        state = self.risk_state_repo.get_current()
+        if not state.emergency_stop_active:
+            return EmergencyStopResult(activated=False, message="Emergency stop is not active.")
+        state.emergency_stop_active = False
+        state.emergency_stop_reason = None
+        self.risk_state_repo.update(state)
+        return EmergencyStopResult(activated=False, message="Emergency stop deactivated.")
+
+    def is_emergency_stop_active(self) -> bool:
+        """緊急停止が有効かを返す。
+
+        Returns:
+            緊急停止中なら True。
+        """
+        return self.risk_state_repo.get_current().emergency_stop_active
+
+    # ------------------------------------------------------------------
+    # リスクチェック（注文前）
+    # ------------------------------------------------------------------
+
+    def check_before_order(self) -> RiskCheckResult:
+        """注文発行前のリスクチェック。
+
+        緊急停止中、または日次損失上限を超過している場合は passed=False を返す。
+
+        Returns:
+            RiskCheckResult。
+        """
+        state = self.risk_state_repo.get_current()
+        bot_setting = self.bot_setting_repo.get_latest()
+
+        max_daily_loss = bot_setting.max_daily_loss if bot_setting else Decimal("0")
+        daily_pl = self._compute_daily_realized_pl()
+
+        if state.emergency_stop_active:
+            return RiskCheckResult(
+                passed=False,
+                message=f"Emergency stop active: {state.emergency_stop_reason or 'no reason given'}",
+                daily_realized_pl=daily_pl,
+                max_daily_loss=max_daily_loss,
+                emergency_stop_active=True,
+            )
+
+        if max_daily_loss > 0 and daily_pl <= -max_daily_loss:
+            return RiskCheckResult(
+                passed=False,
+                message=f"Daily loss limit exceeded: PL {daily_pl}, limit -{max_daily_loss}",
+                daily_realized_pl=daily_pl,
+                max_daily_loss=max_daily_loss,
+                emergency_stop_active=False,
+            )
+
+        return RiskCheckResult(
+            passed=True,
+            message="ok",
+            daily_realized_pl=daily_pl,
+            max_daily_loss=max_daily_loss,
+            emergency_stop_active=False,
+        )
+
+    # ------------------------------------------------------------------
+    # 損切・利確チェック（ポジション監視用）
+    # ------------------------------------------------------------------
+
+    def evaluate_positions(self) -> RiskCheckResult:
+        """全保有ポジションを現在価格で評価し、損切・利確判定を行う。
+
+        閾値に達したポジションは自動で成行決済注文を生成する。
+
+        Returns:
+            チェック結果（損切・利確ヒット一覧を含む）。
+        """
+        bot_setting = self.bot_setting_repo.get_latest()
+        take_profit_pct = float(bot_setting.take_profit_pct) if bot_setting else 0.0
+        stop_loss_pct = float(bot_setting.stop_loss_pct) if bot_setting else 0.0
+
+        positions = self.position_repo.get_all()
+        stop_loss_hits: list[dict[str, object]] = []
+        take_profit_hits: list[dict[str, object]] = []
+
+        for pos in positions:
+            if pos.qty <= 0:
+                continue
+
+            current_price, _, _ = self._fetch_prices(pos.symbol)
+            if current_price <= 0:
+                continue
+
+            cost = float(pos.avg_cost_price)
+            change_pct = (current_price - cost) / cost * 100
+
+            if stop_loss_pct > 0 and change_pct <= -stop_loss_pct:
+                self._create_close_order(pos, current_price)
+                stop_loss_hits.append({
+                    "symbol": pos.symbol, "qty": pos.qty,
+                    "cost": float(pos.avg_cost_price), "current": current_price,
+                    "change_pct": round(change_pct, 2), "threshold_pct": stop_loss_pct,
+                })
+            elif take_profit_pct > 0 and change_pct >= take_profit_pct:
+                self._create_close_order(pos, current_price)
+                take_profit_hits.append({
+                    "symbol": pos.symbol, "qty": pos.qty,
+                    "cost": float(pos.avg_cost_price), "current": current_price,
+                    "change_pct": round(change_pct, 2), "threshold_pct": take_profit_pct,
+                })
+
+        daily_pl = self._compute_daily_realized_pl()
+        max_daily_loss = bot_setting.max_daily_loss if bot_setting else Decimal("0")
+        emergency = self.risk_state_repo.get_current().emergency_stop_active
+
+        msg = "No SL/TP hits."
+        if stop_loss_hits:
+            msg = f"Stop loss triggered for: {[h['symbol'] for h in stop_loss_hits]}"
+        if take_profit_hits:
+            msg = f"Take profit triggered for: {[h['symbol'] for h in take_profit_hits]}"
+
+        return RiskCheckResult(
+            passed=len(stop_loss_hits) == 0,  # 損切発生時は警告
+            message=msg,
+            stop_loss_hits=stop_loss_hits,
+            take_profit_hits=take_profit_hits,
+            daily_realized_pl=daily_pl,
+            max_daily_loss=max_daily_loss,
+            emergency_stop_active=emergency,
+        )
+
+    # ------------------------------------------------------------------
+    # private helpers
+    # ------------------------------------------------------------------
+
+    def _compute_daily_realized_pl(self) -> Decimal:
+        """本日約定した売り注文から実現損益を概算する。
+
+        Returns:
+            本日の実現損益（概算）。
+        """
+        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        filled_orders = self.db.query(Order).filter(
+            Order.status == "FILLED",
+            Order.updated_at >= today_start,
+            Order.side == "SELL",
+        ).all()
+
+        pl = Decimal("0")
+        for o in filled_orders:
+            if o.filled_price is not None and o.price is not None:
+                pl += (o.filled_price - o.price) * o.filled_qty
+        return pl
+
+    def _fetch_prices(self, symbol: str) -> tuple[float, float | None, float | None]:
+        """BrokerService から指定銘柄の現在価格を取得する。
+
+        Args:
+            symbol: 銘柄コード。
+
+        Returns:
+            (current_price, bid_price, ask_price) のタプル。
+        """
+        snapshot = BrokerService(self.settings).get_market_snapshot([symbol])
+        if snapshot.status != "ok" or not snapshot.rows:
+            return 0.0, None, None
+        row = snapshot.rows[0]
+        current = float(row.get("last_price", 0) or 0)
+        bid = float(row.get("bid_price", 0) or 0) or None
+        ask = float(row.get("ask_price", 0) or 0) or None
+        return current, bid, ask
+
+    def _create_close_order(self, pos: PaperPosition, current_price: float) -> Order:
+        """ポジション決済の成行注文を作成し、即時約定させる。
+
+        Args:
+            pos: 決済する PaperPosition。
+            current_price: 現在価格。
+
+        Returns:
+            作成された Order。
+        """
+        order = Order(
+            symbol=pos.symbol,
+            side="SELL",
+            order_type="MARKET",
+            qty=pos.qty,
+            status="PENDING",
+            message="Risk management close.",
+            price=pos.avg_cost_price,
+        )
+        self.order_repo.create(order)
+
+        result = self.simulator.evaluate(order, current_price=current_price)
+        if result.decision == FillDecision.FILL:
+            fill_price = result.fill_price or current_price
+            order.filled_qty = order.qty
+            order.filled_price = Decimal(str(fill_price))
+            order.status = "FILLED"
+            order.message = result.message
+            self.order_repo.update(order)
+
+            qty_delta = -order.qty
+            self.position_repo.upsert(order.symbol, qty_delta, Decimal(str(fill_price)))
+        else:
+            order.status = "REJECTED"
+            order.message = f"Close failed: {result.message}"
+            self.order_repo.update(order)
+
+        return order

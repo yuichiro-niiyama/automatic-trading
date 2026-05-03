@@ -177,6 +177,16 @@ GET /api/paper/positions
 
 - 模擬取引で保有中の全ポジションと資金サマリ（時価総額、利用可能資金）を返す。
 
+POST /api/paper/check-risk
+
+- 全保有ポジションを現在価格で評価し、損切・利確の閾値（BotSetting の stop_loss_pct / take_profit_pct）に達したものを自動決済する。
+- 日次実現損益と最大損失上限も返す。
+
+POST /api/paper/emergency-stop
+
+- 緊急停止を有効化し、全保有ポジションを成行決済する。以降の新規注文はリジェクトされる。
+- クエリ: `reason`（停止理由）, `activate`（true=有効化, false=解除）。
+
 ## 損益
 
 GET /api/pnl/today

@@ -8,6 +8,7 @@ from app.models.base import Base
 from app.models.bot_setting import BotSetting
 from app.models.order import Order
 from app.models.paper_position import PaperPosition
+from app.models.risk_state import RiskState
 from app.models.strategy_config import StrategyConfig
 from app.models.user import User
 from app.models.watchlist_item import WatchlistItem

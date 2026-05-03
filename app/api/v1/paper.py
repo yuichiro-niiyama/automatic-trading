@@ -8,6 +8,7 @@ from app.core.database import get_db
 from app.schemas.order import PaperOrderRequest, PaperOrderResponse
 from app.schemas.position import PaperPositionSummaryResponse
 from app.services.paper_trading_service import PaperTradingService
+from app.services.risk_service import RiskCheckResult, EmergencyStopResult
 
 router = APIRouter(prefix="/paper")
 
@@ -20,6 +21,7 @@ router = APIRouter(prefix="/paper")
     description=(
         "紙取引の注文を受け付け、バリデーションと約定シミュレーションを実行します。"
         "MARKET 注文は即時約定、LIMIT 注文は条件一致時に約定します。"
+        "緊急停止中または日次損失上限超過時はリジェクトされます。"
     ),
 )
 def place_paper_order(
@@ -71,3 +73,48 @@ def list_paper_positions(
 ) -> PaperPositionSummaryResponse:
     """模擬ポジション一覧と資金サマリを取得する。"""
     return PaperTradingService(db, settings).get_positions()
+
+
+# ------------------------------------------------------------------
+# Risk management endpoints
+# ------------------------------------------------------------------
+
+
+@router.post(
+    "/check-risk",
+    response_model=RiskCheckResult,
+    summary="損切・利確を評価",
+    description=(
+        "全保有ポジションを現在価格で評価し、損切・利確の閾値に達したものを自動決済します。"
+        "BotSetting の stop_loss_pct / take_profit_pct を使用します。"
+    ),
+)
+def check_risk(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> RiskCheckResult:
+    """損切・利確判定を実行する。"""
+    return PaperTradingService(db, settings).check_risk()
+
+
+@router.post(
+    "/emergency-stop",
+    response_model=EmergencyStopResult,
+    summary="緊急停止を実行",
+    description=(
+        "緊急停止を有効化し、全保有ポジションを成行決済します。"
+        "以降の新規注文はリジェクトされます。"
+        "`activate=false` で解除します。"
+    ),
+)
+def toggle_emergency_stop(
+    reason: Annotated[str, Query(description="停止理由。", examples=["manual trigger"])] = "manual",
+    activate: Annotated[bool, Query(description="true で有効化、false で解除。", examples=[True])] = True,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> EmergencyStopResult:
+    """緊急停止の有効化／解除を行う。"""
+    svc = PaperTradingService(db, settings)
+    if activate:
+        return svc.activate_emergency_stop(reason)
+    return svc.deactivate_emergency_stop()

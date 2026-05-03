@@ -11,12 +11,13 @@ from app.schemas.position import PaperPositionResponse, PaperPositionSummaryResp
 from app.services.broker_service import BrokerService
 from app.services.execution_simulator import ExecutionSimulator, FillDecision
 from app.services.order_validation_service import OrderValidationService
+from app.services.risk_service import EmergencyStopResult, RiskCheckResult, RiskService
 
 
 class PaperTradingService:
     """紙取引の注文ライフサイクル全体を管理するサービス。
 
-    バリデーション → 注文作成 → 約定シミュレーション → ポジション更新までを一括実行する。
+    バリデーション → リスクチェック → 注文作成 → 約定シミュレーション → ポジション更新までを一括実行する。
     """
 
     def __init__(self, db: Session, settings: Settings) -> None:
@@ -31,14 +32,16 @@ class PaperTradingService:
         self.position_repo = PaperPositionRepository(db)
         self.validator = OrderValidationService()
         self.simulator = ExecutionSimulator()
+        self.risk_service = RiskService(db, settings)
 
     def place_order(self, request: PaperOrderRequest) -> PaperOrderResponse:
-        """注文を受け付け、バリデーション → 約定シミュレーションまで一括実行する。
+        """注文を受け付け、バリデーション → リスクチェック → 約定シミュレーションまで一括実行する。
 
-        1. BrokerService から現在価格と資金情報を取得
-        2. バリデーション（資金余力・ポジション上限・二重発注・保有数量）
-        3. 注文レコードを PENDING で作成
-        4. ExecutionSimulator で約定判定、FILL ならポジション更新
+        1. リスクチェック（緊急停止・日次損失上限）
+        2. BrokerService から現在価格と資金情報を取得
+        3. バリデーション（資金余力・ポジション上限・二重発注・保有数量）
+        4. 注文レコードを PENDING で作成
+        5. ExecutionSimulator で約定判定、FILL ならポジション更新
 
         Args:
             request: 注文内容（symbol, side, order_type, qty, limit_price）。
@@ -46,6 +49,13 @@ class PaperTradingService:
         Returns:
             作成された注文の結果（status が FILLED / PENDING / REJECTED のいずれか）。
         """
+        # 0. リスクチェック
+        risk = self.risk_service.check_before_order()
+        if not risk.passed:
+            return self._build_response(
+                self._create_rejected(request, risk.message),
+            )
+
         # 1. 現在価格と資金情報を取得
         current_price, bid_price, ask_price = self._fetch_prices(request.symbol)
         available_cash = self._fetch_available_cash()
@@ -178,6 +188,37 @@ class PaperTradingService:
             results.append(self._build_response(order))
 
         return results
+
+    # ------------------------------------------------------------------
+    # Risk management delegation
+    # ------------------------------------------------------------------
+
+    def check_risk(self) -> RiskCheckResult:
+        """保有ポジションの損切・利確を評価し、条件に達したものを決済する。
+
+        Returns:
+            損切・利確の判定結果を含む RiskCheckResult。
+        """
+        return self.risk_service.evaluate_positions()
+
+    def activate_emergency_stop(self, reason: str = "manual") -> EmergencyStopResult:
+        """緊急停止を有効化し、全ポジションを成行決済する。
+
+        Args:
+            reason: 停止理由。
+
+        Returns:
+            実行結果。
+        """
+        return self.risk_service.activate_emergency_stop(reason)
+
+    def deactivate_emergency_stop(self) -> EmergencyStopResult:
+        """緊急停止を解除する。
+
+        Returns:
+            実行結果。
+        """
+        return self.risk_service.deactivate_emergency_stop()
 
     # ------------------------------------------------------------------
     # private helpers
