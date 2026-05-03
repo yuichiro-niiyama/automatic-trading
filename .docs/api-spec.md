@@ -156,6 +156,27 @@ GET /api/signals/evaluate
 - 初版は `sma_crossover` 戦略のみ対応。
 - クエリ: `symbol`（必須）, `strategy_type`（デフォルト sma_crossover）, `ktype`（デフォルト K_DAY）。
 
+## 紙取引（paper-trade）
+
+POST /api/paper/orders
+
+- 模擬注文を発行し、バリデーションと約定シミュレーションを一括実行する。
+- Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), `qty`, `limit_price` (LIMIT時必須)。
+- バリデーション: 資金余力、ポジション上限、二重発注、保有数量をチェック。
+- MARKET 注文は即時約定、LIMIT 注文は条件一致時に約定、条件不一致時は PENDING。
+
+GET /api/paper/orders
+
+- 発行済みの全模擬注文を新しい順に返す。
+
+POST /api/paper/orders/evaluate
+
+- PENDING 状態の全注文を現在価格で再評価し、条件を満たせば約定させる。
+
+GET /api/paper/positions
+
+- 模擬取引で保有中の全ポジションと資金サマリ（時価総額、利用可能資金）を返す。
+
 ## 損益
 
 GET /api/pnl/today

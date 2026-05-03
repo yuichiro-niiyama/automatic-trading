@@ -1,0 +1,88 @@
+from dataclasses import dataclass, field
+
+
+@dataclass
+class ValidationResult:
+    """注文前バリデーションの結果。"""
+
+    valid: bool
+    message: str
+    available_cash: float = 0.0
+    current_position_qty: int = 0
+    checks: list[dict[str, object]] = field(default_factory=list)
+
+
+class OrderValidationService:
+    """紙取引の注文前バリデーションを担当するサービス。"""
+
+    MAX_POSITION_PCT = 0.30  # 1銘柄あたり資金の30%まで
+
+    def validate(
+        self,
+        symbol: str,
+        side: str,
+        qty: int,
+        price: float,
+        available_cash: float,
+        current_position_qty: int,
+        existing_pending_qty: int,
+    ) -> ValidationResult:
+        """注文の妥当性をチェックし、結果を返す。"""
+
+        checks: list[dict[str, object]] = []
+
+        # 1. 資金余力チェック（買いのみ）
+        if side == "BUY":
+            required = qty * price
+            if required > available_cash:
+                return ValidationResult(
+                    valid=False,
+                    message=f"資金不足: 必要 {required:.2f}, 利用可能 {available_cash:.2f}",
+                    available_cash=available_cash,
+                    current_position_qty=current_position_qty,
+                    checks=[{"check": "buying_power", "result": "fail", "required": required, "available": available_cash}],
+                )
+            checks.append({"check": "buying_power", "result": "pass", "required": required, "available": available_cash})
+
+        # 2. ポジション上限チェック
+        max_qty = max(1, int(available_cash * self.MAX_POSITION_PCT / price))
+        new_total = current_position_qty + qty
+        if new_total > max_qty and side == "BUY":
+            return ValidationResult(
+                valid=False,
+                message=f"ポジション上限超過: 予定 {new_total} 株, 上限 {max_qty} 株",
+                available_cash=available_cash,
+                current_position_qty=current_position_qty,
+                checks=[{"check": "position_limit", "result": "fail", "planned": new_total, "max": max_qty}],
+            )
+        checks.append({"check": "position_limit", "result": "pass", "planned": new_total, "max": max_qty})
+
+        # 3. 二重発注チェック
+        if existing_pending_qty > 0:
+            return ValidationResult(
+                valid=False,
+                message=f"同一銘柄・方向の未決済注文あり: {existing_pending_qty} 株",
+                available_cash=available_cash,
+                current_position_qty=current_position_qty,
+                checks=[{"check": "duplicate_order", "result": "fail", "pending_qty": existing_pending_qty}],
+            )
+        checks.append({"check": "duplicate_order", "result": "pass"})
+
+        # 4. 売りの保有チェック
+        if side == "SELL" and qty > current_position_qty:
+            return ValidationResult(
+                valid=False,
+                message=f"保有不足: 売却 {qty} 株, 保有 {current_position_qty} 株",
+                available_cash=available_cash,
+                current_position_qty=current_position_qty,
+                checks=[{"check": "position_check", "result": "fail", "required": qty, "held": current_position_qty}],
+            )
+        checks.append({"check": "position_check", "result": "pass"})
+
+        return ValidationResult(
+            valid=True,
+            message="ok",
+            available_cash=available_cash,
+            current_position_qty=current_position_qty,
+            checks=checks,
+        )

@@ -1,0 +1,44 @@
+import uuid
+from datetime import datetime
+from decimal import Decimal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class PaperOrderRequest(BaseModel):
+    """模擬注文リクエスト。"""
+
+    symbol: str = Field(description="銘柄コード。例: US.AAPL", examples=["US.AAPL"], max_length=20)
+    side: str = Field(description="売買方向。BUY または SELL。", examples=["BUY"], pattern="^(BUY|SELL)$")
+    order_type: str = Field(
+        default="MARKET",
+        description="注文種別。MARKET / LIMIT / NORMAL。",
+        examples=["MARKET"],
+        pattern="^(MARKET|LIMIT|NORMAL)$",
+    )
+    qty: int = Field(description="注文数量（整数）。", gt=0, examples=[10])
+    limit_price: float | None = Field(
+        default=None,
+        description="指値価格。LIMIT 注文時に必須。",
+        gt=0,
+        examples=[250.0],
+    )
+
+
+class PaperOrderResponse(BaseModel):
+    """模擬注文レスポンス。"""
+
+    id: uuid.UUID
+    symbol: str
+    side: str
+    order_type: str
+    qty: int
+    limit_price: Decimal | None
+    filled_qty: int
+    filled_price: Decimal | None
+    status: str
+    message: str | None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)

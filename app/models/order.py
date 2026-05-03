@@ -16,9 +16,18 @@ class Order(Base):
     broker_order_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     symbol: Mapped[str] = mapped_column(String(20), nullable=False)
     side: Mapped[str] = mapped_column(String(10), nullable=False)
+    order_type: Mapped[str] = mapped_column(String(20), nullable=False, default="MARKET")
     qty: Mapped[int] = mapped_column(Integer, nullable=False)
     price: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), nullable=True)
-    status: Mapped[str] = mapped_column(String(20), nullable=False, default="created")
+    limit_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), nullable=True)
+    filled_qty: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    filled_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="PENDING")
+    message: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc), nullable=False,
     )
