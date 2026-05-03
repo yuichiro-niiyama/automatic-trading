@@ -1,0 +1,133 @@
+"""Bot 制御サービス。モード切り替えと状態取得を担当する。"""
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.models.order import Order
+from app.repositories.bot_setting_repository import BotSettingRepository
+from app.repositories.risk_state_repository import RiskStateRepository
+from app.schemas.bot import BotModeUpdateRequest, BotModeUpdateResponse, BotStatusResponse
+
+
+@dataclass
+class BotService:
+    """Bot の制御（モード切替、状態取得）を担当するサービス。"""
+
+    db: Session
+    settings: Settings
+
+    def __post_init__(self) -> None:
+        self.bot_setting_repo = BotSettingRepository(self.db)
+        self.risk_state_repo = RiskStateRepository(self.db)
+
+    def get_status(self) -> BotStatusResponse:
+        """Bot の現在状態を集約して返す。
+
+        Returns:
+            BotStatusResponse。
+        """
+        bot_setting = self.bot_setting_repo.get_latest()
+        risk_state = self.risk_state_repo.get_current()
+        daily_pl = self._compute_daily_realized_pl()
+
+        return BotStatusResponse(
+            trading_mode=bot_setting.trading_mode,
+            emergency_stop_active=risk_state.emergency_stop_active,
+            emergency_stop_reason=risk_state.emergency_stop_reason,
+            daily_realized_pl=daily_pl,
+            max_daily_loss=bot_setting.max_daily_loss,
+            bot_enabled=bot_setting.enabled,
+        )
+
+    def update_mode(self, request: BotModeUpdateRequest) -> BotModeUpdateResponse:
+        """取引モードを切り替える。
+
+        - live → paper: 即時切替
+        - paper → live: confirmed=true 必須、緊急停止中は不可
+
+        Args:
+            request: 切替リクエスト。
+
+        Returns:
+            BotModeUpdateResponse。
+        """
+        bot_setting = self.bot_setting_repo.get_latest()
+        risk_state = self.risk_state_repo.get_current()
+        previous_mode = bot_setting.trading_mode
+
+        # live → paper: 常に許可
+        if request.trading_mode == "paper" and previous_mode == "live":
+            bot_setting.trading_mode = "paper"
+            self.bot_setting_repo.update(bot_setting)
+            return BotModeUpdateResponse(
+                previous_mode=previous_mode,
+                current_mode="paper",
+                message="Trading mode changed to paper.",
+            )
+
+        # paper → live: 確認必須
+        if request.trading_mode == "live" and previous_mode == "paper":
+            if risk_state.emergency_stop_active:
+                return BotModeUpdateResponse(
+                    previous_mode=previous_mode,
+                    current_mode=previous_mode,
+                    message="Cannot switch to live while emergency stop is active.",
+                    requires_confirmation=False,
+                )
+
+            if not request.confirmed:
+                return BotModeUpdateResponse(
+                    previous_mode=previous_mode,
+                    current_mode=previous_mode,
+                    message="Switching to live mode requires confirmation. Set confirmed=true to proceed.",
+                    requires_confirmation=True,
+                )
+
+            bot_setting.trading_mode = "live"
+            self.bot_setting_repo.update(bot_setting)
+            return BotModeUpdateResponse(
+                previous_mode=previous_mode,
+                current_mode="live",
+                message="Trading mode changed to live. Real orders will be sent to the broker.",
+            )
+
+        # 同じモードへの切り替え
+        if request.trading_mode == previous_mode:
+            return BotModeUpdateResponse(
+                previous_mode=previous_mode,
+                current_mode=previous_mode,
+                message=f"Already in {previous_mode} mode.",
+            )
+
+        return BotModeUpdateResponse(
+            previous_mode=previous_mode,
+            current_mode=previous_mode,
+            message=f"Unknown mode transition: {previous_mode} → {request.trading_mode}.",
+        )
+
+    # ------------------------------------------------------------------
+    # private helpers
+    # ------------------------------------------------------------------
+
+    def _compute_daily_realized_pl(self) -> Decimal:
+        """本日約定した売り注文から実現損益を概算する。
+
+        Returns:
+            本日の実現損益（概算）。
+        """
+        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        filled_orders = self.db.query(Order).filter(
+            Order.status == "FILLED",
+            Order.updated_at >= today_start,
+            Order.side == "SELL",
+        ).all()
+
+        pl = Decimal("0")
+        for o in filled_orders:
+            if o.filled_price is not None and o.price is not None:
+                pl += (o.filled_price - o.price) * o.filled_qty
+        return pl

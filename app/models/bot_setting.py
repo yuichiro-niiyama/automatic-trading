@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, Numeric
+from sqlalchemy import Boolean, DateTime, Numeric, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -10,7 +10,7 @@ from app.models.base import Base
 
 
 class BotSetting(Base):
-    """Bot のリスク設定を保持するテーブル（max_daily_loss, take_profit_pct, stop_loss_pct）。"""
+    """Bot の設定を保持するテーブル。リスク設定と取引モード（paper/live）を管理する。"""
 
     __tablename__ = "bot_settings"
 
@@ -18,6 +18,7 @@ class BotSetting(Base):
     max_daily_loss: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
     take_profit_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"))
     stop_loss_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"))
+    trading_mode: Mapped[str] = mapped_column(String(10), nullable=False, default="paper")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False

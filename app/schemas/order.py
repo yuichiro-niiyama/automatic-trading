@@ -23,22 +23,32 @@ class PaperOrderRequest(BaseModel):
         gt=0,
         examples=[250.0],
     )
+    confirmed: bool = Field(
+        default=False,
+        description="live モード時の発注確認。true の場合のみ実際に発注される。paper モードでは無視。",
+        examples=[False],
+    )
 
 
 class PaperOrderResponse(BaseModel):
     """模擬注文レスポンス。"""
 
-    id: uuid.UUID
+    id: uuid.UUID | None = None
     symbol: str
     side: str
     order_type: str
     qty: int
-    limit_price: Decimal | None
-    filled_qty: int
-    filled_price: Decimal | None
+    limit_price: Decimal | None = None
+    filled_qty: int = 0
+    filled_price: Decimal | None = None
     status: str
-    message: str | None
-    created_at: datetime
-    updated_at: datetime
+    message: str | None = None
+    confirmation_required: bool = Field(
+        default=False,
+        description="確認待ち状態か。true の場合、confirmed=true で再リクエストが必要。",
+        examples=[False],
+    )
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)

@@ -90,11 +90,18 @@ GET /api/market/candles
 
 ## Bot制御
 
-POST /api/bot/start
-POST /api/bot/stop
-POST /api/bot/emergency-stop
 GET /api/bot/status
+
+- Bot の現在状態を返す。
+- レスポンス: `trading_mode`（paper/live）, `emergency_stop_active`, `emergency_stop_reason`, `daily_realized_pl`, `max_daily_loss`, `bot_enabled`.
+
 PATCH /api/bot/mode
+
+- 取引モードを切り替える。
+- Body: `trading_mode`（paper/live）, `confirmed`（paper→live 時は true 必須）。
+- live→paper は即時切替、paper→live は `confirmed: true` 必須。
+- 緊急停止中は paper→live 切替不可。
+- レスポンス: `previous_mode`, `current_mode`, `message`, `requires_confirmation`。
 
 ## 注文
 
@@ -161,7 +168,9 @@ GET /api/signals/evaluate
 POST /api/paper/orders
 
 - 模擬注文を発行し、バリデーションと約定シミュレーションを一括実行する。
-- Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), `qty`, `limit_price` (LIMIT時必須)。
+- Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), `qty`, `limit_price` (LIMIT時必須), `confirmed`（live モード時に true 必須）。
+- live モード時、`confirmed: false` では発注されず `CONFIRMATION_REQUIRED` が返る。
+- paper モードでは `confirmed` は無視される。
 - バリデーション: 資金余力、ポジション上限、二重発注、保有数量をチェック。
 - MARKET 注文は即時約定、LIMIT 注文は条件一致時に約定、条件不一致時は PENDING。
 

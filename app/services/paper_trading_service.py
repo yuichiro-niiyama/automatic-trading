@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.models.order import Order
+from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.order_repository import OrderRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
 from app.schemas.order import PaperOrderRequest, PaperOrderResponse
@@ -19,6 +20,7 @@ class PaperTradingService:
     """紙取引の注文ライフサイクル全体を管理するサービス。
 
     バリデーション → リスクチェック → 注文作成 → 約定シミュレーション → ポジション更新までを一括実行する。
+    live モード時は confirmed フラグによる二段階確認が必要。
     """
 
     def __init__(self, db: Session, settings: Settings) -> None:
@@ -31,6 +33,7 @@ class PaperTradingService:
         self.settings = settings
         self.order_repo = OrderRepository(db)
         self.position_repo = PaperPositionRepository(db)
+        self.bot_setting_repo = BotSettingRepository(db)
         self.validator = OrderValidationService()
         self.simulator = ExecutionSimulator()
         self.risk_service = RiskService(db, settings)
@@ -51,7 +54,22 @@ class PaperTradingService:
         Returns:
             作成された注文の結果（status が FILLED / PENDING / REJECTED のいずれか）。
         """
-        # 0. リスクチェック
+        # 0. 取引モード確認（live モード時は二段階確認）
+        bot_setting = self.bot_setting_repo.get_latest()
+        trading_mode = bot_setting.trading_mode
+        if trading_mode == "live" and not request.confirmed:
+            return PaperOrderResponse(
+                symbol=request.symbol,
+                side=request.side,
+                order_type=request.order_type,
+                qty=request.qty,
+                limit_price=Decimal(str(request.limit_price)) if request.limit_price else None,
+                status="CONFIRMATION_REQUIRED",
+                message="Live mode requires order confirmation. Set confirmed=true to proceed.",
+                confirmation_required=True,
+            )
+
+        # 1. リスクチェック
         risk = self.risk_service.check_before_order()
         if not risk.passed:
             order = self._create_rejected(request, risk.message)
@@ -62,7 +80,7 @@ class PaperTradingService:
             )
             return self._build_response(order)
 
-        # 1. 現在価格と資金情報を取得
+        # 2. 現在価格と資金情報を取得
         current_price, bid_price, ask_price = self._fetch_prices(request.symbol)
         available_cash = self._fetch_available_cash()
         if current_price <= 0:
@@ -70,7 +88,7 @@ class PaperTradingService:
                 self._create_rejected(request, "Failed to fetch current price."),
             )
 
-        # 2. バリデーション
+        # 3. バリデーション
         pos = self.position_repo.get_by_symbol(request.symbol)
         current_qty = pos.qty if pos else 0
         pending_orders = self.order_repo.get_pending_by_symbol(request.symbol, request.side)
@@ -94,7 +112,7 @@ class PaperTradingService:
             )
             return self._build_response(order)
 
-        # 3. 注文レコード作成
+        # 4. 注文レコード作成
         order = Order(
             symbol=request.symbol,
             side=request.side,
@@ -325,6 +343,7 @@ class PaperTradingService:
             filled_price=order.filled_price,
             status=order.status,
             message=order.message,
+            confirmation_required=False,
             created_at=order.created_at,
             updated_at=order.updated_at,
         )

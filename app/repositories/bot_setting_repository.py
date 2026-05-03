@@ -14,10 +14,16 @@ class BotSettingRepository(BaseRepository):
     def __init__(self, db: Session) -> None:
         super().__init__(db)
 
-    def get_latest(self) -> BotSetting | None:
-        """最新の BotSetting を1件取得する。
+    def get_latest(self) -> BotSetting:
+        """最新の BotSetting を1件取得する。存在しなければデフォルト値で新規作成する。
 
         Returns:
-            最新の BotSetting、存在しない場合は None。
+            最新の BotSetting。
         """
-        return self.db.query(BotSetting).order_by(BotSetting.updated_at.desc()).first()
+        setting = self.db.query(BotSetting).order_by(BotSetting.updated_at.desc()).first()
+        if setting is None:
+            setting = BotSetting()
+            self.db.add(setting)
+            self.db.commit()
+            self.db.refresh(setting)
+        return setting
