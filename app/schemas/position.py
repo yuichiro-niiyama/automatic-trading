@@ -12,6 +12,8 @@ class PaperPositionResponse(BaseModel):
     symbol: str
     qty: int
     avg_cost_price: Decimal
+    current_price: Decimal | None = Field(default=None, description="現在価格。取得失敗時は null。")
+    market_value: Decimal | None = Field(default=None, description="当該ポジションの時価評価額。")
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

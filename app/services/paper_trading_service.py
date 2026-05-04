@@ -187,15 +187,34 @@ class PaperTradingService:
         """保有ポジション一覧と資金サマリを返す。
 
         BrokerService から最新の口座情報を取得し、時価総額・利用可能資金を付加する。
+        各ポジションには現在価格と時価評価額を付与する。
 
         Returns:
             ポジション一覧と資金サマリを含む PaperPositionSummaryResponse。
         """
         positions = self.position_repo.get_all()
+
+        symbols = list({p.symbol for p in positions})
+        price_map: dict[str, float] = {}
+        if symbols:
+            snapshot = BrokerService(self.settings).get_market_snapshot(symbols)
+            if snapshot.status == "ok":
+                for row in snapshot.rows:
+                    code = row.get("code", "")
+                    last = float(row.get("last_price", 0) or 0)
+                    if code and last > 0:
+                        price_map[code] = last
+
         pos_responses = [
             PaperPositionResponse(
                 id=p.id, symbol=p.symbol, qty=p.qty,
                 avg_cost_price=p.avg_cost_price, updated_at=p.updated_at,
+                current_price=(
+                    Decimal(str(price_map[p.symbol])) if p.symbol in price_map else None
+                ),
+                market_value=(
+                    Decimal(str(price_map[p.symbol] * p.qty)) if p.symbol in price_map else None
+                ),
             )
             for p in positions
         ]
