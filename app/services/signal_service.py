@@ -189,6 +189,17 @@ class SignalService:
         primary = self._run_primary(symbol, strategy_name, short_window, long_window, ktype)
         return self._secondary_judge.judge(primary)
 
+    @staticmethod
+    def no_strategy_result(symbol: str) -> SignalConfidence:
+        """有効な戦略が見つからない場合の結果を返す。"""
+        primary = SignalResult(
+            symbol=symbol,
+            signal="HOLD",
+            strategy_name="none",
+            message="No enabled strategy found.",
+        )
+        return PassThroughJudge().judge(primary)
+
     # ------------------------------------------------------------------
     # private helpers
     # ------------------------------------------------------------------

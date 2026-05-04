@@ -6,8 +6,8 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.repositories.strategy_config_repository import StrategyConfigRepository
-from app.schemas.signal import SignalConfidence, SignalResult
-from app.services.signal_service import PassThroughJudge, SignalService
+from app.schemas.signal import SignalConfidence
+from app.services.signal_service import SignalService
 
 router = APIRouter(prefix="/signals")
 
@@ -49,12 +49,7 @@ def evaluate_signal(
     configs = StrategyConfigRepository(db).get_by_type(strategy_type)
     enabled = [c for c in configs if c.enabled]
     if not enabled:
-        return PassThroughJudge().judge(SignalResult(
-            symbol=symbol,
-            signal="HOLD",
-            strategy_name="none",
-            message="No enabled strategy found.",
-        ))
+        return SignalService.no_strategy_result(symbol)
 
     cfg = enabled[0]
     short_window = cfg.parameters.get("short_window", 5)

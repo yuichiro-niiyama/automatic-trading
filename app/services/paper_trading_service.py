@@ -66,8 +66,8 @@ class PaperTradingService:
 
         0. 取引モード確認（live 時は二段階確認）
         1. idempotency_key 重複チェック（既存注文があれば返却）
-        2. リスクチェック（緊急停止・日次損失上限）
-        3. BrokerService から現在価格と資金情報を取得
+        2. BrokerService から現在価格と資金情報を取得
+        3. リスクチェック（緊急停止・日次損失上限・ポジション数上限・資金配分上限）
         4. バリデーション（資金余力・ポジション上限・二重発注・保有数量）
         5. 注文レコードを PENDING で作成
         6. ExecutionSimulator で約定判定（部分約定対応）
@@ -99,8 +99,17 @@ class PaperTradingService:
             if existing:
                 return self._build_response(existing)
 
-        # 2. リスクチェック
-        risk = self.risk_service.check_before_order()
+        # 2. 現在価格と資金情報を取得
+        current_price, _, _ = self._fetch_prices(request.symbol)
+        available_cash = self._fetch_available_cash()
+        if current_price <= 0:
+            return self._build_response(
+                self._create_rejected(request, "Failed to fetch current price."),
+            )
+
+        # 3. リスクチェック（緊急停止・日次損失・ポジション数・資金配分）
+        investment_amount = Decimal(str(current_price)) * request.qty
+        risk = self.risk_service.check_before_order(request.symbol, investment_amount)
         if not risk.passed:
             order = self._create_rejected(request, risk.message)
             self.notification.notify(
@@ -109,14 +118,6 @@ class PaperTradingService:
                 {"symbol": request.symbol, "side": request.side, "qty": request.qty, "reason": risk.message},
             )
             return self._build_response(order)
-
-        # 3. 現在価格と資金情報を取得
-        current_price, _, _ = self._fetch_prices(request.symbol)
-        available_cash = self._fetch_available_cash()
-        if current_price <= 0:
-            return self._build_response(
-                self._create_rejected(request, "Failed to fetch current price."),
-            )
 
         # 4. バリデーション
         pos = self.position_repo.get_by_symbol(request.symbol)

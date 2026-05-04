@@ -13,6 +13,8 @@ class BotStatusResponse(BaseModel):
     emergency_stop_reason: str | None = Field(description="緊急停止の理由。", examples=[None])
     daily_realized_pl: Decimal = Field(description="本日の実現損益。", examples=["1500.00"])
     max_daily_loss: Decimal = Field(description="日次最大損失上限。", examples=["50000.00"])
+    max_positions: int = Field(default=0, description="同時保有ポジション数の上限。0 は無制限。", examples=[5])
+    max_capital_per_symbol_pct: Decimal = Field(default=Decimal("0"), description="1銘柄あたり資金配分上限（対総資産%）。0 は無制限。", examples=["20.00"])
     bot_enabled: bool = Field(description="Bot の自動運転が有効か。", examples=[False])
 
 

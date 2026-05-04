@@ -42,6 +42,8 @@ class BotService:
             emergency_stop_reason=risk_state.emergency_stop_reason,
             daily_realized_pl=daily_pl,
             max_daily_loss=bot_setting.max_daily_loss,
+            max_positions=bot_setting.max_positions,
+            max_capital_per_symbol_pct=bot_setting.max_capital_per_symbol_pct,
             bot_enabled=bot_setting.enabled,
         )
 

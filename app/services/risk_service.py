@@ -134,10 +134,16 @@ class RiskService:
     # リスクチェック（注文前）
     # ------------------------------------------------------------------
 
-    def check_before_order(self) -> RiskCheckResult:
+    def check_before_order(
+        self, symbol: str = "", investment_amount: Decimal = Decimal("0")
+    ) -> RiskCheckResult:
         """注文発行前のリスクチェック。
 
-        緊急停止中、または日次損失上限を超過している場合は passed=False を返す。
+        緊急停止中、日次損失上限超過、ポジション数上限、資金配分上限を検証する。
+
+        Args:
+            symbol: 発注対象銘柄（ポジション数・資金配分チェック用）。
+            investment_amount: 想定投資額（資金配分チェック用）。
 
         Returns:
             RiskCheckResult。
@@ -165,6 +171,14 @@ class RiskService:
                 max_daily_loss=max_daily_loss,
                 emergency_stop_active=False,
             )
+
+        result = self._check_position_limit(symbol)
+        if result is not None:
+            return result
+
+        result = self._check_capital_allocation(symbol, investment_amount)
+        if result is not None:
+            return result
 
         return RiskCheckResult(
             passed=True,
@@ -259,6 +273,91 @@ class RiskService:
     # ------------------------------------------------------------------
     # private helpers
     # ------------------------------------------------------------------
+
+    def _check_position_limit(self, symbol: str) -> RiskCheckResult | None:
+        """ポジション数上限をチェックする。
+
+        新規銘柄のエントリー時に、同時保有ポジション数が上限に達していないか確認する。
+        既存ポジションがある銘柄への追加注文はカウントしない。
+
+        Args:
+            symbol: 発注対象銘柄。
+
+        Returns:
+            チェック失敗時は RiskCheckResult、問題なければ None。
+        """
+        bot_setting = self.bot_setting_repo.get_latest()
+        max_positions = bot_setting.max_positions if bot_setting else 0
+        if max_positions <= 0:
+            return None
+
+        existing = self.position_repo.get_by_symbol(symbol)
+        if existing and existing.qty > 0:
+            return None  # 既存ポジションへの追加は制限しない
+
+        current_count = sum(1 for p in self.position_repo.get_all() if p.qty > 0)
+        if current_count >= max_positions:
+            return RiskCheckResult(
+                passed=False,
+                message=f"Position limit reached: {current_count}/{max_positions}",
+                emergency_stop_active=False,
+            )
+        return None
+
+    def _check_capital_allocation(
+        self, symbol: str, investment_amount: Decimal
+    ) -> RiskCheckResult | None:
+        """資金配分上限をチェックする。
+
+        1銘柄への投資額が総資産に対する割合上限を超えていないか確認する。
+
+        Args:
+            symbol: 発注対象銘柄。
+            investment_amount: 想定投資額。
+
+        Returns:
+            チェック失敗時は RiskCheckResult、問題なければ None。
+        """
+        bot_setting = self.bot_setting_repo.get_latest()
+        max_pct = bot_setting.max_capital_per_symbol_pct if bot_setting else Decimal("0")
+        if max_pct <= 0 or investment_amount <= 0:
+            return None
+
+        total_asset = self._estimate_total_asset()
+        if total_asset <= 0:
+            return None
+
+        alloc_pct = investment_amount / total_asset * 100
+        if Decimal(str(alloc_pct)) > max_pct:
+            return RiskCheckResult(
+                passed=False,
+                message=(
+                    f"Capital allocation exceeded for {symbol}: "
+                    f"{round(float(alloc_pct), 1)}% > {max_pct}%"
+                ),
+                emergency_stop_active=False,
+            )
+        return None
+
+    def _estimate_total_asset(self) -> Decimal:
+        """現在の推定総資産（現金 + 保有ポジション時価総額）を計算する。"""
+        cash = Decimal("0")
+        try:
+            account = self.broker.get_account_information()
+            if account.status == "ok" and account.funds:
+                cash = Decimal(str(account.funds[0].get("available_cash", 0)))
+        except Exception:
+            pass
+
+        positions = self.position_repo.get_all()
+        holdings_value = Decimal("0")
+        for p in positions:
+            if p.qty <= 0:
+                continue
+            price, _, _ = self._fetch_prices(p.symbol)
+            if price > 0:
+                holdings_value += Decimal(str(price)) * p.qty
+        return cash + holdings_value
 
     def _compute_daily_realized_pl(self) -> Decimal:
         """本日約定した売り注文から実現損益を概算する。

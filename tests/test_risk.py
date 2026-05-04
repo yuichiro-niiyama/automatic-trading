@@ -1,17 +1,16 @@
 """RiskService のユニットテスト。"""
 
 import uuid
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import create_engine, delete
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings
 from app.models.audit_log import AuditLog
-from app.models.base import Base
 from app.models.bot_setting import BotSetting
 from app.models.order import Order
 from app.models.paper_position import PaperPosition
@@ -126,7 +125,7 @@ class TestRiskService:
         result = svc.check_before_order()
         assert result.passed is True
 
-    def test_evaluate_positions_stop_loss(self, db_session: Session, settings: Settings) -> None:
+    def test_evaluate_positions_stop_loss(self, db_session: Session) -> None:
         """損切ラインに達するとポジションが決済される。"""
         # BotSetting: stop_loss_pct=5%
         bs = BotSetting(max_daily_loss=Decimal("0"), take_profit_pct=Decimal("10"), stop_loss_pct=Decimal("5"))
@@ -138,7 +137,6 @@ class TestRiskService:
         db_session.add(pos)
         db_session.commit()
 
-        svc = RiskService(db_session, settings)
         # 現在価格 90.0 → 変化率 -10% → 損切ライン -5% を超えている
         # ただし _fetch_prices は BrokerService を使うので実際の API コールになる
         # → テストでは直接判定ロジックを確認できないので、evaluate_positions の
@@ -153,3 +151,113 @@ class TestRiskService:
         result = svc.evaluate_positions()
         assert len(result.stop_loss_hits) == 0
         assert len(result.take_profit_hits) == 0
+
+
+# ------------------------------------------------------------------
+# Phase 6-2: ポジション数上限 / 資金配分上限
+# ------------------------------------------------------------------
+
+
+class TestPositionLimit:
+    """max_positions のチェックテスト。"""
+
+    def test_unlimited_when_zero(self, db_session: Session, settings: Settings) -> None:
+        """max_positions=0 では常に通過する。"""
+        bs = BotSetting(
+            max_daily_loss=Decimal("0"),
+            max_positions=0,  # 無制限
+        )
+        db_session.add(bs)
+        db_session.commit()
+
+        svc = RiskService(db_session, settings)
+        result = svc.check_before_order("US.AAPL", Decimal("1000"))
+        assert result.passed is True
+
+    def test_blocks_new_symbol_at_limit(self, db_session: Session, settings: Settings) -> None:
+        """max_positions=2 で既に2銘柄保有中、3銘柄目は拒否される。"""
+        bs = BotSetting(
+            max_daily_loss=Decimal("0"),
+            max_positions=2,
+        )
+        db_session.add(bs)
+        # 2銘柄のポジションを作成
+        db_session.add(PaperPosition(symbol="US.AAPL", qty=10, avg_cost_price=Decimal("100")))
+        db_session.add(PaperPosition(symbol="US.MSFT", qty=5, avg_cost_price=Decimal("300")))
+        db_session.commit()
+
+        svc = RiskService(db_session, settings)
+        result = svc.check_before_order("US.TSLA", Decimal("1000"))
+        assert result.passed is False
+        assert "position limit" in result.message.lower()
+
+    def test_allows_existing_symbol_at_limit(self, db_session: Session, settings: Settings) -> None:
+        """max_positions=2 で既に2銘柄保有中でも、既存銘柄への追加は許可される。"""
+        bs = BotSetting(max_daily_loss=Decimal("0"), max_positions=2)
+        db_session.add(bs)
+        db_session.add(PaperPosition(symbol="US.AAPL", qty=10, avg_cost_price=Decimal("100")))
+        db_session.add(PaperPosition(symbol="US.MSFT", qty=5, avg_cost_price=Decimal("300")))
+        db_session.commit()
+
+        svc = RiskService(db_session, settings)
+        # 既存の AAPL への追加は許可
+        result = svc.check_before_order("US.AAPL", Decimal("500"))
+        assert result.passed is True
+
+    def test_blocks_when_exactly_at_limit(self, db_session: Session, settings: Settings) -> None:
+        """max_positions=1 で1銘柄保有中、別銘柄は拒否される。"""
+        bs = BotSetting(max_daily_loss=Decimal("0"), max_positions=1)
+        db_session.add(bs)
+        db_session.add(PaperPosition(symbol="US.AAPL", qty=10, avg_cost_price=Decimal("100")))
+        db_session.commit()
+
+        svc = RiskService(db_session, settings)
+        result = svc.check_before_order("US.GOOG", Decimal("500"))
+        assert result.passed is False
+
+    def test_zero_qty_positions_not_counted(self, db_session: Session, settings: Settings) -> None:
+        """qty=0 のポジションはカウントされない。"""
+        bs = BotSetting(max_daily_loss=Decimal("0"), max_positions=1)
+        db_session.add(bs)
+        # qty=0 のポジション（実質的にクローズ済み）
+        db_session.add(PaperPosition(symbol="US.AAPL", qty=0, avg_cost_price=Decimal("0")))
+        db_session.commit()
+
+        svc = RiskService(db_session, settings)
+        result = svc.check_before_order("US.GOOG", Decimal("500"))
+        assert result.passed is True
+
+
+class TestCapitalAllocation:
+    """max_capital_per_symbol_pct のチェックテスト。
+
+    注: _estimate_total_asset は BrokerService を呼ぶため、check_before_order
+    に investment_amount=0 を渡せば資金配分チェックはスキップされる（max_pct>0
+    でも amount=0 なら通過）。ここでは skip ロジックを確認する。
+    """
+
+    def test_skip_when_amount_zero(self, db_session: Session, settings: Settings) -> None:
+        """investment_amount=0 なら資金配分チェックはスキップされる。"""
+        bs = BotSetting(
+            max_daily_loss=Decimal("0"),
+            max_capital_per_symbol_pct=Decimal("20"),
+        )
+        db_session.add(bs)
+        db_session.commit()
+
+        svc = RiskService(db_session, settings)
+        result = svc.check_before_order("US.AAPL", Decimal("0"))
+        assert result.passed is True
+
+    def test_skip_when_max_pct_zero(self, db_session: Session, settings: Settings) -> None:
+        """max_capital_per_symbol_pct=0 なら資金配分チェックはスキップされる。"""
+        bs = BotSetting(
+            max_daily_loss=Decimal("0"),
+            max_capital_per_symbol_pct=Decimal("0"),
+        )
+        db_session.add(bs)
+        db_session.commit()
+
+        svc = RiskService(db_session, settings)
+        result = svc.check_before_order("US.AAPL", Decimal("5000"))
+        assert result.passed is True

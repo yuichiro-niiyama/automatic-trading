@@ -1,5 +1,5 @@
-from app.schemas.signal import SignalResult
-from app.services.signal_service import compute_sma, evaluate_sma_crossover
+from app.schemas.signal import SignalConfidence, SignalResult
+from app.services.signal_service import PassThroughJudge, compute_sma, evaluate_sma_crossover
 
 
 def test_compute_sma() -> None:
@@ -57,3 +57,78 @@ def test_signal_result_model() -> None:
     )
     assert sr.signal == "BUY"
     assert sr.latest_price == 151.0
+
+
+# ------------------------------------------------------------------
+# Phase 6-1: SecondaryJudge / SignalConfidence
+# ------------------------------------------------------------------
+
+
+def test_pass_through_judge() -> None:
+    """PassThroughJudge は一次判定をそのまま通し、AI フィールドは null にする。"""
+    primary = SignalResult(
+        symbol="US.AAPL",
+        signal="BUY",
+        short_ma=150.0,
+        long_ma=148.5,
+        latest_price=151.0,
+        strategy_name="test",
+        message="Golden cross detected.",
+    )
+    judge = PassThroughJudge()
+    result = judge.judge(primary)
+
+    assert result.signal == "BUY"
+    assert result.symbol == "US.AAPL"
+    assert result.short_ma == 150.0
+    assert result.latest_price == 151.0
+    assert result.confidence_score is None
+    assert result.ai_reasoning is None
+    assert result.ai_available is False
+    assert judge.available is False
+
+
+def test_pass_through_judge_hold() -> None:
+    """PassThroughJudge は HOLD 判定もそのまま通す。"""
+    primary = SignalResult(
+        symbol="US.MSFT",
+        signal="HOLD",
+        strategy_name="test",
+        message="No crossover.",
+    )
+    result = PassThroughJudge().judge(primary)
+    assert result.signal == "HOLD"
+    assert result.confidence_score is None
+    assert result.ai_available is False
+
+
+def test_signal_confidence_model() -> None:
+    """SignalConfidence モデルが全フィールドを持つ。"""
+    sc = SignalConfidence(
+        symbol="US.TSLA",
+        signal="SELL",
+        short_ma=200.0,
+        long_ma=210.0,
+        latest_price=195.0,
+        strategy_name="test",
+        message="Dead cross detected.",
+        confidence_score=0.85,
+        ai_reasoning="RSI also indicates oversold, confirming the signal.",
+        ai_available=True,
+    )
+    assert sc.confidence_score == 0.85
+    assert sc.ai_available is True
+    assert "RSI" in sc.ai_reasoning or sc.ai_reasoning is not None
+
+    # 未実装時は null
+    sc_null = SignalConfidence(
+        symbol="US.AAPL",
+        signal="BUY",
+        strategy_name="test",
+        message="ok",
+        confidence_score=None,
+        ai_reasoning=None,
+        ai_available=False,
+    )
+    assert sc_null.confidence_score is None
+    assert sc_null.ai_available is False
