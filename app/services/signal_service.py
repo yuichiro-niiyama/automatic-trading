@@ -1,6 +1,46 @@
+import abc
+
 from app.core.config import Settings
-from app.schemas.signal import SignalResult
+from app.schemas.signal import SignalConfidence, SignalResult
 from app.services.broker_service import BrokerService
+
+
+class SecondaryJudge(abc.ABC):
+    """シグナル二次判定の抽象インターフェース。
+
+    Phase6 で AI 判定を差し替え可能にするための境界。
+    実装クラスは `judge()` で一次判定に信頼度スコアと推論根拠を付与する。
+    """
+
+    @abc.abstractmethod
+    def judge(self, primary: SignalResult) -> SignalConfidence:
+        """一次判定を受け取り、信頼度を付与した SignalConfidence を返す。"""
+        ...
+
+    @property
+    @abc.abstractmethod
+    def available(self) -> bool:
+        """この二次判定機構が利用可能かを返す。"""
+        ...
+
+
+class PassThroughJudge(SecondaryJudge):
+    """AI 未実装時のパススルー二次判定。
+
+    一次判定をそのまま通し、信頼度・推論は null にする。
+    """
+
+    def judge(self, primary: SignalResult) -> SignalConfidence:
+        return SignalConfidence(
+            **primary.model_dump(),
+            confidence_score=None,
+            ai_reasoning=None,
+            ai_available=False,
+        )
+
+    @property
+    def available(self) -> bool:
+        return False
 
 
 def compute_sma(prices: list[float], window: int) -> float | None:
@@ -98,6 +138,11 @@ class SignalService:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self._secondary_judge: SecondaryJudge = PassThroughJudge()
+
+    def set_secondary_judge(self, judge: SecondaryJudge) -> None:
+        """AI 二次判定の実装を差し替える。Phase6 で AI 組み込み時に使用。"""
+        self._secondary_judge = judge
 
     def evaluate(
         self,
@@ -119,6 +164,43 @@ class SignalService:
         Returns:
             シグナル判定結果を含む SignalResult。
         """
+        return self._run_primary(symbol, strategy_name, short_window, long_window, ktype)
+
+    def evaluate_with_confidence(
+        self,
+        symbol: str,
+        strategy_name: str,
+        short_window: int,
+        long_window: int,
+        ktype: str = "K_DAY",
+    ) -> SignalConfidence:
+        """一次判定 → 二次判定のパイプラインを実行し、信頼度スコア付きで返す。
+
+        Args:
+            symbol: 銘柄コード。
+            strategy_name: 戦略の表示名。
+            short_window: 短期 MA の期間。
+            long_window: 長期 MA の期間。
+            ktype: ローソク足種別（デフォルト K_DAY）。
+
+        Returns:
+            信頼度スコアとAI推論を含む SignalConfidence。
+        """
+        primary = self._run_primary(symbol, strategy_name, short_window, long_window, ktype)
+        return self._secondary_judge.judge(primary)
+
+    # ------------------------------------------------------------------
+    # private helpers
+    # ------------------------------------------------------------------
+
+    def _run_primary(
+        self,
+        symbol: str,
+        strategy_name: str,
+        short_window: int,
+        long_window: int,
+        ktype: str = "K_DAY",
+    ) -> SignalResult:
 
         # 長い方の MA 計算に必要な数 + バッファ
         count = max(short_window, long_window) + 10

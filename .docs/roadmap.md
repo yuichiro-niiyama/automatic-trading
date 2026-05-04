@@ -127,7 +127,7 @@
 
 ### 6.1 知的拡張（依存先: Phase5）
 
-- [ ] AI補助判定 — シグナルに対するAIの二次判定、不確実性スコア
+- [x] AI補助判定 — 枠組み（SecondaryJudge インターフェース + PassThroughJudge + SignalConfidence スキーマ + API）。AI本体の組み込みは未実施。
 
 ### 6.2 運用拡張（依存先: Phase5）
 
