@@ -1,0 +1,36 @@
+# ビルド成果物・キャッシュ
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.venv/
+
+# Docker
+.postgres-data/
+
+# フロントエンド（automatic-trading-frontend）
+node_modules/
+.next/
+*.lock
+package-lock.json
+yarn.lock
+
+# ログ・カバレッジ
+*.log
+coverage/
+htmlcov/
+.cursor/
+
+# 環境変数（セキュリティ + トークン節約）
+.env
+.env.*
+.claude-proxy.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
