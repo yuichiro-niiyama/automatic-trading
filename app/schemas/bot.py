@@ -16,6 +16,7 @@ class BotStatusResponse(BaseModel):
     max_positions: int = Field(default=0, description="同時保有ポジション数の上限。0 は無制限。", examples=[5])
     max_capital_per_symbol_pct: Decimal = Field(default=Decimal("0"), description="1銘柄あたり資金配分上限（対総資産%）。0 は無制限。", examples=["20.00"])
     bot_enabled: bool = Field(description="Bot の自動運転が有効か。", examples=[False])
+    loop_running: bool = Field(default=False, description="取引ループがバックグラウンドで実行中か。", examples=[False])
 
 
 class BotModeUpdateRequest(BaseModel):

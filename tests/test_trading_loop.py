@@ -1,0 +1,149 @@
+"""TradingLoop のユニットテスト。
+
+非同期のライフサイクルテストは asyncio.run() で直接実行し、
+DB に依存するスキップ条件のテストは SQLite で必要なテーブルのみ作成して検証する。
+StrategyConfig は JSONB カラムを含むため SQLite ではテーブル作成不可。
+そのため strategy 不在時のスキップはテスト対象外とする。
+"""
+
+import asyncio
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.config import Settings
+from app.models.bot_setting import BotSetting
+from app.models.risk_state import RiskState
+from app.models.watchlist_item import WatchlistItem
+from app.services.trading_loop import TradingLoop
+
+
+@pytest.fixture
+def db_session() -> Session:
+    """SQLite インメモリ DB のセッションを生成する。"""
+    engine = create_engine(
+        "sqlite+pysqlite:///:memory:",
+        future=True,
+        poolclass=StaticPool,
+        connect_args={"check_same_thread": False},
+    )
+    BotSetting.__table__.create(bind=engine, checkfirst=True)
+    RiskState.__table__.create(bind=engine, checkfirst=True)
+    WatchlistItem.__table__.create(bind=engine, checkfirst=True)
+
+    session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
+    yield session
+    session.close()
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return Settings()
+
+
+def _seed_bot_settings(db: Session, **kwargs: object) -> BotSetting:
+    bs = BotSetting(
+        max_daily_loss=kwargs.get("max_daily_loss", 1000),  # type: ignore[arg-type]
+        take_profit_pct=kwargs.get("take_profit_pct", 10),  # type: ignore[arg-type]
+        stop_loss_pct=kwargs.get("stop_loss_pct", 5),  # type: ignore[arg-type]
+        trading_mode=str(kwargs.get("trading_mode", "paper")),
+        enabled=bool(kwargs.get("enabled", False)),
+    )
+    db.add(bs)
+    db.commit()
+    db.refresh(bs)
+    return bs
+
+
+def _seed_risk_state(db: Session, **kwargs: object) -> RiskState:
+    rs = RiskState(
+        emergency_stop_active=bool(kwargs.get("emergency_stop_active", False)),
+        emergency_stop_reason=str(kwargs.get("emergency_stop_reason", "")) or None,
+    )
+    db.add(rs)
+    db.commit()
+    db.refresh(rs)
+    return rs
+
+
+def _seed_watchlist(db: Session, symbols: list[str] | None = None) -> None:
+    for sym in (symbols or ["US.AAPL"]):
+        db.add(WatchlistItem(symbol=sym, name=sym, market="US", enabled=True))
+    db.commit()
+
+
+class TestTradingLoopLifecycle:
+    """TradingLoop の起動・停止ライフサイクルのテスト。"""
+
+    def test_start_sets_is_running(self, settings: Settings) -> None:
+        """start() 後は is_running が True になる。"""
+        async def _test() -> None:
+            loop = TradingLoop(settings)
+            assert loop.is_running is False
+            await loop.start()
+            assert loop.is_running is True
+            await loop.stop()
+
+        asyncio.run(_test())
+
+    def test_stop_clears_is_running(self, settings: Settings) -> None:
+        """stop() 後は is_running が False になる。"""
+        async def _test() -> None:
+            loop = TradingLoop(settings)
+            await loop.start()
+            assert loop.is_running is True
+            await loop.stop()
+            assert loop.is_running is False
+
+        asyncio.run(_test())
+
+    def test_double_start_is_noop(self, settings: Settings) -> None:
+        """二重 start は何もしない。"""
+        async def _test() -> None:
+            loop = TradingLoop(settings)
+            await loop.start()
+            await loop.start()
+            assert loop.is_running is True
+            await loop.stop()
+
+        asyncio.run(_test())
+
+    def test_double_stop_is_noop(self, settings: Settings) -> None:
+        """二重 stop は何もしない。"""
+        async def _test() -> None:
+            loop = TradingLoop(settings)
+            await loop.start()
+            await loop.stop()
+            await loop.stop()
+            assert loop.is_running is False
+
+        asyncio.run(_test())
+
+
+class TestTradingLoopSkipConditions:
+    """取引ループのスキップ条件のテスト。"""
+
+    def test_skip_when_bot_disabled(self, db_session: Session, settings: Settings) -> None:
+        """bot_enabled=false の場合は即座に return する。"""
+        _seed_bot_settings(db_session, enabled=False)
+        # 他のテーブルは不要（bot_enabled チェックで最初に return するため）
+        loop = TradingLoop(settings)
+        loop._execute_cycle(db_session)
+
+    def test_skip_when_emergency_stop_active(self, db_session: Session, settings: Settings) -> None:
+        """緊急停止中は即座に return する。"""
+        _seed_bot_settings(db_session, enabled=True)
+        _seed_risk_state(db_session, emergency_stop_active=True, emergency_stop_reason="test")
+        # watchlist/strategy は不要（emergency_stop チェックで return するため）
+        loop = TradingLoop(settings)
+        loop._execute_cycle(db_session)
+
+    def test_skip_when_no_watchlist(self, db_session: Session, settings: Settings) -> None:
+        """監視銘柄がなければ return する。"""
+        _seed_bot_settings(db_session, enabled=True)
+        _seed_risk_state(db_session, emergency_stop_active=False)
+        # watchlist は空
+        loop = TradingLoop(settings)
+        loop._execute_cycle(db_session)

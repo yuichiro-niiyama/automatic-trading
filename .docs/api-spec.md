@@ -92,7 +92,7 @@ GET /api/market/candles
 GET /api/bot/status
 
 - Bot の現在状態を返す。
-- レスポンス: `trading_mode`（paper/live）, `emergency_stop_active`, `emergency_stop_reason`, `daily_realized_pl`, `max_daily_loss`, `max_positions`（同時保有ポジション上限, 0=無制限）, `max_capital_per_symbol_pct`（1銘柄あたり資金配分上限%, 0=無制限）, `bot_enabled`.
+- レスポンス: `trading_mode`（paper/live）, `emergency_stop_active`, `emergency_stop_reason`, `daily_realized_pl`, `max_daily_loss`, `max_positions`（同時保有ポジション上限, 0=無制限）, `max_capital_per_symbol_pct`（1銘柄あたり資金配分上限%, 0=無制限）, `bot_enabled`, `loop_running`（取引ループがバックグラウンドで実行中か）.
 
 PATCH /api/bot/mode
 
@@ -101,6 +101,17 @@ PATCH /api/bot/mode
 - live→paper は即時切替、paper→live は `confirmed: true` 必須。
 - 緊急停止中は paper→live 切替不可。
 - レスポンス: `previous_mode`, `current_mode`, `message`, `requires_confirmation`。
+
+POST /api/bot/start
+
+- バックグラウンドの取引ループを開始する。
+- 実行中は監視銘柄ごとにシグナル評価・注文・リスク管理が自動実行される。
+- レスポンス: `ok`, `message`。
+
+POST /api/bot/stop
+
+- バックグラウンドの取引ループを停止する。
+- レスポンス: `ok`, `message`。
 
 ## 監視銘柄
 

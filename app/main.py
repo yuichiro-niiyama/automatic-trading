@@ -1,9 +1,13 @@
 """automatic-trading アプリケーションのエントリポイント。
 
 FastAPI インスタンスを生成し、API ルーターを `/api` プレフィックスでマウントする。
+取引ループは API（POST /api/bot/start）から手動起動する。
 """
 
+import logging
 import os
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,10 +17,22 @@ from app.core.logging import setup_logging
 
 setup_logging()
 
+logger = logging.getLogger(__name__)
+
 CORS_ORIGINS = os.getenv(
     "CORS_ORIGINS",
     "http://localhost:3000,http://127.0.0.1:3000",
 ).split(",")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+    """アプリケーションのライフサイクル管理。停止時に取引ループを安全終了する。"""
+    yield
+    from app.services.trading_loop import trading_loop
+
+    await trading_loop.stop()
+
 
 app = FastAPI(
     title="automatic-trading",
@@ -24,6 +40,7 @@ app = FastAPI(
     docs_url="/api/docs",
     redoc_url="/api/redoc",
     openapi_url="/api/openapi.json",
+    lifespan=lifespan,
 )
 
 app.add_middleware(

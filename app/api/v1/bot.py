@@ -1,4 +1,4 @@
-"""Bot 制御 API エンドポイント（モード切替、状態取得）。"""
+"""Bot 制御 API エンドポイント（モード切替、状態取得、取引ループ起動/停止）。"""
 
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
@@ -6,7 +6,9 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.schemas.bot import BotModeUpdateRequest, BotModeUpdateResponse, BotStatusResponse
+from app.schemas.common import SimpleResult
 from app.services.bot_service import BotService
+from app.services.trading_loop import trading_loop
 
 router = APIRouter(prefix="/bot")
 
@@ -15,14 +17,16 @@ router = APIRouter(prefix="/bot")
     "/status",
     response_model=BotStatusResponse,
     summary="Bot の状態を取得",
-    description="現在の取引モード、緊急停止状態、日次損益、Bot 有効状態を返します。",
+    description="現在の取引モード、緊急停止状態、日次損益、Bot 有効状態、取引ループ実行状態を返します。",
 )
 def get_bot_status(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> BotStatusResponse:
     """Bot の現在状態を取得する。"""
-    return BotService(db, settings).get_status()
+    status_data = BotService(db, settings).get_status()
+    status_data.loop_running = trading_loop.is_running
+    return status_data
 
 
 @router.patch(
@@ -42,3 +46,27 @@ def update_bot_mode(
 ) -> BotModeUpdateResponse:
     """取引モードを切り替える。paper→live 時は確認フラグ必須。"""
     return BotService(db, settings).update_mode(body)
+
+
+@router.post(
+    "/start",
+    response_model=SimpleResult,
+    summary="取引ループを開始",
+    description="バックグラウンドの取引ループを開始します。監視銘柄のシグナル評価・注文・リスク管理が自動実行されます。",
+)
+async def start_trading_loop() -> SimpleResult:
+    """取引ループを開始する。"""
+    await trading_loop.start()
+    return SimpleResult(ok=True, message="Trading loop started")
+
+
+@router.post(
+    "/stop",
+    response_model=SimpleResult,
+    summary="取引ループを停止",
+    description="バックグラウンドの取引ループを停止します。",
+)
+async def stop_trading_loop() -> SimpleResult:
+    """取引ループを停止する。"""
+    await trading_loop.stop()
+    return SimpleResult(ok=True, message="Trading loop stopped")

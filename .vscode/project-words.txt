@@ -4,6 +4,7 @@ checkfirst
 FUTUINC
 healthcheck
 isready
+ktype
 moomoo
 OPEND
 poolclass
