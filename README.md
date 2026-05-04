@@ -1,77 +1,65 @@
 # automatic-trading
 
-FastAPI + PostgreSQL + SQLAlchemy + Alembic で構築する自動売買Botのバックエンドです。  
-現在は Phase1（基盤構築）まで実装しています。
+FastAPI + PostgreSQL + SQLAlchemy + Alembic で構築する自動売買 Bot のバックエンドです。  
+moomoo/OpenD と連携し、米国株のペーパートレードおよび実売買をサポートします。
+
+フロントエンド: [automatic-trading-frontend](../automatic-trading-frontend)
 
 ## 技術スタック
 
-- Python 3.12
-- FastAPI
-- PostgreSQL
-- SQLAlchemy 2.x
-- Alembic
+- Python 3.12+
+- FastAPI / SQLAlchemy 2.x / Alembic / Pydantic
+- PostgreSQL 16
 - Docker Compose
 - pytest
 
-## APIルール
-
-- APIエンドポイントはすべて `/api/**` 配下
-- Swagger UI: `/api/docs`
-- OpenAPI JSON: `/api/openapi.json`
-
-ローカルで起動した場合:
-
-- Swagger UI: [http://localhost:8000/api/docs](http://localhost:8000/api/docs)
-- Health Check: [http://localhost:8000/api/health](http://localhost:8000/api/health)
-
 ## セットアップ
 
-1. `.env.example` をコピーして `.env` を作成
-2. Docker を起動
-3. コンテナ起動
-4. マイグレーション実行
-
 ```bash
-cp .env.example .env
-task init
+cp .env.example .env          # .env を作成し、OpenD のホスト・ポート等を設定
+task init                     # ビルド + 起動 + マイグレーション
 ```
-
-DBをGUIで確認したい場合（Adminer）:
-
-```bash
-task up
-```
-
-- Adminer: [http://localhost:5050](http://localhost:5050)
 
 ## よく使うコマンド
 
 ```bash
-task up       # 起動（build含む）
-task down     # 停止
-task restart  # 再起動
-task migrate  # alembic upgrade head
-task test     # pytest
+task up        # 起動
+task down      # 停止
+task restart   # 再起動
+task migrate   # alembic upgrade head
+task test      # pytest
+task logs      # APIログ表示
 ```
 
-## Phase1 実装範囲
+## エンドポイント
 
-- FastAPI 初期構成
-- PostgreSQL 接続
-- SQLAlchemy + Alembic 設定
-- 初期テーブル作成（`users`, `bot_settings`, `orders`）
-- `/api/health` 実装
+| URL | 説明 |
+|---|---|
+| http://localhost:8000/api/docs | Swagger UI |
+| http://localhost:8000/api/health | ヘルスチェック |
+| http://localhost:5050 | Adminer（DB GUI） |
 
-## ディレクトリ構成（抜粋）
+全 API は `/api/**` 配下にマウントされます。
 
-```text
+## ディレクトリ構成
+
+```
 app/
-  api/
-  core/
-  models/
-  repositories/
-  schemas/
-  services/
-alembic/
-tests/
+  api/v1/        # HTTP エンドポイント
+  core/          # 設定、DB接続、ロギング
+  models/        # SQLAlchemy モデル
+  schemas/       # Pydantic リクエスト/レスポンス
+  services/      # ビジネスロジック
+  repositories/  # DB アクセス層
+alembic/         # マイグレーション
+tests/           # テスト
+.docs/           # 設計ドキュメント・ロードマップ
 ```
+
+## ドキュメント
+
+- `.docs/roadmap.md` — 開発フェーズと進捗
+- `.docs/requirements.md` — 要件定義
+- `.docs/api-spec.md` — API 仕様
+- `.docs/architecture.md` — アーキテクチャ
+- `.claude/CLAUDE.md` — AI 実行ポリシー

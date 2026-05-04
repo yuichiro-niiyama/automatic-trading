@@ -48,5 +48,5 @@ description: コーディング規約の詳細。実装時に必ず参照する�
 
 ## フロントエンド
 
-- 場所: `/Users/yuichiro/Desktop/automatic-trading-frontend`
+- 場所: `../automatic-trading-frontend`（本プロジェクトの兄弟ディレクトリ）
 - API 変更がフロントエンドに影響する場合は、フロントエンド側も確認・修正する

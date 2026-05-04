@@ -2,134 +2,119 @@
 
 ## users
 
-- id UUID PK
-- name VARCHAR(100)
-- created_at TIMESTAMP
+| Column | Type | Constraint |
+|---|---|---|
+| id | UUID | PK |
+| name | VARCHAR(100) | NOT NULL |
+| created_at | TIMESTAMPTZ | NOT NULL |
 
 ## bot_settings
 
-- id UUID PK
-- mode VARCHAR(20)
-- max_daily_loss NUMERIC
-- max_trade_loss NUMERIC
-- max_position_size NUMERIC
-- max_daily_trades INT
-- take_profit_pct NUMERIC
-- stop_loss_pct NUMERIC
-- trailing_stop_pct NUMERIC
-- enabled BOOLEAN
-- emergency_stopped BOOLEAN
-- updated_at TIMESTAMP
+| Column | Type | Constraint |
+|---|---|---|
+| id | UUID | PK |
+| max_daily_loss | NUMERIC(12,2) | NOT NULL, DEFAULT 0 |
+| take_profit_pct | NUMERIC(5,2) | NOT NULL, DEFAULT 0 |
+| stop_loss_pct | NUMERIC(5,2) | NOT NULL, DEFAULT 0 |
+| max_positions | INTEGER | NOT NULL, DEFAULT 0 (0=無制限) |
+| max_capital_per_symbol_pct | NUMERIC(5,2) | NOT NULL, DEFAULT 0 (0=無制限) |
+| trading_mode | VARCHAR(10) | NOT NULL, DEFAULT 'paper' |
+| enabled | BOOLEAN | NOT NULL, DEFAULT false |
+| updated_at | TIMESTAMPTZ | NOT NULL |
 
-## watchlist_symbols
+## risk_states
 
-- id UUID PK
-- symbol VARCHAR(20)
-- market VARCHAR(20)
-- enabled BOOLEAN
-- created_at TIMESTAMP
+| Column | Type | Constraint |
+|---|---|---|
+| id | UUID | PK |
+| emergency_stop_active | BOOLEAN | NOT NULL, DEFAULT false |
+| emergency_stop_reason | VARCHAR(500) | NULLABLE |
+| updated_at | TIMESTAMPTZ | NOT NULL |
 
-## market_quotes
+## watchlist_items
 
-- id UUID PK
-- symbol VARCHAR(20)
-- price NUMERIC
-- bid NUMERIC
-- ask NUMERIC
-- volume BIGINT
-- received_at TIMESTAMP
+| Column | Type | Constraint |
+|---|---|---|
+| id | UUID | PK |
+| symbol | VARCHAR(20) | NOT NULL, UNIQUE |
+| name | VARCHAR(100) | NOT NULL |
+| market | VARCHAR(10) | NOT NULL, DEFAULT 'US' |
+| enabled | BOOLEAN | NOT NULL, DEFAULT true |
+| created_at | TIMESTAMPTZ | NOT NULL |
 
-## candles
+## strategy_configs
 
-- id UUID PK
-- symbol VARCHAR(20)
-- timeframe VARCHAR(20)
-- open NUMERIC
-- high NUMERIC
-- low NUMERIC
-- close NUMERIC
-- volume BIGINT
-- started_at TIMESTAMP
-
-## strategies
-
-- id UUID PK
-- name VARCHAR(100)
-- enabled BOOLEAN
-- parameters JSONB
-- created_at TIMESTAMP
-- updated_at TIMESTAMP
-
-## trade_signals
-
-- id UUID PK
-- strategy_id UUID FK -> strategies.id
-- symbol VARCHAR(20)
-- side VARCHAR(10)
-- strength NUMERIC
-- reason TEXT
-- generated_at TIMESTAMP
-
-## positions
-
-- id UUID PK
-- broker_position_id VARCHAR(100)
-- symbol VARCHAR(20)
-- qty INT
-- avg_price NUMERIC
-- side VARCHAR(10)
-- opened_at TIMESTAMP
-- status VARCHAR(20)
+| Column | Type | Constraint |
+|---|---|---|
+| id | UUID | PK |
+| name | VARCHAR(100) | NOT NULL |
+| strategy_type | VARCHAR(50) | NOT NULL |
+| parameters | JSONB | NOT NULL, DEFAULT {} |
+| enabled | BOOLEAN | NOT NULL, DEFAULT false |
+| created_at | TIMESTAMPTZ | NOT NULL |
+| updated_at | TIMESTAMPTZ | NOT NULL |
 
 ## orders
 
-- id UUID PK
-- broker_order_id VARCHAR(100)
-- symbol VARCHAR(20)
-- side VARCHAR(10)
-- qty INT
-- price NUMERIC
-- order_type VARCHAR(20)
-- mode VARCHAR(20)
-- strategy_id UUID FK -> strategies.id
-- status VARCHAR(20)
-- created_at TIMESTAMP
-- updated_at TIMESTAMP
+| Column | Type | Constraint |
+|---|---|---|
+| id | UUID | PK |
+| broker_order_id | VARCHAR(100) | NULLABLE |
+| idempotency_key | VARCHAR(100) | NULLABLE, UNIQUE |
+| strategy_name | VARCHAR(100) | NULLABLE |
+| symbol | VARCHAR(20) | NOT NULL |
+| side | VARCHAR(10) | NOT NULL |
+| order_type | VARCHAR(20) | NOT NULL, DEFAULT 'MARKET' |
+| qty | INTEGER | NOT NULL |
+| price | NUMERIC(12,4) | NULLABLE |
+| limit_price | NUMERIC(12,4) | NULLABLE |
+| filled_qty | INTEGER | NOT NULL, DEFAULT 0 |
+| filled_price | NUMERIC(12,4) | NULLABLE |
+| status | VARCHAR(20) | NOT NULL, DEFAULT 'PENDING' |
+| created_at | TIMESTAMPTZ | NOT NULL |
+| updated_at | TIMESTAMPTZ | NOT NULL |
 
-## executions
+## paper_positions
 
-- id UUID PK
-- order_id UUID FK -> orders.id
-- broker_execution_id VARCHAR(100)
-- filled_qty INT
-- filled_price NUMERIC
-- executed_at TIMESTAMP
+| Column | Type | Constraint |
+|---|---|---|
+| id | UUID | PK |
+| symbol | VARCHAR(20) | NOT NULL, UNIQUE |
+| qty | INTEGER | NOT NULL, DEFAULT 0 |
+| avg_cost_price | NUMERIC(12,4) | NOT NULL, DEFAULT 0 |
+| updated_at | TIMESTAMPTZ | NOT NULL |
 
-## daily_pnl
+## daily_pnls
 
-- id UUID PK
-- trade_date DATE
-- realized NUMERIC
-- unrealized NUMERIC
-- fees NUMERIC
-- total NUMERIC
+| Column | Type | Constraint |
+|---|---|---|
+| id | UUID | PK |
+| date | DATE | NOT NULL, UNIQUE |
+| realized_pl | NUMERIC(12,2) | NOT NULL, DEFAULT 0 |
+| unrealized_pl | NUMERIC(12,2) | NOT NULL, DEFAULT 0 |
+| total_pl | NUMERIC(12,2) | NOT NULL, DEFAULT 0 |
+| created_at | TIMESTAMPTZ | NOT NULL |
 
 ## audit_logs
 
-- id UUID PK
-- actor VARCHAR(100)
-- action VARCHAR(100)
-- target_type VARCHAR(100)
-- target_id VARCHAR(100)
-- payload JSONB
-- created_at TIMESTAMP
+| Column | Type | Constraint |
+|---|---|---|
+| id | UUID | PK |
+| event_type | VARCHAR(50) | NOT NULL, INDEXED |
+| entity_type | VARCHAR(50) | NULLABLE |
+| entity_id | VARCHAR(100) | NULLABLE |
+| details | JSON | NULLABLE |
+| created_at | TIMESTAMPTZ | NOT NULL |
 
-## notifications
+## ER概要
 
-- id UUID PK
-- channel VARCHAR(50)
-- level VARCHAR(20)
-- title VARCHAR(200)
-- body TEXT
-- sent_at TIMESTAMP
-- status VARCHAR(20)
+```
+bot_settings (1) ---< リスク評価
+risk_states  (1) --- 緊急停止状態
+watchlist_items ---< 監視対象
+strategy_configs ---< 戦略パラメータ
+orders ---< 注文ライフサイクル (PENDING→FILLED/CANCELED/REJECTED)
+paper_positions ---< 模擬ポジション (1 symbol = 1 row)
+daily_pnls ---< 日次損益サマリ
+audit_logs ---< 操作監査ログ
+```

@@ -77,16 +77,15 @@ GET /api/broker/executions
 
 ## Market Data
 
-GET /api/market/symbols
-POST /api/market/symbols
-DELETE /api/market/symbols/{symbol}
-GET /api/market/quotes
 GET /api/market/snapshots
+
+- 指定銘柄のマーケットスナップショット（現在値・気配値・出来高）を取得する。
+- クエリ: `symbols`（カンマ区切り複数指定可）。
+
 GET /api/market/candles
 
 - 指定銘柄のローソク足を取得する。
-- `request_history_kline()` を利用する。
-- 主なクエリは `symbol`, `ktype`, `count`。
+- クエリ: `symbol`, `ktype`（デフォルト K_DAY）, `count`。
 
 ## Bot制御
 
@@ -102,18 +101,6 @@ PATCH /api/bot/mode
 - live→paper は即時切替、paper→live は `confirmed: true` 必須。
 - 緊急停止中は paper→live 切替不可。
 - レスポンス: `previous_mode`, `current_mode`, `message`, `requires_confirmation`。
-
-## 注文
-
-POST /api/orders/market
-POST /api/orders/limit
-DELETE /api/orders/{order_id}
-GET /api/orders
-
-## ポジション
-
-GET /api/positions
-POST /api/positions/close-all
 
 ## 監視銘柄
 
@@ -234,13 +221,6 @@ GET /api/pnl/summary
 GET /api/pnl/by-symbol
 
 - 銘柄別パフォーマンスを返す。全期間の全銘柄対象。
-
-## 設定
-
-GET /api/settings
-PATCH /api/settings
-GET /api/risk-settings
-PATCH /api/risk-settings
 
 ## バックテスト
 

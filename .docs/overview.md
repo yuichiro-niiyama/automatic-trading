@@ -2,40 +2,38 @@
 
 ## 目的
 
-moomoo証券の API または OpenD を利用し、米国株のデイトレード自動売買Botを構築する。
-バックエンドは FastAPI を採用し、接続確認、ペーパートレード、リスク管理、実売買の順に段階的に機能拡張する。
+moomoo証券の API / OpenD を利用し、米国株のデイトレード自動売買Botを構築する。
+バックエンドは FastAPI を採用し、ペーパートレード・実売買の両モードに対応。
 
 ## 現在の状況
 
-- moomoo証券口座を開設済み
-- API/OpenD の接続方式、利用権限、取引可能範囲はこれから確認する
-- 初期ドキュメントは叩き台であり、実装、検証、仕様確認に応じて随時更新する
+- Phase1-5 完了、Phase6 高度化を進行中
+- 詳細な進捗は `.docs/roadmap.md` を参照
 
-## 初期目標
+## 実装済み
 
-- API エンドポイント統一（`/api/**`）
-- Swagger での API 確認（`/api/docs`）
-- OpenD または moomoo API の接続確認
-- 口座情報、取引権限、対応注文種別の確認
-- 株価、気配値、ローソク足の取得
-- dry-run / paper-trade による売買フロー検証
-- 注文、約定、ポジションの同期
-- 損切、利確、最大損失、緊急停止
-- 取引ログ、注文ログ、約定ログ、損益ログ保存
-- 通知、監視、日次レポート
+- FastAPI + PostgreSQL + Docker Compose 基盤
+- moomoo/OpenD 接続（口座、株価、注文、約定、ポジション）
+- 紙取引（paper-trade）— 模擬注文→約定シミュレーション→ポジション管理
+- 実売買（live-trade）— 確認フラグ、二重発注防止、リスク管理
+- リスク管理（損切・利確・日次損失上限・緊急停止・ポジション数上限・資金配分）
+- バックテスト（単一戦略・複数戦略比較）
+- AI補助判定の枠組み（SecondaryJudge + SignalConfidence）
+- 管理UI（フロントエンド: `../automatic-trading-frontend`）
+- マルチエージェントチーム開発（`team-dev` スキル）
 
-## 将来目標
+## 未完了
 
-- 複数戦略対応
-- バックテスト
-- AIによる売買判定補助
-- 管理UI
-- クラウド運用
+- AI補助判定のAI本体組み込み
+- クラウド運用（AWS/GCP デプロイ）
+- スケジューラ（市場時間自動起動・停止）
 
 ## 関連ドキュメント
 
-- 必要機能一覧: `.docs/requirements.md`
-- システム構成: `.docs/architecture.md`
-- API仕様: `.docs/api-spec.md`
-- DB設計: `.docs/database.md`
-- 開発ロードマップ: `.docs/roadmap.md`
+- `.docs/requirements.md` — 必要機能一覧
+- `.docs/architecture.md` — システム構成
+- `.docs/api-spec.md` — API 仕様
+- `.docs/database.md` — DB 設計
+- `.docs/roadmap.md` — 開発ロードマップ
+- `.docs/operations.md` — 実売買運用手順
+- `.claude/CLAUDE.md` — AI 実行ポリシー

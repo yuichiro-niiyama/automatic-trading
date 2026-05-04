@@ -1,49 +1,38 @@
 # システム構成
 
-```mermaid
-graph TD
-A[Client / Admin UI] --> B[FastAPI]
-B --> C[Trade Engine]
-B --> D[Strategy Engine]
-B --> E[Risk Manager]
-B --> F[Scheduler]
-B --> G[Market Data Service]
-B --> H[Broker Adapter]
-B --> I[(PostgreSQL)]
-H --> J[moomoo API / OpenD]
-B --> K[Discord / Slack / Email通知]
-```
-
 ## レイヤ構成
 
-- api: RESTエンドポイント
-- services: 業務ロジック
-- repositories: DBアクセス
-- models: ORMモデル
-- schemas: Pydantic DTO
-- strategies: 売買戦略
-- workers: 定期実行処理
-- broker: moomoo/OpenD 連携
-- risk: 注文前チェック、最大損失、緊急停止
-- notifications: 通知連携
+```
+app/
+  api/v1/        # REST エンドポイント（リクエスト処理のみ）
+  services/      # 業務ロジック
+  repositories/  # DB アクセス
+  models/        # SQLAlchemy ORM モデル
+  schemas/       # Pydantic リクエスト/レスポンス DTO
+  core/          # 設定、DB接続、ロギング
+```
 
 ## 主要コンポーネント
 
-- Broker Adapter: moomoo API / OpenD との接続、口座、注文、約定、ポジション同期を担当する
-- Market Data Service: 株価、気配値、ローソク足、出来高を取得し、欠損や遅延を検知する
-- Strategy Engine: マーケットデータと設定をもとに売買シグナルを生成する
-- Risk Manager: 資金余力、最大損失、最大ポジション、取引回数、緊急停止を判定する
-- Trade Engine: Risk Manager の承認後に発注し、注文状態を管理する
-- Scheduler: 市場時間に応じた起動、停止、日次集計を実行する
-- Notification Service: 注文、約定、損益、エラー、停止イベントを通知する
+| コンポーネント | ファイル | 役割 |
+|---|---|---|
+| BrokerService | services/broker_service.py | moomoo/OpenD 接続、口座、注文、約定、ポジション同期 |
+| SignalService | services/signal_service.py | SMAクロスオーバーによる一次判定 + SecondaryJudge 二次判定 |
+| PaperTradingService | services/paper_trading_service.py | 模擬注文発行→バリデーション→約定シミュレーション |
+| RiskService | services/risk_service.py | 損切・利確・日次損失上限・緊急停止・ポジション数上限・資金配分 |
+| BotService | services/bot_service.py | 取引モード切替（paper/live）、Bot状態取得 |
+| PnlService | services/pnl_service.py | 損益集計（日次・銘柄別・戦略別） |
+| BacktestService | services/backtest_service.py | バックテスト実行・比較 |
+| AuditService | services/audit_service.py | 操作監査ログ記録 |
+| NotificationService | services/notification_service.py | イベント通知（Console/Slack） |
 
 ## 稼働モード
 
-- dry-run: 発注せず、売買判断とログ記録のみ行う
-- paper-trade: ペーパートレード環境または内部約定シミュレーションで検証する
-- live-trade: 実口座で発注する。MVP 後半まで有効化しない
+- **paper**: 模擬取引。内部約定シミュレーション。全注文・ポジションは内部管理。
+- **live**: 実売買。moomoo 経由で実際に発注。`confirmed: true` が必須。
 
 ## API設計ルール
 
-- すべてのHTTPエンドポイントは `/api/**` 配下に統一する
-- API確認は Swagger UI（`/api/docs`）を利用する
+- 全エンドポイントは `/api/**` 配下
+- Swagger UI: `/api/docs`
+- OpenAPI JSON: `/api/openapi.json`
