@@ -15,7 +15,7 @@ from app.models.base import Base
 from app.models.bot_setting import BotSetting
 from app.models.order import Order
 from app.models.risk_state import RiskState
-from app.schemas.bot import BotModeUpdateRequest
+from app.schemas.bot import BotModeUpdateRequest, BotSettingsUpdateRequest
 from app.schemas.order import PaperOrderRequest
 from app.models.order import Order
 from app.repositories.order_repository import OrderRepository
@@ -78,6 +78,10 @@ class TestBotService:
         assert status.emergency_stop_active is False
         assert status.bot_enabled is False
         assert status.max_daily_loss == Decimal("1000")
+        assert status.stop_loss_pct == Decimal("5")
+        assert status.take_profit_pct == Decimal("10")
+        assert status.max_positions == 0
+        assert status.max_capital_per_symbol_pct == Decimal("0")
 
     def test_update_mode_paper_to_live_without_confirmation(self, db_session: Session, settings: Settings) -> None:
         """paper→live で confirmed=false の場合、確認待ちが返る。"""
@@ -122,6 +126,57 @@ class TestBotService:
         result = svc.update_mode(BotModeUpdateRequest(trading_mode="paper", confirmed=False))
         assert result.current_mode == "paper"
         assert "Already in" in result.message
+
+
+class TestBotSettings:
+    """Bot 設定更新のテスト。"""
+
+    def test_update_settings_partial(self, db_session: Session, settings: Settings) -> None:
+        """指定した項目のみが部分更新される。"""
+        _seed_defaults(db_session)
+        svc = BotService(db_session, settings)
+        result = svc.update_settings(BotSettingsUpdateRequest(max_daily_loss=Decimal("5000")))
+        assert result.max_daily_loss == Decimal("5000")
+        # 未指定の項目は既存値が維持される
+        assert result.stop_loss_pct == Decimal("5")
+        assert result.take_profit_pct == Decimal("10")
+
+    def test_update_settings_all_fields(self, db_session: Session, settings: Settings) -> None:
+        """全項目を一括更新できる。"""
+        _seed_defaults(db_session)
+        svc = BotService(db_session, settings)
+        result = svc.update_settings(BotSettingsUpdateRequest(
+            max_daily_loss=Decimal("2000"),
+            stop_loss_pct=Decimal("3"),
+            take_profit_pct=Decimal("8"),
+            max_positions=3,
+            max_capital_per_symbol_pct=Decimal("15"),
+            enabled=True,
+        ))
+        assert result.max_daily_loss == Decimal("2000")
+        assert result.stop_loss_pct == Decimal("3")
+        assert result.take_profit_pct == Decimal("8")
+        assert result.max_positions == 3
+        assert result.max_capital_per_symbol_pct == Decimal("15")
+        assert result.enabled is True
+
+    def test_update_settings_toggle_enabled(self, db_session: Session, settings: Settings) -> None:
+        """enabled フラグだけを切り替えられる。"""
+        _seed_defaults(db_session)
+        svc = BotService(db_session, settings)
+        assert svc.get_status().bot_enabled is False
+        svc.update_settings(BotSettingsUpdateRequest(enabled=True))
+        assert svc.get_status().bot_enabled is True
+        svc.update_settings(BotSettingsUpdateRequest(enabled=False))
+        assert svc.get_status().bot_enabled is False
+
+    def test_update_settings_empty_request(self, db_session: Session, settings: Settings) -> None:
+        """空のリクエストでもエラーにならず、既存値が維持される。"""
+        _seed_defaults(db_session)
+        svc = BotService(db_session, settings)
+        result = svc.update_settings(BotSettingsUpdateRequest())
+        assert result.max_daily_loss == Decimal("1000")
+        assert result.message == "Settings updated."
 
 
 class TestConfirmationFlow:

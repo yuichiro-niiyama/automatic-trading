@@ -92,7 +92,7 @@ GET /api/market/candles
 GET /api/bot/status
 
 - Bot の現在状態を返す。
-- レスポンス: `trading_mode`（paper/live）, `emergency_stop_active`, `emergency_stop_reason`, `daily_realized_pl`, `max_daily_loss`, `max_positions`（同時保有ポジション上限, 0=無制限）, `max_capital_per_symbol_pct`（1銘柄あたり資金配分上限%, 0=無制限）, `bot_enabled`, `loop_running`（取引ループがバックグラウンドで実行中か）.
+- レスポンス: `trading_mode`（paper/live）, `emergency_stop_active`, `emergency_stop_reason`, `daily_realized_pl`, `max_daily_loss`, `stop_loss_pct`（損切ライン%）, `take_profit_pct`（利確ライン%）, `max_positions`（同時保有ポジション上限, 0=無制限）, `max_capital_per_symbol_pct`（1銘柄あたり資金配分上限%, 0=無制限）, `bot_enabled`, `loop_running`（取引ループがバックグラウンドで実行中か）.
 
 PATCH /api/bot/mode
 
@@ -112,6 +112,12 @@ POST /api/bot/stop
 
 - バックグラウンドの取引ループを停止する。
 - レスポンス: `ok`, `message`。
+
+PATCH /api/bot/settings
+
+- Bot のリスク上限や自動運転フラグを更新する。指定された項目のみ部分更新。
+- Body（すべて省略可）: `max_daily_loss`, `stop_loss_pct`, `take_profit_pct`, `max_positions`, `max_capital_per_symbol_pct`, `enabled`。
+- レスポンス: `message`, `max_daily_loss`, `stop_loss_pct`, `take_profit_pct`, `max_positions`, `max_capital_per_symbol_pct`, `enabled`。
 
 ## 監視銘柄
 

@@ -10,7 +10,13 @@ from app.core.config import Settings
 from app.models.order import Order
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.risk_state_repository import RiskStateRepository
-from app.schemas.bot import BotModeUpdateRequest, BotModeUpdateResponse, BotStatusResponse
+from app.schemas.bot import (
+    BotModeUpdateRequest,
+    BotModeUpdateResponse,
+    BotSettingsUpdateRequest,
+    BotSettingsUpdateResponse,
+    BotStatusResponse,
+)
 from app.services.audit_service import AuditService
 
 
@@ -42,6 +48,8 @@ class BotService:
             emergency_stop_reason=risk_state.emergency_stop_reason,
             daily_realized_pl=daily_pl,
             max_daily_loss=bot_setting.max_daily_loss,
+            stop_loss_pct=bot_setting.stop_loss_pct,
+            take_profit_pct=bot_setting.take_profit_pct,
             max_positions=bot_setting.max_positions,
             max_capital_per_symbol_pct=bot_setting.max_capital_per_symbol_pct,
             bot_enabled=bot_setting.enabled,
@@ -117,6 +125,52 @@ class BotService:
             previous_mode=previous_mode,
             current_mode=previous_mode,
             message=f"Unknown mode transition: {previous_mode} → {request.trading_mode}.",
+        )
+
+    def update_settings(self, request: BotSettingsUpdateRequest) -> BotSettingsUpdateResponse:
+        """Bot のリスク設定・自動運転フラグを更新する。
+
+        指定されたフィールドのみを部分更新し、更新後の設定を返す。
+
+        Args:
+            request: 更新リクエスト（全フィールド省略可）。
+
+        Returns:
+            BotSettingsUpdateResponse。
+        """
+        bot_setting = self.bot_setting_repo.get_latest()
+
+        if request.max_daily_loss is not None:
+            bot_setting.max_daily_loss = request.max_daily_loss
+        if request.stop_loss_pct is not None:
+            bot_setting.stop_loss_pct = request.stop_loss_pct
+        if request.take_profit_pct is not None:
+            bot_setting.take_profit_pct = request.take_profit_pct
+        if request.max_positions is not None:
+            bot_setting.max_positions = request.max_positions
+        if request.max_capital_per_symbol_pct is not None:
+            bot_setting.max_capital_per_symbol_pct = request.max_capital_per_symbol_pct
+        if request.enabled is not None:
+            bot_setting.enabled = request.enabled
+
+        self.bot_setting_repo.update(bot_setting)
+        self.audit.log("SETTINGS_UPDATED", "bot_setting", str(bot_setting.id), {
+            "max_daily_loss": str(bot_setting.max_daily_loss),
+            "stop_loss_pct": str(bot_setting.stop_loss_pct),
+            "take_profit_pct": str(bot_setting.take_profit_pct),
+            "max_positions": bot_setting.max_positions,
+            "max_capital_per_symbol_pct": str(bot_setting.max_capital_per_symbol_pct),
+            "enabled": bot_setting.enabled,
+        })
+
+        return BotSettingsUpdateResponse(
+            message="Settings updated.",
+            max_daily_loss=bot_setting.max_daily_loss,
+            stop_loss_pct=bot_setting.stop_loss_pct,
+            take_profit_pct=bot_setting.take_profit_pct,
+            max_positions=bot_setting.max_positions,
+            max_capital_per_symbol_pct=bot_setting.max_capital_per_symbol_pct,
+            enabled=bot_setting.enabled,
         )
 
     # ------------------------------------------------------------------

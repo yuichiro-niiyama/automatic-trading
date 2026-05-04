@@ -5,7 +5,13 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
-from app.schemas.bot import BotModeUpdateRequest, BotModeUpdateResponse, BotStatusResponse
+from app.schemas.bot import (
+    BotModeUpdateRequest,
+    BotModeUpdateResponse,
+    BotSettingsUpdateRequest,
+    BotSettingsUpdateResponse,
+    BotStatusResponse,
+)
 from app.schemas.common import SimpleResult
 from app.services.bot_service import BotService
 from app.services.trading_loop import trading_loop
@@ -58,6 +64,21 @@ async def start_trading_loop() -> SimpleResult:
     """取引ループを開始する。"""
     await trading_loop.start()
     return SimpleResult(ok=True, message="Trading loop started")
+
+
+@router.patch(
+    "/settings",
+    response_model=BotSettingsUpdateResponse,
+    summary="Bot 設定を更新",
+    description="リスク上限や自動運転フラグなど Bot の設定を更新します。指定された項目のみ部分更新されます。",
+)
+def update_bot_settings(
+    body: BotSettingsUpdateRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> BotSettingsUpdateResponse:
+    """Bot 設定（リスク上限・自動運転フラグ）を更新する。"""
+    return BotService(db, settings).update_settings(body)
 
 
 @router.post(
