@@ -24,6 +24,8 @@ class BotSetting(Base):
     max_capital_per_symbol_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"))
     trading_mode: Mapped[str] = mapped_column(String(10), nullable=False, default="paper")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    long_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, comment="信用買い（ロング）の有効/無効")
+    short_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, comment="信用売り（ショート）の有効/無効")
     auto_start_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     auto_start_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
     auto_end_time: Mapped[str | None] = mapped_column(String(5), nullable=True)

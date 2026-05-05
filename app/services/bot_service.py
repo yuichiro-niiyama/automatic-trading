@@ -56,6 +56,8 @@ class BotService:
             max_positions=bot_setting.max_positions,
             max_capital_per_symbol_pct=bot_setting.max_capital_per_symbol_pct,
             bot_enabled=bot_setting.enabled,
+            long_enabled=bot_setting.long_enabled,
+            short_enabled=bot_setting.short_enabled,
             auto_start_enabled=bot_setting.auto_start_enabled,
             auto_start_time=bot_setting.auto_start_time,
             auto_end_time=bot_setting.auto_end_time,
@@ -160,6 +162,10 @@ class BotService:
             bot_setting.max_capital_per_symbol_pct = request.max_capital_per_symbol_pct
         if request.enabled is not None:
             bot_setting.enabled = request.enabled
+        if request.long_enabled is not None:
+            bot_setting.long_enabled = request.long_enabled
+        if request.short_enabled is not None:
+            bot_setting.short_enabled = request.short_enabled
         if request.auto_start_enabled is not None:
             bot_setting.auto_start_enabled = request.auto_start_enabled
         if request.auto_start_time is not None:
@@ -198,6 +204,8 @@ class BotService:
             max_positions=bot_setting.max_positions,
             max_capital_per_symbol_pct=bot_setting.max_capital_per_symbol_pct,
             enabled=bot_setting.enabled,
+            long_enabled=bot_setting.long_enabled,
+            short_enabled=bot_setting.short_enabled,
             auto_start_enabled=bot_setting.auto_start_enabled,
             auto_start_time=bot_setting.auto_start_time,
             auto_end_time=bot_setting.auto_end_time,

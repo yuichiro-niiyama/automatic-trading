@@ -287,7 +287,7 @@ class TradingLoop:
         for item in watchlist:
             try:
                 self._process_symbol(
-                    item.symbol, enabled, position_repo, trading_svc, signal_svc
+                    item.symbol, enabled, position_repo, trading_svc, signal_svc, bot_setting
                 )
             except Exception:
                 logger.exception("Error processing %s", item.symbol)
@@ -309,14 +309,12 @@ class TradingLoop:
         position_repo,
         trading_svc,
         signal_svc,
+        bot_setting=None,
     ) -> None:
         """1銘柄に対して全有効戦略のシグナルを評価し、売買を実行する。
 
-        信用買い・信用売り（空売り）両方に対応。
-        - BUY シグナル + ポジションなし → 信用買いで新規エントリー
-        - BUY シグナル + 空売りポジション → 買戻し（空売り決済）
-        - SELL シグナル + ポジションなし → 空売りで新規エントリー
-        - SELL シグナル + 買いポジション → 売却（買い決済）
+        信用買い・信用売り（空売り）両方に対応。long_enabled/short_enabled で
+        それぞれの方向を個別に無効化できる。
 
         Args:
             symbol: 対象銘柄コード。
@@ -324,6 +322,7 @@ class TradingLoop:
             position_repo: PaperPositionRepository インスタンス。
             trading_svc: PaperTradingService インスタンス。
             signal_svc: SignalService インスタンス。
+            bot_setting: BotSetting（long_enabled/short_enabled チェック用）。
 
         Raises:
             内部例外はすべて捕捉しログ出力する（他銘柄の処理は継続）。
@@ -331,6 +330,9 @@ class TradingLoop:
         pos = position_repo.get_by_symbol(symbol)
         has_long = pos is not None and pos.qty > 0
         has_short = pos is not None and pos.qty < 0
+
+        long_ok = bot_setting is None or bot_setting.long_enabled
+        short_ok = bot_setting is None or bot_setting.short_enabled
 
         for st in strategies:
             short_window = st.parameters.get("short_window", 5)
@@ -349,7 +351,7 @@ class TradingLoop:
             now = datetime.now(timezone.utc)
             minute_key = now.strftime("%Y%m%d%H%M")
 
-            if result.signal == "BUY":
+            if result.signal == "BUY" and long_ok:
                 if has_short:
                     # 空売りポジションあり → 買戻し（決済）
                     cover_qty = min(qty, abs(pos.qty))
@@ -380,7 +382,7 @@ class TradingLoop:
                         symbol, qty, resp.status, resp.message,
                     )
 
-            elif result.signal == "SELL":
+            elif result.signal == "SELL" and short_ok:
                 if has_long:
                     # 買いポジションあり → 売却（決済）
                     sell_qty = min(qty, pos.qty)

@@ -92,7 +92,7 @@ GET /api/market/candles
 GET /api/bot/status
 
 - Bot の現在状態を返す。
-- レスポンス: `trading_mode`（paper/live）, `emergency_stop_active`, `emergency_stop_reason`, `daily_realized_pl`, `max_daily_loss`, `stop_loss_pct`（信用買い損切ライン%）, `take_profit_pct`（信用買い利確ライン%）, `stop_loss_pct_short`（信用売り損切ライン%）, `take_profit_pct_short`（信用売り利確ライン%）, `max_positions`（同時保有ポジション上限, 0=無制限）, `max_capital_per_symbol_pct`（1銘柄あたり資金配分上限%, 0=無制限）, `bot_enabled`, `loop_running`（取引ループがバックグラウンドで実行中か）, `auto_start_enabled`（自動開始/終了の有効状態）, `auto_start_time`（自動開始時刻 JST HH:MM形式）, `auto_end_time`（自動終了時刻 JST HH:MM形式）, `auto_close_before_end`（終了前自動決済の有効状態）, `auto_close_minutes`（終了何分前に決済するか）.
+- レスポンス: `trading_mode`（paper/live）, `emergency_stop_active`, `emergency_stop_reason`, `daily_realized_pl`, `max_daily_loss`, `stop_loss_pct`（信用買い損切ライン%）, `take_profit_pct`（信用買い利確ライン%）, `stop_loss_pct_short`（信用売り損切ライン%）, `take_profit_pct_short`（信用売り利確ライン%）, `max_positions`（同時保有ポジション上限, 0=無制限）, `max_capital_per_symbol_pct`（1銘柄あたり資金配分上限%, 0=無制限）, `bot_enabled`, `long_enabled`（信用買い許可）, `short_enabled`（信用売り許可）, `loop_running`（取引ループがバックグラウンドで実行中か）, `auto_start_enabled`（自動開始/終了の有効状態）, `auto_start_time`（自動開始時刻 JST HH:MM形式）, `auto_end_time`（自動終了時刻 JST HH:MM形式）, `auto_close_before_end`（終了前自動決済の有効状態）, `auto_close_minutes`（終了何分前に決済するか）.
 
 PATCH /api/bot/mode
 
@@ -116,12 +116,12 @@ POST /api/bot/stop
 PATCH /api/bot/settings
 
 - Bot のリスク上限や自動運転フラグを更新する。指定された項目のみ部分更新。
-- Body（すべて省略可）: `max_daily_loss`, `stop_loss_pct`（信用買い損切%）, `take_profit_pct`（信用買い利確%）, `stop_loss_pct_short`（信用売り損切%）, `take_profit_pct_short`（信用売り利確%）, `max_positions`, `max_capital_per_symbol_pct`, `enabled`, `auto_start_enabled`（自動開始/終了のON/OFF）, `auto_start_time`（開始時刻 JST HH:MM）, `auto_end_time`（終了時刻 JST HH:MM）, `auto_close_before_end`（終了前自動決済のON/OFF）, `auto_close_minutes`（終了何分前に決済か, デフォルト5）。
+- Body（すべて省略可）: `max_daily_loss`, `stop_loss_pct`（信用買い損切%）, `take_profit_pct`（信用買い利確%）, `stop_loss_pct_short`（信用売り損切%）, `take_profit_pct_short`（信用売り利確%）, `max_positions`, `max_capital_per_symbol_pct`, `enabled`, `long_enabled`（信用買い許可）, `short_enabled`（信用売り許可）, `auto_start_enabled`（自動開始/終了のON/OFF）, `auto_start_time`（開始時刻 JST HH:MM）, `auto_end_time`（終了時刻 JST HH:MM）, `auto_close_before_end`（終了前自動決済のON/OFF）, `auto_close_minutes`（終了何分前に決済か, デフォルト5）。
 - 信用買い・信用売り（空売り）で異なる損切・利確ラインを個別設定可能。
 - 自動開始/終了がONの時、指定時刻に取引ループが自動開始・終了する。手動開始/終了は常に可能。
 - 終了前自動決済がONの場合、`auto_end_time` の `auto_close_minutes` 分前に全ポジション（買い・空売りとも）が成行決済される。
 - 23:30〜06:00のような日またぎセッションにも対応。
-- レスポンス: `message`, `max_daily_loss`, `stop_loss_pct`, `take_profit_pct`, `stop_loss_pct_short`, `take_profit_pct_short`, `max_positions`, `max_capital_per_symbol_pct`, `enabled`。
+- レスポンス: `message`, `max_daily_loss`, `stop_loss_pct`, `take_profit_pct`, `stop_loss_pct_short`, `take_profit_pct_short`, `max_positions`, `max_capital_per_symbol_pct`, `enabled`, `long_enabled`, `short_enabled`。
 
 ## 監視銘柄
 
