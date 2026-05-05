@@ -4,7 +4,7 @@
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
@@ -359,13 +359,25 @@ class RiskService:
                 holdings_value += Decimal(str(price)) * p.qty
         return cash + holdings_value
 
+    # 米国市場は季節問わず UTC 21:00 までに終了するため、これを取引日の区切りとする
+    MARKET_DAY_CUTOFF_UTC = 21
+
+    @classmethod
+    def _market_day_start(cls) -> datetime:
+        """直近の取引日開始（UTC 21:00）を返す。"""
+        now = datetime.now(timezone.utc)
+        cutoff = now.replace(hour=cls.MARKET_DAY_CUTOFF_UTC, minute=0, second=0, microsecond=0)
+        if now < cutoff:
+            return cutoff - timedelta(days=1)
+        return cutoff
+
     def _compute_daily_realized_pl(self) -> Decimal:
-        """本日約定した売り注文から実現損益を概算する。
+        """本取引日に約定した売り注文から実現損益を概算する。取引日は UTC 21:00 区切り。
 
         Returns:
-            本日の実現損益（概算）。
+            本取引日の実現損益（概算）。
         """
-        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        today_start = self._market_day_start()
         filled_orders = self.db.query(Order).filter(
             Order.status == "FILLED",
             Order.updated_at >= today_start,

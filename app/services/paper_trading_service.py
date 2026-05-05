@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
@@ -520,8 +521,19 @@ class PaperTradingService:
             dealt_qty = int(bo.get("dealt_qty", 0) or 0)
             dealt_avg = float(bo.get("dealt_avg_price", 0) or 0)
 
+            # moomoo の create_time は米国東部時間。UTCに変換（EDT=UTC-4, EST=UTC-5）
+            create_time_str = str(bo.get("create_time", ""))
+            try:
+                dt = datetime.strptime(create_time_str, "%Y-%m-%d %H:%M:%S")
+                offset = timedelta(hours=4) if dt.month in (3, 4, 5, 6, 7, 8, 9, 10) else timedelta(hours=5)
+                order_time = (dt + offset).replace(tzinfo=timezone.utc)
+            except ValueError:
+                order_time = datetime.now(timezone.utc)
+
             local = self.order_repo.find_by_broker_order_id(broker_order_id)
             if local is None:
+                session = str(bo.get("session", ""))
+                session_label = {"RTH": "立会", "ETH": "時間外"}.get(session, session)
                 order = Order(
                     broker_order_id=broker_order_id,
                     symbol=symbol,
@@ -532,7 +544,9 @@ class PaperTradingService:
                     filled_qty=dealt_qty,
                     filled_price=Decimal(str(dealt_avg)) if dealt_avg > 0 else None,
                     status=internal_status,
-                    message=f"Synced from broker: {moomoo_status}",
+                    message=f"{moomoo_status} [{session_label}]",
+                    created_at=order_time,
+                    updated_at=order_time,
                 )
                 self.order_repo.create(order)
                 created.append(OrderSyncItem(
@@ -647,16 +661,20 @@ class PaperTradingService:
             dealt_qty = int(bo.get("dealt_qty", 0) or 0)
             dealt_avg = float(bo.get("dealt_avg_price", 0) or 0)
 
-            # moomoo の create_time をパース
+            # moomoo の create_time は米国東部時間。UTCに変換（EDT=UTC-4, EST=UTC-5）
             create_time_str = str(bo.get("create_time", ""))
             try:
-                order_time = datetime.strptime(create_time_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                dt = datetime.strptime(create_time_str, "%Y-%m-%d %H:%M:%S")
+                offset = timedelta(hours=4) if dt.month in (3, 4, 5, 6, 7, 8, 9, 10) else timedelta(hours=5)
+                order_time = (dt + offset).replace(tzinfo=timezone.utc)
             except ValueError:
                 order_time = datetime.now(timezone.utc)
 
             # broker_order_id から React key 用の一意な UUID を生成
             order_uuid = uuid.uuid5(uuid.NAMESPACE_OID, broker_order_id)
 
+            session = str(bo.get("session", ""))
+            session_label = {"RTH": "立会", "ETH": "時間外"}.get(session, session)
             results.append(PaperOrderResponse(
                 id=order_uuid,
                 symbol=symbol,
@@ -668,7 +686,7 @@ class PaperTradingService:
                 filled_qty=dealt_qty,
                 filled_price=Decimal(str(dealt_avg)) if dealt_avg > 0 else None,
                 status=internal_status,
-                message=f"Broker status: {moomoo_status}",
+                message=f"{moomoo_status} [{session_label}]",
                 created_at=order_time,
                 updated_at=order_time,
             ))

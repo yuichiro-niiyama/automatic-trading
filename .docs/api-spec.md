@@ -238,7 +238,9 @@ POST /api/paper/close-all-positions
 
 GET /api/pnl/today
 
-- 本日の実現損益、含み損益、合計損益を計算して返す。
+- 本日または指定日の実現損益、含み損益、合計損益を返す。
+- クエリ: `date`（YYYY-MM-DD形式。省略時は本日）。
+- **取引日は UTC 21:00 を区切りとする**（日本時間で翌朝6:00までの取引が同じ日扱い）。
 - レスポンス: `date`, `realized_pl`, `unrealized_pl`, `total_pl`。
 
 GET /api/pnl/history

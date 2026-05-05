@@ -25,10 +25,12 @@ class PnlService:
     def compute_today(self) -> DailyPnlResponse:
         """本日の実現損益＋含み損益を計算して返す。DailyPnl テーブルにも反映する。
 
+        取引日は UTC 21:00 を区切りとする（米国市場終了後にあたる）。
+
         Returns:
             DailyPnlResponse。
         """
-        today = date.today()
+        today = self._market_today()
         realized = self._compute_realized_pl()
         unrealized = self._compute_unrealized_pl()
         total = realized + unrealized
@@ -46,6 +48,45 @@ class PnlService:
             realized_pl=realized,
             unrealized_pl=unrealized,
             total_pl=total,
+        )
+
+    def compute_for_date(self, target: date) -> DailyPnlResponse:
+        """指定取引日の実現損益＋含み損益を計算して返す。
+
+        取引日は UTC 21:00 を区切りとする。
+
+        Args:
+            target: 取得したい取引日付。
+
+        Returns:
+            DailyPnlResponse。
+        """
+        from datetime import datetime
+
+        # 指定日の取引開始 = target の 21:00 UTC（前日の21時から始まる場合もある）
+        # target の取引は target-1 21:00 UTC 〜 target 21:00 UTC
+        day_start = datetime(target.year, target.month, target.day, self.MARKET_DAY_CUTOFF_UTC, tzinfo=timezone.utc) - timedelta(days=1)
+        day_end = datetime(target.year, target.month, target.day, self.MARKET_DAY_CUTOFF_UTC, tzinfo=timezone.utc)
+
+        filled = self.db.query(Order).filter(
+            Order.status == "FILLED",
+            Order.updated_at >= day_start,
+            Order.updated_at < day_end,
+            Order.side == "SELL",
+        ).all()
+
+        realized = Decimal("0")
+        for o in filled:
+            if o.filled_price is not None and o.price is not None and o.filled_qty > 0:
+                realized += (o.filled_price - o.price) * o.filled_qty
+
+        unrealized = self._compute_unrealized_pl()
+
+        return DailyPnlResponse(
+            date=target,
+            realized_pl=realized,
+            unrealized_pl=unrealized,
+            total_pl=realized + unrealized,
         )
 
     def get_today(self) -> DailyPnlResponse:
@@ -104,14 +145,35 @@ class PnlService:
     # private helpers
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _period_start(period: str) -> datetime:
-        """期間に応じた開始日時を返す。"""
+    # 米国市場は季節問わず UTC 21:00 までに終了するため、これを取引日の区切りとする
+    MARKET_DAY_CUTOFF_UTC = 21
+
+    @classmethod
+    def _market_day_start(cls) -> datetime:
+        """直近の取引日開始（UTC 21:00）を返す。"""
         now = datetime.now(timezone.utc)
+        cutoff = now.replace(hour=cls.MARKET_DAY_CUTOFF_UTC, minute=0, second=0, microsecond=0)
+        if now < cutoff:
+            return cutoff - timedelta(days=1)
+        return cutoff
+
+    @classmethod
+    def _market_today(cls) -> date:
+        """現在時刻の取引日付を返す。UTC 21:00 以降は翌日扱い。"""
+        now = datetime.now(timezone.utc)
+        if now.hour >= cls.MARKET_DAY_CUTOFF_UTC:
+            return (now + timedelta(days=1)).date()
+        return now.date()
+
+    @classmethod
+    def _period_start(cls, period: str) -> datetime:
+        """期間に応じた開始日時を返す。取引日区切り（UTC 21:00）基準。"""
+        now = datetime.now(timezone.utc)
+        today_cutoff = now.replace(hour=cls.MARKET_DAY_CUTOFF_UTC, minute=0, second=0, microsecond=0)
         if period == "week":
-            return now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=7)
+            return today_cutoff - timedelta(days=7)
         if period == "month":
-            return now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=30)
+            return today_cutoff - timedelta(days=30)
         return datetime(2000, 1, 1, tzinfo=timezone.utc)
 
     def _get_filled_sell_orders(self, start: datetime) -> list[Order]:
@@ -185,8 +247,8 @@ class PnlService:
         return result
 
     def _compute_realized_pl(self) -> Decimal:
-        """本日約定した売り注文から実現損益を計算する。"""
-        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        """本取引日に約定した売り注文から実現損益を計算する。取引日は UTC 21:00 区切り。"""
+        today_start = self._market_day_start()
         filled = self.db.query(Order).filter(
             Order.status == "FILLED",
             Order.updated_at >= today_start,

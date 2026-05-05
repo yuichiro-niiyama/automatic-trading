@@ -2,6 +2,8 @@
 
 from typing import Annotated
 
+from datetime import date
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
@@ -16,15 +18,23 @@ router = APIRouter(prefix="/pnl")
 @router.get(
     "/today",
     response_model=DailyPnlResponse,
-    summary="本日の損益を取得",
-    description="本日の実現損益、含み損益、合計損益を計算して返します。",
+    summary="指定日または本日の損益を取得",
+    description=(
+        "指定日または本日の実現損益、含み損益、合計損益を返します。"
+        "取引日は UTC 21:00 を区切りとします（日本時間 翌6:00 までが同じ取引日）。"
+    ),
 )
 def get_today_pnl(
+    date_param: Annotated[str | None, Query(alias="date", description="日付（YYYY-MM-DD）。省略時は本日。", examples=["2026-05-04"], pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> DailyPnlResponse:
-    """本日の損益を計算して取得する。"""
-    return PnlService(db, settings).get_today()
+    """指定日または本日の損益を計算して取得する。"""
+    svc = PnlService(db, settings)
+    if date_param:
+        target = date.fromisoformat(date_param)
+        return svc.compute_for_date(target)
+    return svc.get_today()
 
 
 @router.get(
