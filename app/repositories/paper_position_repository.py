@@ -33,7 +33,8 @@ class PaperPositionRepository(BaseRepository):
     def upsert(self, symbol: str, filled_qty: int, filled_price: Decimal) -> PaperPosition:
         """約定数量・価格でポジションを更新（存在しなければ新規作成）する。
 
-        平均取得単価は移動平均で再計算される。
+        平均取得単価は移動平均で再計算される。信用買い（qty>0）と信用売り（qty<0）の
+        両方に対応し、ポジション追加時は fill 価格を含め、削減時は平均取得単価を維持する。
 
         Args:
             symbol: 銘柄コード。
@@ -44,19 +45,19 @@ class PaperPositionRepository(BaseRepository):
             更新または作成された PaperPosition。
         """
         pos = self.get_by_symbol(symbol)
-        if pos is None:
-            pos = PaperPosition(
-                symbol=symbol,
-                qty=filled_qty,
-                avg_cost_price=filled_price,
-            )
-            self.db.add(pos)
+        if pos is None or pos.qty == 0:
+            if pos is None:
+                pos = PaperPosition(symbol=symbol, qty=filled_qty, avg_cost_price=filled_price)
+                self.db.add(pos)
+            else:
+                pos.qty = filled_qty
+                pos.avg_cost_price = filled_price
         else:
-            if filled_qty > 0:
-                # 買い: 購入価格で原価を加算する
+            # 同符号ならポジション追加（買い増し or 売り増し）、異符号なら削減（売却 or 買戻し）
+            adding = (pos.qty > 0 and filled_qty > 0) or (pos.qty < 0 and filled_qty < 0)
+            if adding:
                 total_cost = pos.avg_cost_price * pos.qty + filled_price * filled_qty
             else:
-                # 売り: 売却価格は原価計算に使わず、現在の平均取得単価で原価を減らす
                 total_cost = pos.avg_cost_price * (pos.qty + filled_qty)
             pos.qty += filled_qty
             if pos.qty != 0:

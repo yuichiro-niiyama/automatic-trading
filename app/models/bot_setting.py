@@ -16,8 +16,10 @@ class BotSetting(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     max_daily_loss: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
-    take_profit_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"))
-    stop_loss_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"))
+    take_profit_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"), comment="信用買いの利確ライン(%)")
+    stop_loss_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"), comment="信用買いの損切ライン(%)")
+    take_profit_pct_short: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"), comment="信用売りの利確ライン(%)")
+    stop_loss_pct_short: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"), comment="信用売りの損切ライン(%)")
     max_positions: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_capital_per_symbol_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"))
     trading_mode: Mapped[str] = mapped_column(String(10), nullable=False, default="paper")

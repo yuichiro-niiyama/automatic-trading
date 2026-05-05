@@ -47,12 +47,21 @@ def test_validation_fail_duplicate_order() -> None:
     assert "未決済注文あり" in result.message
 
 
-def test_validation_fail_sell_insufficient_position() -> None:
-    """売り注文で保有数量不足の場合はリジェクト。"""
+def test_validation_short_sell_allowed() -> None:
+    """保有数量を超える売りは空売りとして許可される。"""
     svc = OrderValidationService()
     result = svc.validate(
         symbol="US.AAPL", side="SELL", qty=20, price=150.0,
         available_cash=10000.0, current_position_qty=10, existing_pending_qty=0,
     )
-    assert result.valid is False
-    assert "保有不足" in result.message
+    assert result.valid is True
+    assert any(c.get("result") == "short_entry" for c in result.checks)
+
+def test_validation_short_sell_no_position() -> None:
+    """ポジションなしの売り注文（空売りエントリー）は許可される。"""
+    svc = OrderValidationService()
+    result = svc.validate(
+        symbol="US.AAPL", side="SELL", qty=10, price=150.0,
+        available_cash=10000.0, current_position_qty=0, existing_pending_qty=0,
+    )
+    assert result.valid is True

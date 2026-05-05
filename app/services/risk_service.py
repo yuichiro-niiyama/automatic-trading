@@ -195,6 +195,8 @@ class RiskService:
     def evaluate_positions(self) -> RiskCheckResult:
         """全保有ポジションを現在価格で評価し、損切・利確判定を行う。
 
+        買いポジション（qty>0）と空売りポジション（qty<0）で
+        異なる損切・利確ライン（stop_loss_pct / stop_loss_pct_short 等）を適用する。
         閾値に達したポジションは自動で成行決済注文を生成する。
 
         Returns:
@@ -202,15 +204,17 @@ class RiskService:
             daily_realized_pl に本日の実現損益、emergency_stop_active に緊急停止状態を含む。
         """
         bot_setting = self.bot_setting_repo.get_latest()
-        take_profit_pct = float(bot_setting.take_profit_pct) if bot_setting else 0.0
-        stop_loss_pct = float(bot_setting.stop_loss_pct) if bot_setting else 0.0
+        tp_long = float(bot_setting.take_profit_pct) if bot_setting else 0.0
+        sl_long = float(bot_setting.stop_loss_pct) if bot_setting else 0.0
+        tp_short = float(bot_setting.take_profit_pct_short) if bot_setting else 0.0
+        sl_short = float(bot_setting.stop_loss_pct_short) if bot_setting else 0.0
 
         positions = self.position_repo.get_all()
         stop_loss_hits: list[dict[str, object]] = []
         take_profit_hits: list[dict[str, object]] = []
 
         for pos in positions:
-            if pos.qty <= 0:
+            if pos.qty == 0:
                 continue
 
             current_price, _, _ = self._fetch_prices(pos.symbol)
@@ -218,37 +222,51 @@ class RiskService:
                 continue
 
             cost = float(pos.avg_cost_price)
-            change_pct = (current_price - cost) / cost * 100
 
-            if stop_loss_pct > 0 and change_pct <= -stop_loss_pct:
+            if pos.qty > 0:
+                # 買いポジション: 価格上昇で利益
+                change_pct = (current_price - cost) / cost * 100
+                sl_pct = sl_long
+                tp_pct = tp_long
+                pos_type = "long"
+            else:
+                # 空売りポジション: 価格下落で利益（change_pct の符号を反転）
+                change_pct = (cost - current_price) / cost * 100
+                sl_pct = sl_short
+                tp_pct = tp_short
+                pos_type = "short"
+
+            if sl_pct > 0 and change_pct <= -sl_pct:
                 self._create_close_order(pos, current_price)
                 stop_loss_hits.append({
-                    "symbol": pos.symbol, "qty": pos.qty,
+                    "symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type,
                     "cost": float(pos.avg_cost_price), "current": current_price,
-                    "change_pct": round(change_pct, 2), "threshold_pct": stop_loss_pct,
+                    "change_pct": round(change_pct, 2), "threshold_pct": sl_pct,
                 })
                 self.audit.log("STOP_LOSS_TRIGGERED", "position", str(pos.id), {
-                    "symbol": pos.symbol, "qty": pos.qty, "price": current_price, "change_pct": round(change_pct, 2),
+                    "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
+                    "price": current_price, "change_pct": round(change_pct, 2),
                 })
                 self.notification.notify(
                     NotificationEvent.STOP_LOSS_TRIGGERED,
-                    f"Stop loss: {pos.symbol} {pos.qty}株 @ {current_price} ({round(change_pct, 2)}%)",
-                    {"symbol": pos.symbol, "qty": pos.qty, "price": current_price, "change_pct": round(change_pct, 2)},
+                    f"Stop loss [{pos_type}]: {pos.symbol} {abs(pos.qty)}株 @ {current_price} ({round(change_pct, 2)}%)",
+                    {"symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type, "price": current_price},
                 )
-            elif take_profit_pct > 0 and change_pct >= take_profit_pct:
+            elif tp_pct > 0 and change_pct >= tp_pct:
                 self._create_close_order(pos, current_price)
                 take_profit_hits.append({
-                    "symbol": pos.symbol, "qty": pos.qty,
+                    "symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type,
                     "cost": float(pos.avg_cost_price), "current": current_price,
-                    "change_pct": round(change_pct, 2), "threshold_pct": take_profit_pct,
+                    "change_pct": round(change_pct, 2), "threshold_pct": tp_pct,
                 })
                 self.audit.log("TAKE_PROFIT_TRIGGERED", "position", str(pos.id), {
-                    "symbol": pos.symbol, "qty": pos.qty, "price": current_price, "change_pct": round(change_pct, 2),
+                    "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
+                    "price": current_price, "change_pct": round(change_pct, 2),
                 })
                 self.notification.notify(
                     NotificationEvent.TAKE_PROFIT_TRIGGERED,
-                    f"Take profit: {pos.symbol} {pos.qty}株 @ {current_price} (+{round(change_pct, 2)}%)",
-                    {"symbol": pos.symbol, "qty": pos.qty, "price": current_price, "change_pct": round(change_pct, 2)},
+                    f"Take profit [{pos_type}]: {pos.symbol} {abs(pos.qty)}株 @ {current_price} (+{round(change_pct, 2)}%)",
+                    {"symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type, "price": current_price},
                 )
 
         daily_pl = self._compute_daily_realized_pl()
@@ -262,7 +280,7 @@ class RiskService:
             msg = f"Take profit triggered for: {[h['symbol'] for h in take_profit_hits]}"
 
         return RiskCheckResult(
-            passed=len(stop_loss_hits) == 0,  # 損切発生時は警告
+            passed=len(stop_loss_hits) == 0,
             message=msg,
             stop_loss_hits=stop_loss_hits,
             take_profit_hits=take_profit_hits,
@@ -278,8 +296,8 @@ class RiskService:
     def _check_position_limit(self, symbol: str) -> RiskCheckResult | None:
         """ポジション数上限をチェックする。
 
-        新規銘柄のエントリー時に、同時保有ポジション数が上限に達していないか確認する。
-        既存ポジションがある銘柄への追加注文はカウントしない。
+        新規銘柄のエントリー時に、同時保有ポジション数（買い・空売りとも）が
+        上限に達していないか確認する。既存ポジションがある銘柄への追加注文はカウントしない。
 
         Args:
             symbol: 発注対象銘柄。
@@ -293,10 +311,10 @@ class RiskService:
             return None
 
         existing = self.position_repo.get_by_symbol(symbol)
-        if existing and existing.qty > 0:
-            return None  # 既存ポジションへの追加は制限しない
+        if existing and existing.qty != 0:
+            return None  # 既存ポジション（買い・空売りとも）への追加は制限しない
 
-        current_count = sum(1 for p in self.position_repo.get_all() if p.qty > 0)
+        current_count = sum(1 for p in self.position_repo.get_all() if p.qty != 0)
         if current_count >= max_positions:
             return RiskCheckResult(
                 passed=False,
@@ -420,6 +438,8 @@ class RiskService:
     def _create_close_order(self, pos: PaperPosition, current_price: float) -> Order:
         """ポジション決済の成行注文を moomoo 経由で発行する。
 
+        買いポジション（qty>0）は SELL、空売り（qty<0）は BUY で決済する。
+
         Args:
             pos: 決済する PaperPosition。
             current_price: 現在価格。
@@ -427,18 +447,27 @@ class RiskService:
         Returns:
             作成された Order。
         """
+        if pos.qty > 0:
+            side = "SELL"
+            qty = pos.qty
+            qty_delta_sign = -1  # 買い決済は数量を減らす
+        else:
+            side = "BUY"
+            qty = abs(pos.qty)
+            qty_delta_sign = 1  # 空売り決済は数量を増やす（マイナスを減らす）
+
         result = self.broker.place_order(
             symbol=pos.symbol,
-            side="SELL",
+            side=side,
             order_type="MARKET",
-            qty=pos.qty,
+            qty=qty,
         )
         if result["status"] != "ok":
             order = Order(
                 symbol=pos.symbol,
-                side="SELL",
+                side=side,
                 order_type="MARKET",
-                qty=pos.qty,
+                qty=qty,
                 price=pos.avg_cost_price,
                 status="REJECTED",
                 message=f"Broker rejected: {result['message']}",
@@ -448,9 +477,9 @@ class RiskService:
 
         order = Order(
             symbol=pos.symbol,
-            side="SELL",
+            side=side,
             order_type="MARKET",
-            qty=pos.qty,
+            qty=qty,
             price=pos.avg_cost_price,
             broker_order_id=result["broker_order_id"],
             status="PENDING",
@@ -472,8 +501,9 @@ class RiskService:
                 order.status = "FILLED" if moomoo_status == "FILLED_ALL" else "PARTIAL"
                 order.message = f"Broker status: {moomoo_status}"
 
-                qty_delta = -dealt_qty
-                self.position_repo.upsert(order.symbol, qty_delta, Decimal(str(dealt_avg)))
+                # 決済の upsert: 買い決済は qty_delta 負、空売り決済は qty_delta 正
+                filled_qty_delta = dealt_qty * qty_delta_sign
+                self.position_repo.upsert(order.symbol, filled_qty_delta, Decimal(str(dealt_avg)))
             else:
                 order.message = f"Broker status: {moomoo_status}"
 

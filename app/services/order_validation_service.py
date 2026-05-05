@@ -27,12 +27,13 @@ class OrderValidationService:
         current_position_qty: int,
         existing_pending_qty: int,
     ) -> ValidationResult:
-        """注文の妥当性を4段階でチェックし、結果を返す。
+        """注文の妥当性をチェックし、結果を返す。
 
-        1. 資金余力（買いのみ）
-        2. ポジション上限（買いのみ、資金の MAX_POSITION_PCT まで）
+        信用買い・信用売り（空売り）両方に対応。
+        1. 資金余力（買い・売りとも）
+        2. ポジション上限（資金の MAX_POSITION_PCT まで）
         3. 二重発注（同一銘柄・方向の未決済注文）
-        4. 売り保有数量（売りのみ、保有数量以上は不可）
+        4. 売りは保有数量を超えても空売りとして許可
 
         Args:
             symbol: 銘柄コード。
@@ -40,7 +41,7 @@ class OrderValidationService:
             qty: 注文数量。
             price: 想定価格。
             available_cash: 利用可能資金。
-            current_position_qty: 現在の保有数量。
+            current_position_qty: 現在の保有数量（正=買い, 負=売り）。
             existing_pending_qty: 同一銘柄・方向の未決済注文数量。
 
         Returns:
@@ -49,23 +50,30 @@ class OrderValidationService:
 
         checks: list[dict[str, object]] = []
 
-        # 1. 資金余力チェック（買いのみ）
-        if side == "BUY":
-            required = qty * price
-            if required > available_cash:
-                return ValidationResult(
-                    valid=False,
-                    message=f"資金不足: 必要 {required:.2f}, 利用可能 {available_cash:.2f}",
-                    available_cash=available_cash,
-                    current_position_qty=current_position_qty,
-                    checks=[{"check": "buying_power", "result": "fail", "required": required, "available": available_cash}],
-                )
-            checks.append({"check": "buying_power", "result": "pass", "required": required, "available": available_cash})
+        # 1. 資金余力チェック
+        required = qty * price
+        if required > available_cash:
+            return ValidationResult(
+                valid=False,
+                message=f"資金不足: 必要 {required:.2f}, 利用可能 {available_cash:.2f}",
+                available_cash=available_cash,
+                current_position_qty=current_position_qty,
+                checks=[{"check": "buying_power", "result": "fail", "required": required, "available": available_cash}],
+            )
+        checks.append({"check": "buying_power", "result": "pass", "required": required, "available": available_cash})
 
-        # 2. ポジション上限チェック
+        # 2. ポジション上限チェック（絶対値で評価。空売り側も同様）
         max_qty = max(1, int(available_cash * self.MAX_POSITION_PCT / price))
-        new_total = current_position_qty + qty
-        if new_total > max_qty and side == "BUY":
+        new_total = abs(current_position_qty) + qty
+        if new_total > max_qty and side == "BUY" and current_position_qty >= 0:
+            return ValidationResult(
+                valid=False,
+                message=f"ポジション上限超過: 予定 {new_total} 株, 上限 {max_qty} 株",
+                available_cash=available_cash,
+                current_position_qty=current_position_qty,
+                checks=[{"check": "position_limit", "result": "fail", "planned": new_total, "max": max_qty}],
+            )
+        if new_total > max_qty and side == "SELL" and current_position_qty <= 0:
             return ValidationResult(
                 valid=False,
                 message=f"ポジション上限超過: 予定 {new_total} 株, 上限 {max_qty} 株",
@@ -86,16 +94,11 @@ class OrderValidationService:
             )
         checks.append({"check": "duplicate_order", "result": "pass"})
 
-        # 4. 売りの保有チェック
-        if side == "SELL" and qty > current_position_qty:
-            return ValidationResult(
-                valid=False,
-                message=f"保有不足: 売却 {qty} 株, 保有 {current_position_qty} 株",
-                available_cash=available_cash,
-                current_position_qty=current_position_qty,
-                checks=[{"check": "position_check", "result": "fail", "required": qty, "held": current_position_qty}],
-            )
-        checks.append({"check": "position_check", "result": "pass"})
+        # 4. 売り: 保有数量を超える場合は空売りとして許可（リスク管理に委ねる）
+        if side == "SELL" and current_position_qty > 0 and qty > current_position_qty:
+            checks.append({"check": "position_check", "result": "short_entry", "held": current_position_qty, "sell": qty})
+        else:
+            checks.append({"check": "position_check", "result": "pass"})
 
         return ValidationResult(
             valid=True,

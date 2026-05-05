@@ -328,7 +328,9 @@ class PaperTradingService:
         )
 
     def close_all_positions(self, reason: str = "session_close") -> dict:
-        """全保有ポジションを成行決済する。市場終了前の手仕舞い用。
+        """全保有ポジションを成行決済する。
+
+        買いポジション（qty>0）は売却、空売りポジション（qty<0）は買戻しで決済する。
 
         Args:
             reason: 決済理由。
@@ -341,14 +343,21 @@ class PaperTradingService:
         failed: list[str] = []
 
         for pos in positions:
-            if pos.qty <= 0:
+            if pos.qty == 0:
                 continue
+
+            if pos.qty > 0:
+                side = "SELL"
+                qty = pos.qty
+            else:
+                side = "BUY"
+                qty = abs(pos.qty)
 
             result = self.broker.place_order(
                 symbol=pos.symbol,
-                side="SELL",
+                side=side,
                 order_type="MARKET",
-                qty=pos.qty,
+                qty=qty,
             )
             if result["status"] != "ok":
                 failed.append(pos.symbol)
@@ -357,9 +366,9 @@ class PaperTradingService:
             broker_order_id = result["broker_order_id"]
             order = Order(
                 symbol=pos.symbol,
-                side="SELL",
+                side=side,
                 order_type="MARKET",
-                qty=pos.qty,
+                qty=qty,
                 price=pos.avg_cost_price,
                 broker_order_id=broker_order_id,
                 status="PENDING",
@@ -367,7 +376,7 @@ class PaperTradingService:
             )
             self.order_repo.create(order)
             self.audit.log("POSITION_CLOSED", "order", str(order.id), {
-                "symbol": pos.symbol, "qty": pos.qty, "reason": reason, "broker_order_id": broker_order_id,
+                "symbol": pos.symbol, "qty": qty, "side": side, "reason": reason, "broker_order_id": broker_order_id,
             })
 
             self._sync_order_with_broker(order)
@@ -761,8 +770,8 @@ class PaperTradingService:
             order.filled_qty = dealt_qty
             order.filled_price = Decimal(str(dealt_avg)) if dealt_avg > 0 else order.filled_price
 
-            # SELL 注文の場合はポジション原価を設定
-            if order.side == "SELL" and order.price is None:
+            # 注文の原価をポジションから設定（SELL=買い決済, BUY=空売り買戻し）
+            if order.price is None:
                 pos = self.position_repo.get_by_symbol(order.symbol)
                 if pos is not None:
                     order.price = pos.avg_cost_price

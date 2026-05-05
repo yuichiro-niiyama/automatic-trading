@@ -312,6 +312,12 @@ class TradingLoop:
     ) -> None:
         """1銘柄に対して全有効戦略のシグナルを評価し、売買を実行する。
 
+        信用買い・信用売り（空売り）両方に対応。
+        - BUY シグナル + ポジションなし → 信用買いで新規エントリー
+        - BUY シグナル + 空売りポジション → 買戻し（空売り決済）
+        - SELL シグナル + ポジションなし → 空売りで新規エントリー
+        - SELL シグナル + 買いポジション → 売却（買い決済）
+
         Args:
             symbol: 対象銘柄コード。
             strategies: 有効な StrategyConfig のリスト。
@@ -323,7 +329,8 @@ class TradingLoop:
             内部例外はすべて捕捉しログ出力する（他銘柄の処理は継続）。
         """
         pos = position_repo.get_by_symbol(symbol)
-        has_position = pos is not None and pos.qty > 0
+        has_long = pos is not None and pos.qty > 0
+        has_short = pos is not None and pos.qty < 0
 
         for st in strategies:
             short_window = st.parameters.get("short_window", 5)
@@ -342,42 +349,67 @@ class TradingLoop:
             now = datetime.now(timezone.utc)
             minute_key = now.strftime("%Y%m%d%H%M")
 
-            if result.signal == "BUY" and not has_position:
-                idem_key = f"auto_buy_{symbol}_{minute_key}"
-                resp = trading_svc.place_order(
-                    PaperOrderRequest(
-                        symbol=symbol,
-                        side="BUY",
-                        order_type="MARKET",
-                        qty=qty,
-                        confirmed=True,
-                        idempotency_key=idem_key,
-                        strategy_name=st.name,
+            if result.signal == "BUY":
+                if has_short:
+                    # 空売りポジションあり → 買戻し（決済）
+                    cover_qty = min(qty, abs(pos.qty))
+                    idem_key = f"auto_cover_{symbol}_{minute_key}"
+                    resp = trading_svc.place_order(
+                        PaperOrderRequest(
+                            symbol=symbol, side="BUY", order_type="MARKET",
+                            qty=cover_qty, confirmed=True,
+                            idempotency_key=idem_key, strategy_name=st.name,
+                        )
                     )
-                )
-                logger.info(
-                    "Auto %s BUY qty=%s status=%s: %s",
-                    symbol, qty, resp.status, resp.message,
-                )
+                    logger.info(
+                        "Auto %s COVER(SHORT) qty=%s status=%s: %s",
+                        symbol, cover_qty, resp.status, resp.message,
+                    )
+                elif not has_long:
+                    # ポジションなし → 信用買いでエントリー
+                    idem_key = f"auto_long_{symbol}_{minute_key}"
+                    resp = trading_svc.place_order(
+                        PaperOrderRequest(
+                            symbol=symbol, side="BUY", order_type="MARKET",
+                            qty=qty, confirmed=True,
+                            idempotency_key=idem_key, strategy_name=st.name,
+                        )
+                    )
+                    logger.info(
+                        "Auto %s LONG(BUY) qty=%s status=%s: %s",
+                        symbol, qty, resp.status, resp.message,
+                    )
 
-            elif result.signal == "SELL" and has_position:
-                sell_qty = min(qty, pos.qty)
-                idem_key = f"auto_sell_{symbol}_{minute_key}"
-                resp = trading_svc.place_order(
-                    PaperOrderRequest(
-                        symbol=symbol,
-                        side="SELL",
-                        order_type="MARKET",
-                        qty=sell_qty,
-                        confirmed=True,
-                        idempotency_key=idem_key,
-                        strategy_name=st.name,
+            elif result.signal == "SELL":
+                if has_long:
+                    # 買いポジションあり → 売却（決済）
+                    sell_qty = min(qty, pos.qty)
+                    idem_key = f"auto_sell_{symbol}_{minute_key}"
+                    resp = trading_svc.place_order(
+                        PaperOrderRequest(
+                            symbol=symbol, side="SELL", order_type="MARKET",
+                            qty=sell_qty, confirmed=True,
+                            idempotency_key=idem_key, strategy_name=st.name,
+                        )
                     )
-                )
-                logger.info(
-                    "Auto %s SELL qty=%s status=%s: %s",
-                    symbol, sell_qty, resp.status, resp.message,
-                )
+                    logger.info(
+                        "Auto %s SELL(LONG) qty=%s status=%s: %s",
+                        symbol, sell_qty, resp.status, resp.message,
+                    )
+                elif not has_short:
+                    # ポジションなし → 空売りでエントリー
+                    idem_key = f"auto_short_{symbol}_{minute_key}"
+                    resp = trading_svc.place_order(
+                        PaperOrderRequest(
+                            symbol=symbol, side="SELL", order_type="MARKET",
+                            qty=qty, confirmed=True,
+                            idempotency_key=idem_key, strategy_name=st.name,
+                        )
+                    )
+                    logger.info(
+                        "Auto %s SHORT(SELL) qty=%s status=%s: %s",
+                        symbol, qty, resp.status, resp.message,
+                    )
 
 
 # アプリ全体で共有するシングルトンインスタンス

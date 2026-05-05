@@ -51,6 +51,8 @@ class BotService:
             max_daily_loss=bot_setting.max_daily_loss,
             stop_loss_pct=bot_setting.stop_loss_pct,
             take_profit_pct=bot_setting.take_profit_pct,
+            stop_loss_pct_short=bot_setting.stop_loss_pct_short,
+            take_profit_pct_short=bot_setting.take_profit_pct_short,
             max_positions=bot_setting.max_positions,
             max_capital_per_symbol_pct=bot_setting.max_capital_per_symbol_pct,
             bot_enabled=bot_setting.enabled,
@@ -168,12 +170,18 @@ class BotService:
             bot_setting.auto_close_before_end = request.auto_close_before_end
         if request.auto_close_minutes is not None:
             bot_setting.auto_close_minutes = request.auto_close_minutes
+        if request.stop_loss_pct_short is not None:
+            bot_setting.stop_loss_pct_short = request.stop_loss_pct_short
+        if request.take_profit_pct_short is not None:
+            bot_setting.take_profit_pct_short = request.take_profit_pct_short
 
         self.bot_setting_repo.update(bot_setting)
         self.audit.log("SETTINGS_UPDATED", "bot_setting", str(bot_setting.id), {
             "max_daily_loss": str(bot_setting.max_daily_loss),
             "stop_loss_pct": str(bot_setting.stop_loss_pct),
             "take_profit_pct": str(bot_setting.take_profit_pct),
+            "stop_loss_pct_short": str(bot_setting.stop_loss_pct_short),
+            "take_profit_pct_short": str(bot_setting.take_profit_pct_short),
             "max_positions": bot_setting.max_positions,
             "max_capital_per_symbol_pct": str(bot_setting.max_capital_per_symbol_pct),
             "enabled": bot_setting.enabled,
@@ -185,6 +193,8 @@ class BotService:
             max_daily_loss=bot_setting.max_daily_loss,
             stop_loss_pct=bot_setting.stop_loss_pct,
             take_profit_pct=bot_setting.take_profit_pct,
+            stop_loss_pct_short=bot_setting.stop_loss_pct_short,
+            take_profit_pct_short=bot_setting.take_profit_pct_short,
             max_positions=bot_setting.max_positions,
             max_capital_per_symbol_pct=bot_setting.max_capital_per_symbol_pct,
             enabled=bot_setting.enabled,
