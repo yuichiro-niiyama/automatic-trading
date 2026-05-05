@@ -587,6 +587,9 @@ class PaperTradingService:
     def _get_broker_positions(self) -> PaperPositionSummaryResponse:
         """moomoo から直接ポジションを取得する（ローカルDB不使用）。
 
+        ポジションの数量・取得単価は moomoo の position_list_query を正とし、
+        現在価格・時価評価額は get_market_snapshot でリアルタイム取得する。
+
         Returns:
             ブローカーソースの PaperPositionSummaryResponse。
         """
@@ -601,35 +604,62 @@ class PaperTradingService:
 
         from datetime import datetime, timezone
 
-        pos_responses: list[PaperPositionResponse] = []
+        # まずポジション一覧を構築
+        pos_list: list[dict] = []
+        symbols: list[str] = []
         for bp in broker_resp.positions:
             symbol = str(bp.get("code", ""))
             qty = int(bp.get("qty", 0) or 0)
             if qty == 0 or not symbol:
                 continue
-            cost_price = Decimal(str(bp.get("cost_price", 0) or 0))
-            market_val = Decimal(str(bp.get("market_val", 0) or 0))
-            current_price = market_val / qty if qty > 0 else None
-            # symbol から React key 用の一意な UUID を生成
-            pos_uuid = uuid.uuid5(uuid.NAMESPACE_OID, symbol)
+            pos_list.append({
+                "symbol": symbol,
+                "qty": qty,
+                "cost_price": Decimal(str(bp.get("cost_price", 0) or 0)),
+            })
+            symbols.append(symbol)
+
+        # リアルタイム現在価格を market snapshot から取得
+        price_map: dict[str, float] = {}
+        if symbols:
+            snapshot = BrokerService(self.settings).get_market_snapshot(symbols)
+            if snapshot.status == "ok":
+                for row in snapshot.rows:
+                    code = str(row.get("code", ""))
+                    last = float(row.get("last_price", 0) or 0)
+                    if code and last > 0:
+                        price_map[code] = last
+
+        pos_responses: list[PaperPositionResponse] = []
+        total_market_value_snapshot = Decimal("0")
+        for p in pos_list:
+            sym = p["symbol"]
+            realtime_price = price_map.get(sym)
+            current_price = Decimal(str(realtime_price)) if realtime_price else None
+            market_value = current_price * p["qty"] if current_price else None
+            if market_value:
+                total_market_value_snapshot += market_value
+            pos_uuid = uuid.uuid5(uuid.NAMESPACE_OID, sym)
             pos_responses.append(PaperPositionResponse(
                 id=pos_uuid,
-                symbol=symbol,
-                qty=qty,
-                avg_cost_price=cost_price,
+                symbol=sym,
+                qty=p["qty"],
+                avg_cost_price=p["cost_price"],
                 current_price=current_price,
-                market_value=market_val,
+                market_value=market_value,
                 updated_at=datetime.now(timezone.utc),
             ))
 
         available_cash = self._fetch_available_cash()
-        total_market_value = self._fetch_market_value()
+        # 時価総額は snapshot ベースの値を使用（取得失敗時は account info からフォールバック）
+        if total_market_value_snapshot == 0 and pos_responses:
+            total_market_value_snapshot = self._fetch_market_value()
 
         return PaperPositionSummaryResponse(
             positions=pos_responses,
-            total_market_value=total_market_value,
+            total_market_value=total_market_value_snapshot,
             available_cash=available_cash,
-            message="Broker-sourced positions.",
+            message="Broker-sourced positions with real-time prices.",
         )
 
     # ------------------------------------------------------------------
