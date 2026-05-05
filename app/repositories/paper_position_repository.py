@@ -52,12 +52,59 @@ class PaperPositionRepository(BaseRepository):
             )
             self.db.add(pos)
         else:
-            total_cost = pos.avg_cost_price * pos.qty + filled_price * filled_qty
+            if filled_qty > 0:
+                # 買い: 購入価格で原価を加算する
+                total_cost = pos.avg_cost_price * pos.qty + filled_price * filled_qty
+            else:
+                # 売り: 売却価格は原価計算に使わず、現在の平均取得単価で原価を減らす
+                total_cost = pos.avg_cost_price * (pos.qty + filled_qty)
             pos.qty += filled_qty
             if pos.qty != 0:
                 pos.avg_cost_price = total_cost / pos.qty
             else:
                 pos.avg_cost_price = Decimal("0")
+        self.db.commit()
+        self.db.refresh(pos)
+        return pos
+
+    def set_position(self, symbol: str, qty: int, avg_cost_price: Decimal) -> PaperPosition:
+        """ブローカー同期用。ポジションを全量上書きする。
+
+        upsert と異なり、増分計算ではなくブローカーの値をそのまま設定する。
+
+        Args:
+            symbol: 銘柄コード。
+            qty: ブローカーから取得した保有数量（0 可）。
+            avg_cost_price: ブローカーから取得した平均取得単価。
+
+        Returns:
+            更新された PaperPosition。
+        """
+        pos = self.get_by_symbol(symbol)
+        if pos is None:
+            pos = PaperPosition(symbol=symbol, qty=qty, avg_cost_price=avg_cost_price)
+            self.db.add(pos)
+        else:
+            pos.qty = qty
+            pos.avg_cost_price = avg_cost_price
+        self.db.commit()
+        self.db.refresh(pos)
+        return pos
+
+    def remove_position(self, symbol: str) -> PaperPosition | None:
+        """ポジションをゼロクリアする。get_all() の対象外になる。
+
+        Args:
+            symbol: 銘柄コード。
+
+        Returns:
+            更新された PaperPosition。存在しない場合は None。
+        """
+        pos = self.get_by_symbol(symbol)
+        if pos is None:
+            return None
+        pos.qty = 0
+        pos.avg_cost_price = Decimal("0")
         self.db.commit()
         self.db.refresh(pos)
         return pos

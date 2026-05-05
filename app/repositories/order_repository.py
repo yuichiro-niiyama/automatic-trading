@@ -46,6 +46,17 @@ class OrderRepository(BaseRepository):
         """
         return self.db.query(Order).filter(Order.status == "PENDING").all()
 
+    def find_by_broker_order_id(self, broker_order_id: str) -> Order | None:
+        """ブローカーの注文IDで既存注文を検索する。
+
+        Args:
+            broker_order_id: moomoo 側の注文 ID。
+
+        Returns:
+            該当する Order、存在しない場合は None。
+        """
+        return self.db.query(Order).filter(Order.broker_order_id == broker_order_id).first()
+
     def find_by_idempotency_key(self, key: str) -> Order | None:
         """idempotency_key で既存注文を検索する。
 

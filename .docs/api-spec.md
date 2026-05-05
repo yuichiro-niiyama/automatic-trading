@@ -189,7 +189,10 @@ DELETE /api/paper/orders/{order_id}
 
 GET /api/paper/orders
 
-- 発行済みの全模擬注文を新しい順に返す。
+- 発行済みの全注文を**新しい順**で返す。
+- **デフォルトは moomoo からリアルタイム取得する。** `order_list_query()` を使用。
+- moomoo の `create_time` を基準に降順ソート。
+- クエリ: `source`（`broker`=デフォルト、moomooから直接取得。`local`=ローカルDBから取得）。
 
 POST /api/paper/orders/evaluate
 
@@ -197,7 +200,23 @@ POST /api/paper/orders/evaluate
 
 GET /api/paper/positions
 
-- 模擬取引で保有中の全ポジションと資金サマリ（時価総額、利用可能資金）を返す。
+- 保有中の全ポジションと資金サマリ（時価総額、利用可能資金）を返す。
+- **デフォルトは moomoo からリアルタイム取得する。** `position_list_query()` を使用。
+- クエリ: `source`（`broker`=デフォルト、moomooから直接取得。`local`=ローカルDBから取得）。
+- 各ポジションに `current_price`（現在価格）、`market_value`（時価評価額）を付与する。
+- レスポンス: `positions[]`, `total_market_value`, `available_cash`, `message`。
+
+POST /api/paper/sync-positions
+
+- moomoo のポジションでローカルDBの `paper_positions` を上書き同期する。
+- moomoo に存在しないローカルポジションは削除される（moomoo が正）。
+- レスポンス: `status`, `added[]`, `updated[]`, `removed[]`（各アイテムは `symbol`, `action`, `old_qty`, `new_qty`, `old_cost_price`, `new_cost_price`）。
+
+POST /api/paper/sync-orders
+
+- moomoo の当日注文を取得し、ローカルDBの `orders` テーブルと同期する。
+- 未登録の注文は新規作成、既存注文はステータス・約定数量を更新する。
+- レスポンス: `status`, `created[]`, `updated[]`, `unchanged_count`。
 
 POST /api/paper/check-risk
 

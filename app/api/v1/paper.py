@@ -8,7 +8,11 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.schemas.order import CancelOrderResponse, PaperOrderRequest, PaperOrderResponse
-from app.schemas.position import PaperPositionSummaryResponse
+from app.schemas.position import (
+    OrderSyncResponse,
+    PaperPositionSummaryResponse,
+    PositionSyncResponse,
+)
 from app.services.paper_trading_service import PaperTradingService
 from app.services.risk_service import RiskCheckResult, EmergencyStopResult
 
@@ -39,14 +43,19 @@ def place_paper_order(
     "/orders",
     response_model=list[PaperOrderResponse],
     summary="模擬注文一覧を取得",
-    description="発行済みの全模擬注文を新しい順に返します。",
+    description=(
+        "発行済みの全模擬注文を新しい順に返します。"
+        "デフォルトは moomoo からリアルタイム取得します。"
+        "source=local でローカルDBから取得します。"
+    ),
 )
 def list_paper_orders(
+    source: Annotated[str, Query(description="データソース。broker（デフォルト、moomoo直接取得）または local。")] = "broker",
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> list[PaperOrderResponse]:
     """模擬注文の一覧を取得する。"""
-    return PaperTradingService(db, settings).get_orders()
+    return PaperTradingService(db, settings).get_orders(source=source)
 
 
 @router.post(
@@ -67,14 +76,19 @@ def evaluate_pending_orders(
     "/positions",
     response_model=PaperPositionSummaryResponse,
     summary="模擬ポジション一覧を取得",
-    description="紙取引で保有中の全ポジションと資金サマリを返します。",
+    description=(
+        "保有中の全ポジションと資金サマリを返します。"
+        "デフォルトは moomoo からリアルタイム取得します。"
+        "source=local でローカルDBから取得します。"
+    ),
 )
 def list_paper_positions(
+    source: Annotated[str, Query(description="データソース。broker（デフォルト、moomoo直接取得）または local。")] = "broker",
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> PaperPositionSummaryResponse:
     """模擬ポジション一覧と資金サマリを取得する。"""
-    return PaperTradingService(db, settings).get_positions()
+    return PaperTradingService(db, settings).get_positions(source=source)
 
 
 # ------------------------------------------------------------------
@@ -158,3 +172,37 @@ def close_all_positions(
 ) -> dict:
     """全保有ポジションを成行決済する。"""
     return PaperTradingService(db, settings).close_all_positions(reason)
+
+
+@router.post(
+    "/sync-positions",
+    response_model=PositionSyncResponse,
+    summary="同期: ポジションをブローカーと同期",
+    description=(
+        "moomoo から保有ポジションを取得し、ローカルの paper_positions テーブルを上書きします。"
+        "moomoo を正とするため、moomoo に存在しないローカルポジションは削除されます。"
+    ),
+)
+def sync_positions(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> PositionSyncResponse:
+    """ブローカーのポジションでローカルを上書き同期する。"""
+    return PaperTradingService(db, settings).sync_positions()
+
+
+@router.post(
+    "/sync-orders",
+    response_model=OrderSyncResponse,
+    summary="同期: 注文をブローカーと同期",
+    description=(
+        "moomoo から当日注文を取得し、ローカルの orders テーブルと調整します。"
+        "未登録の注文は新規作成し、既存注文はステータス・約定数量を更新します。"
+    ),
+)
+def sync_orders(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> OrderSyncResponse:
+    """ブローカーの注文でローカルを同期する。"""
+    return PaperTradingService(db, settings).sync_orders()

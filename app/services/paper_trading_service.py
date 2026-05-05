@@ -9,7 +9,14 @@ from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.order_repository import OrderRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
 from app.schemas.order import CancelOrderResponse, PaperOrderRequest, PaperOrderResponse
-from app.schemas.position import PaperPositionResponse, PaperPositionSummaryResponse
+from app.schemas.position import (
+    OrderSyncItem,
+    OrderSyncResponse,
+    PaperPositionResponse,
+    PaperPositionSummaryResponse,
+    PositionSyncItem,
+    PositionSyncResponse,
+)
 from app.services.audit_service import AuditService
 from app.services.broker_service import BrokerService
 from app.services.notification_service import NotificationEvent, NotificationService
@@ -183,15 +190,22 @@ class PaperTradingService:
 
         return self._build_response(order)
 
-    def get_positions(self) -> PaperPositionSummaryResponse:
+    def get_positions(self, source: str = "broker") -> PaperPositionSummaryResponse:
         """保有ポジション一覧と資金サマリを返す。
 
-        BrokerService から最新の口座情報を取得し、時価総額・利用可能資金を付加する。
-        各ポジションには現在価格と時価評価額を付与する。
+        デフォルトは moomoo からリアルタイム取得する。
+        source="local" を指定すると paper_positions テーブルから取得する。
+
+        Args:
+            source: データソース。"broker"（デフォルト）または "local"。
 
         Returns:
             ポジション一覧と資金サマリを含む PaperPositionSummaryResponse。
         """
+        if source != "local":
+            return self._get_broker_positions()
+
+        # 既存のローカルDB取得ロジック
         positions = self.position_repo.get_all()
 
         symbols = list({p.symbol for p in positions})
@@ -229,12 +243,20 @@ class PaperTradingService:
             message="ok",
         )
 
-    def get_orders(self) -> list[PaperOrderResponse]:
+    def get_orders(self, source: str = "broker") -> list[PaperOrderResponse]:
         """全注文の一覧を新しい順に返す。
+
+        デフォルトは moomoo からリアルタイム取得する。
+        source="local" でローカルDBから取得する。
+
+        Args:
+            source: データソース。"broker"（デフォルト）または "local"。
 
         Returns:
             PaperOrderResponse のリスト。
         """
+        if source != "local":
+            return self._get_broker_orders()
         return [self._build_response(o) for o in self.order_repo.get_all()]
 
     def evaluate_pending_orders(self) -> list[PaperOrderResponse]:
@@ -393,7 +415,264 @@ class PaperTradingService:
         return self.risk_service.deactivate_emergency_stop()
 
     # ------------------------------------------------------------------
+    # Broker sync
+    # ------------------------------------------------------------------
+
+    def sync_positions(self) -> PositionSyncResponse:
+        """moomoo からポジションを取得し、ローカルの paper_positions を上書きする。
+
+        moomoo を正とする。moomoo に存在しないローカルポジションはゼロクリアされる。
+
+        Returns:
+            差分サマリを含む PositionSyncResponse。
+        """
+        broker_resp = self.broker.get_positions()
+        if broker_resp.status != "ok":
+            return PositionSyncResponse(
+                status="error",
+                message=f"Broker position fetch failed: {broker_resp.message}",
+            )
+
+        broker_symbols: set[str] = set()
+        added: list[PositionSyncItem] = []
+        updated: list[PositionSyncItem] = []
+        removed: list[PositionSyncItem] = []
+
+        local_map = {p.symbol: p for p in self.position_repo.get_all()}
+
+        for bp in broker_resp.positions:
+            symbol = str(bp.get("code", ""))
+            if not symbol:
+                continue
+            broker_symbols.add(symbol)
+
+            qty = int(bp.get("qty", 0) or 0)
+            cost = Decimal(str(bp.get("cost_price", 0) or 0))
+
+            if qty == 0:
+                continue
+
+            local = local_map.get(symbol)
+            if local is None:
+                self.position_repo.set_position(symbol, qty, cost)
+                added.append(PositionSyncItem(
+                    symbol=symbol, action="added",
+                    new_qty=qty, new_cost_price=cost,
+                ))
+            elif local.qty != qty or local.avg_cost_price != cost:
+                old_qty, old_cost = local.qty, local.avg_cost_price
+                self.position_repo.set_position(symbol, qty, cost)
+                updated.append(PositionSyncItem(
+                    symbol=symbol, action="updated",
+                    old_qty=old_qty, new_qty=qty,
+                    old_cost_price=old_cost, new_cost_price=cost,
+                ))
+
+        for symbol, pos in local_map.items():
+            if symbol not in broker_symbols:
+                old_qty, old_cost = pos.qty, pos.avg_cost_price
+                self.position_repo.remove_position(symbol)
+                removed.append(PositionSyncItem(
+                    symbol=symbol, action="removed",
+                    old_qty=old_qty, new_qty=0,
+                    old_cost_price=old_cost, new_cost_price=None,
+                ))
+
+        return PositionSyncResponse(
+            status="ok",
+            added=added,
+            updated=updated,
+            removed=removed,
+            message=f"Synced {len(added)} added, {len(updated)} updated, {len(removed)} removed.",
+        )
+
+    def sync_orders(self) -> OrderSyncResponse:
+        """moomoo から当日注文を取得し、ローカルの orders テーブルと同期する。
+
+        未登録の注文は新規作成、既存注文はステータス・約定数量を更新する。
+
+        Returns:
+            差分サマリを含む OrderSyncResponse。
+        """
+        broker_resp = self.broker.get_orders(history=False)
+        if broker_resp.status != "ok":
+            return OrderSyncResponse(
+                status="error",
+                message=f"Broker order fetch failed: {broker_resp.message}",
+            )
+
+        created: list[OrderSyncItem] = []
+        updated: list[OrderSyncItem] = []
+        unchanged = 0
+
+        for bo in broker_resp.orders:
+            broker_order_id = str(bo.get("order_id", ""))
+            if not broker_order_id:
+                continue
+
+            moomoo_status = str(bo.get("order_status", ""))
+            internal_status = self._STATUS_MAP.get(moomoo_status, "PENDING")
+            symbol = str(bo.get("code", ""))
+            side = str(bo.get("trd_side", ""))
+            order_type = str(bo.get("order_type", "NORMAL"))
+            qty = int(bo.get("qty", 0) or 0)
+            price = float(bo.get("price", 0) or 0)
+            dealt_qty = int(bo.get("dealt_qty", 0) or 0)
+            dealt_avg = float(bo.get("dealt_avg_price", 0) or 0)
+
+            local = self.order_repo.find_by_broker_order_id(broker_order_id)
+            if local is None:
+                order = Order(
+                    broker_order_id=broker_order_id,
+                    symbol=symbol,
+                    side=side,
+                    order_type=order_type,
+                    qty=qty,
+                    limit_price=Decimal(str(price)) if price > 0 else None,
+                    filled_qty=dealt_qty,
+                    filled_price=Decimal(str(dealt_avg)) if dealt_avg > 0 else None,
+                    status=internal_status,
+                    message=f"Synced from broker: {moomoo_status}",
+                )
+                self.order_repo.create(order)
+                created.append(OrderSyncItem(
+                    broker_order_id=broker_order_id,
+                    symbol=symbol, side=side,
+                    action="created", new_status=internal_status,
+                ))
+            else:
+                if local.status != internal_status or local.filled_qty != dealt_qty:
+                    prev = local.status
+                    local.status = internal_status
+                    local.filled_qty = dealt_qty
+                    if dealt_avg > 0:
+                        local.filled_price = Decimal(str(dealt_avg))
+                    local.message = f"Synced from broker: {moomoo_status}"
+                    self.order_repo.update(local)
+                    updated.append(OrderSyncItem(
+                        broker_order_id=broker_order_id,
+                        symbol=local.symbol, side=local.side,
+                        action="updated", previous_status=prev,
+                        new_status=internal_status,
+                    ))
+                else:
+                    unchanged += 1
+
+        return OrderSyncResponse(
+            status="ok",
+            created=created,
+            updated=updated,
+            unchanged_count=unchanged,
+            message=f"Synced {len(created)} created, {len(updated)} updated, {unchanged} unchanged.",
+        )
+
+    # ------------------------------------------------------------------
     # private helpers
+    # ------------------------------------------------------------------
+
+    def _get_broker_positions(self) -> PaperPositionSummaryResponse:
+        """moomoo から直接ポジションを取得する（ローカルDB不使用）。
+
+        Returns:
+            ブローカーソースの PaperPositionSummaryResponse。
+        """
+        broker_resp = self.broker.get_positions()
+        if broker_resp.status != "ok":
+            return PaperPositionSummaryResponse(
+                positions=[],
+                total_market_value=Decimal("0"),
+                available_cash=Decimal("0"),
+                message=f"Broker position fetch failed: {broker_resp.message}",
+            )
+
+        from datetime import datetime, timezone
+
+        pos_responses: list[PaperPositionResponse] = []
+        for bp in broker_resp.positions:
+            symbol = str(bp.get("code", ""))
+            qty = int(bp.get("qty", 0) or 0)
+            if qty == 0 or not symbol:
+                continue
+            cost_price = Decimal(str(bp.get("cost_price", 0) or 0))
+            market_val = Decimal(str(bp.get("market_val", 0) or 0))
+            current_price = market_val / qty if qty > 0 else None
+            pos_responses.append(PaperPositionResponse(
+                id=uuid.UUID(int=0),
+                symbol=symbol,
+                qty=qty,
+                avg_cost_price=cost_price,
+                current_price=current_price,
+                market_value=market_val,
+                updated_at=datetime.now(timezone.utc),
+            ))
+
+        available_cash = self._fetch_available_cash()
+        total_market_value = self._fetch_market_value()
+
+        return PaperPositionSummaryResponse(
+            positions=pos_responses,
+            total_market_value=total_market_value,
+            available_cash=available_cash,
+            message="Broker-sourced positions.",
+        )
+
+    # ------------------------------------------------------------------
+    def _get_broker_orders(self) -> list[PaperOrderResponse]:
+        """moomoo から当日注文を直接取得する（ローカルDB不使用）。
+
+        Returns:
+            PaperOrderResponse のリスト（新しい順）。
+        """
+        from datetime import datetime, timezone
+
+        broker_resp = self.broker.get_orders(history=False)
+        if broker_resp.status != "ok":
+            return []
+
+        results: list[PaperOrderResponse] = []
+        for bo in broker_resp.orders:
+            broker_order_id = str(bo.get("order_id", ""))
+            if not broker_order_id:
+                continue
+
+            moomoo_status = str(bo.get("order_status", ""))
+            internal_status = self._STATUS_MAP.get(moomoo_status, "PENDING")
+            symbol = str(bo.get("code", ""))
+            side = str(bo.get("trd_side", ""))
+            order_type = str(bo.get("order_type", "NORMAL"))
+            qty = int(bo.get("qty", 0) or 0)
+            price = float(bo.get("price", 0) or 0)
+            dealt_qty = int(bo.get("dealt_qty", 0) or 0)
+            dealt_avg = float(bo.get("dealt_avg_price", 0) or 0)
+
+            # moomoo の create_time をパース
+            create_time_str = str(bo.get("create_time", ""))
+            try:
+                order_time = datetime.strptime(create_time_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            except ValueError:
+                order_time = datetime.now(timezone.utc)
+
+            results.append(PaperOrderResponse(
+                id=None,
+                symbol=symbol,
+                side=side,
+                order_type=order_type,
+                qty=qty,
+                limit_price=Decimal(str(price)) if price > 0 else None,
+                broker_order_id=broker_order_id,
+                filled_qty=dealt_qty,
+                filled_price=Decimal(str(dealt_avg)) if dealt_avg > 0 else None,
+                status=internal_status,
+                message=f"Broker status: {moomoo_status}",
+                created_at=order_time,
+                updated_at=order_time,
+            ))
+
+        # 新しい順にソート
+        results.sort(key=lambda r: r.created_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+        return results
+
+    # existing private helpers (continued)
     # ------------------------------------------------------------------
 
     def _sync_order_with_broker(self, order: Order) -> None:
