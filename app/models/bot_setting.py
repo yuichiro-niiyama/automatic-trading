@@ -22,6 +22,11 @@ class BotSetting(Base):
     max_capital_per_symbol_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"))
     trading_mode: Mapped[str] = mapped_column(String(10), nullable=False, default="paper")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    auto_start_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    auto_start_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    auto_end_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    auto_close_before_end: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    auto_close_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
     )

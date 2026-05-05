@@ -19,6 +19,11 @@ class BotStatusResponse(BaseModel):
     max_capital_per_symbol_pct: Decimal = Field(default=Decimal("0"), description="1銘柄あたり資金配分上限（対総資産%）。0 は無制限。", examples=["20.00"])
     bot_enabled: bool = Field(description="Bot の自動運転が有効か。", examples=[False])
     loop_running: bool = Field(default=False, description="取引ループがバックグラウンドで実行中か。", examples=[False])
+    auto_start_enabled: bool = Field(default=False, description="取引ループの自動開始/終了が有効か。", examples=[False])
+    auto_start_time: str | None = Field(default=None, description="自動開始時刻（JST, HH:MM形式）。", examples=["23:30"])
+    auto_end_time: str | None = Field(default=None, description="自動終了時刻（JST, HH:MM形式）。", examples=["06:00"])
+    auto_close_before_end: bool = Field(default=True, description="自動終了前に全ポジションを決済するか。", examples=[True])
+    auto_close_minutes: int = Field(default=5, description="自動終了の何分前にポジション決済するか。", examples=[5])
 
 
 class BotSettingsUpdateRequest(BaseModel):
@@ -30,6 +35,11 @@ class BotSettingsUpdateRequest(BaseModel):
     max_positions: int | None = Field(default=None, description="同時保有ポジション数の上限。0 は無制限。", examples=[5])
     max_capital_per_symbol_pct: Decimal | None = Field(default=None, description="1銘柄あたり資金配分上限（対総資産%）。0 は無制限。", examples=["20.00"])
     enabled: bool | None = Field(default=None, description="Bot の自動運転を有効にするか。", examples=[True])
+    auto_start_enabled: bool | None = Field(default=None, description="取引ループの自動開始/終了を有効にするか。", examples=[True])
+    auto_start_time: str | None = Field(default=None, description="自動開始時刻（JST, HH:MM形式）。", examples=["23:30"])
+    auto_end_time: str | None = Field(default=None, description="自動終了時刻（JST, HH:MM形式）。", examples=["06:00"])
+    auto_close_before_end: bool | None = Field(default=None, description="自動終了前に全ポジションを決済するか。", examples=[True])
+    auto_close_minutes: int | None = Field(default=None, description="自動終了の何分前にポジション決済するか。", examples=[5])
 
 
 class BotSettingsUpdateResponse(BaseModel):
@@ -42,6 +52,11 @@ class BotSettingsUpdateResponse(BaseModel):
     max_positions: int = Field(description="更新後の同時保有ポジション数上限。")
     max_capital_per_symbol_pct: Decimal = Field(description="更新後の1銘柄あたり資金配分上限（%）。")
     enabled: bool = Field(description="更新後のBot自動運転有効状態。")
+    auto_start_enabled: bool = Field(default=False, description="更新後の自動開始/終了有効状態。", examples=[True])
+    auto_start_time: str | None = Field(default=None, description="更新後の自動開始時刻。", examples=["23:30"])
+    auto_end_time: str | None = Field(default=None, description="更新後の自動終了時刻。", examples=["06:00"])
+    auto_close_before_end: bool = Field(default=True, description="更新後の終了前自動決済設定。", examples=[True])
+    auto_close_minutes: int = Field(default=5, description="更新後の決済実行タイミング（終了N分前）。", examples=[5])
 
 
 class BotModeUpdateRequest(BaseModel):

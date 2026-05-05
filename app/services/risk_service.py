@@ -198,7 +198,8 @@ class RiskService:
         閾値に達したポジションは自動で成行決済注文を生成する。
 
         Returns:
-            チェック結果（損切・利確ヒット一覧を含む）。
+            チェック結果。stop_loss_hits / take_profit_hits にヒット一覧、
+            daily_realized_pl に本日の実現損益、emergency_stop_active に緊急停止状態を含む。
         """
         bot_setting = self.bot_setting_repo.get_latest()
         take_profit_pct = float(bot_setting.take_profit_pct) if bot_setting else 0.0
@@ -340,7 +341,11 @@ class RiskService:
         return None
 
     def _estimate_total_asset(self) -> Decimal:
-        """現在の推定総資産（現金 + 保有ポジション時価総額）を計算する。"""
+        """現在の推定総資産（現金 + 保有ポジション時価総額）を計算する。
+
+        Returns:
+            推定総資産額。
+        """
         cash = Decimal("0")
         try:
             account = self.broker.get_account_information()
@@ -364,7 +369,11 @@ class RiskService:
 
     @classmethod
     def _market_day_start(cls) -> datetime:
-        """直近の取引日開始（UTC 21:00）を返す。"""
+        """直近の取引日開始（UTC 21:00）を返す。
+
+        Returns:
+            現在時刻が UTC 21:00 以前なら前日 21:00、以降なら本日 21:00。
+        """
         now = datetime.now(timezone.utc)
         cutoff = now.replace(hour=cls.MARKET_DAY_CUTOFF_UTC, minute=0, second=0, microsecond=0)
         if now < cutoff:

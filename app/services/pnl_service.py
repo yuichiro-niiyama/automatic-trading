@@ -159,7 +159,13 @@ class PnlService:
 
     @classmethod
     def _market_today(cls) -> date:
-        """現在時刻の取引日付を返す。UTC 21:00 以降は翌日扱い。"""
+        """現在時刻の取引日付を返す。
+
+        UTC 21:00 以降は翌日扱い（日本時間 翌6:00 以降が同じ取引日）。
+
+        Returns:
+            現在時刻に対応する取引日付。
+        """
         now = datetime.now(timezone.utc)
         if now.hour >= cls.MARKET_DAY_CUTOFF_UTC:
             return (now + timedelta(days=1)).date()
@@ -167,7 +173,14 @@ class PnlService:
 
     @classmethod
     def _period_start(cls, period: str) -> datetime:
-        """期間に応じた開始日時を返す。取引日区切り（UTC 21:00）基準。"""
+        """期間に応じた開始日時を返す。
+
+        Args:
+            period: 集計期間。"week" / "month" / "all"。
+
+        Returns:
+            取引日区切り（UTC 21:00）基準の開始日時。
+        """
         now = datetime.now(timezone.utc)
         today_cutoff = now.replace(hour=cls.MARKET_DAY_CUTOFF_UTC, minute=0, second=0, microsecond=0)
         if period == "week":
@@ -177,7 +190,14 @@ class PnlService:
         return datetime(2000, 1, 1, tzinfo=timezone.utc)
 
     def _get_filled_sell_orders(self, start: datetime) -> list[Order]:
-        """指定日時以降の FILLED 売り注文を取得する。"""
+        """指定日時以降の FILLED 売り注文を取得する。
+
+        Args:
+            start: 検索開始日時（UTC）。
+
+        Returns:
+            該当する Order のリスト。
+        """
         return self.db.query(Order).filter(
             Order.status == "FILLED",
             Order.updated_at >= start,
@@ -185,7 +205,14 @@ class PnlService:
         ).all()
 
     def _analyze_trades(self, orders: list[Order]) -> tuple[Decimal, list[Order]]:
-        """注文リストから利益のあるものだけを抽出し、実現損益を計算する。"""
+        """注文リストから実現損益を計算し、損益計算可能な注文のみを抽出する。
+
+        Args:
+            orders: FILLED 売り注文のリスト。
+
+        Returns:
+            (実現損益合計, filled_price と price が有効な注文のリスト) のタプル。
+        """
         pl = Decimal("0")
         valid: list[Order] = []
         for o in orders:
@@ -196,7 +223,14 @@ class PnlService:
 
     @staticmethod
     def _group_by_symbol(orders: list[Order]) -> list[SymbolPerformance]:
-        """注文を銘柄別に集計する。"""
+        """注文を銘柄別に集計する。
+
+        Args:
+            orders: 損益計算可能な FILLED 売り注文のリスト。
+
+        Returns:
+            銘柄別パフォーマンス指標のリスト（銘柄名でソート済み）。
+        """
         groups: dict[str, list[Order]] = {}
         for o in orders:
             groups.setdefault(o.symbol, []).append(o)
@@ -223,7 +257,14 @@ class PnlService:
 
     @staticmethod
     def _group_by_strategy(orders: list[Order]) -> list[dict]:
-        """注文を戦略別に集計する。"""
+        """注文を戦略別に集計する。
+
+        Args:
+            orders: 損益計算可能な FILLED 売り注文のリスト。
+
+        Returns:
+            戦略別パフォーマンス指標の辞書リスト（戦略名でソート済み）。
+        """
         groups: dict[str, list[Order]] = {}
         for o in orders:
             key = o.strategy_name or "unknown"
@@ -247,7 +288,13 @@ class PnlService:
         return result
 
     def _compute_realized_pl(self) -> Decimal:
-        """本取引日に約定した売り注文から実現損益を計算する。取引日は UTC 21:00 区切り。"""
+        """本取引日に約定した売り注文から実現損益を計算する。
+
+        取引日は UTC 21:00 区切り。
+
+        Returns:
+            本取引日の実現損益合計。
+        """
         today_start = self._market_day_start()
         filled = self.db.query(Order).filter(
             Order.status == "FILLED",
@@ -262,7 +309,11 @@ class PnlService:
         return pl
 
     def _compute_unrealized_pl(self) -> Decimal:
-        """保有ポジションから含み損益を計算する（現在価格ベース）。"""
+        """保有ポジションから含み損益を計算する（現在価格ベース）。
+
+        Returns:
+            全保有ポジションの含み損益合計。
+        """
         positions = self.db.query(PaperPosition).filter(PaperPosition.qty > 0).all()
         if not positions:
             return Decimal("0")

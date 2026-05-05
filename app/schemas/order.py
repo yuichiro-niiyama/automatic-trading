@@ -45,26 +45,26 @@ class PaperOrderRequest(BaseModel):
 class PaperOrderResponse(BaseModel):
     """模擬注文レスポンス。"""
 
-    id: uuid.UUID | None = None
-    symbol: str
-    side: str
-    order_type: str
-    qty: int
-    limit_price: Decimal | None = None
-    broker_order_id: str | None = None
-    idempotency_key: str | None = None
-    strategy_name: str | None = None
-    filled_qty: int = 0
-    filled_price: Decimal | None = None
-    status: str
-    message: str | None = None
+    id: uuid.UUID | None = Field(default=None, description="注文の一意識別子。")
+    symbol: str = Field(description="銘柄コード。例: US.AAPL", examples=["US.AAPL"])
+    side: str = Field(description="売買方向。BUY または SELL。", examples=["BUY"])
+    order_type: str = Field(description="注文種別。MARKET / LIMIT / NORMAL。", examples=["MARKET"])
+    qty: int = Field(description="注文数量（整数）。", examples=[10])
+    limit_price: Decimal | None = Field(default=None, description="指値価格。LIMIT 注文時に設定。", examples=["250.00"])
+    broker_order_id: str | None = Field(default=None, description="moomoo 側の注文 ID。", examples=["ORD-00123456"])
+    idempotency_key: str | None = Field(default=None, description="重複発注防止用の冪等性キー。", examples=["signal_buy_US.AAPL_[MASKED_PHONE]"])
+    strategy_name: str | None = Field(default=None, description="使用した戦略名。", examples=["sma_crossover"])
+    filled_qty: int = Field(default=0, description="約定済み数量。", examples=[0])
+    filled_price: Decimal | None = Field(default=None, description="約定平均価格。", examples=["255.50"])
+    status: str = Field(description="注文ステータス。PENDING / FILLED / PARTIAL / CANCELED / REJECTED。", examples=["FILLED"])
+    message: str | None = Field(default=None, description="補足メッセージ。", examples=["Order filled."])
     confirmation_required: bool = Field(
         default=False,
         description="確認待ち状態か。true の場合、confirmed=true で再リクエストが必要。",
         examples=[False],
     )
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
+    created_at: datetime | None = Field(default=None, description="注文作成日時（UTC）。")
+    updated_at: datetime | None = Field(default=None, description="最終更新日時（UTC）。")
 
     model_config = ConfigDict(from_attributes=True)
 

@@ -28,6 +28,7 @@ class BotService:
     settings: Settings
 
     def __post_init__(self) -> None:
+        """dataclass 初期化後にリポジトリとサービスを注入する。"""
         self.bot_setting_repo = BotSettingRepository(self.db)
         self.risk_state_repo = RiskStateRepository(self.db)
         self.audit = AuditService(self.db)
@@ -53,6 +54,11 @@ class BotService:
             max_positions=bot_setting.max_positions,
             max_capital_per_symbol_pct=bot_setting.max_capital_per_symbol_pct,
             bot_enabled=bot_setting.enabled,
+            auto_start_enabled=bot_setting.auto_start_enabled,
+            auto_start_time=bot_setting.auto_start_time,
+            auto_end_time=bot_setting.auto_end_time,
+            auto_close_before_end=bot_setting.auto_close_before_end,
+            auto_close_minutes=bot_setting.auto_close_minutes,
         )
 
     def update_mode(self, request: BotModeUpdateRequest) -> BotModeUpdateResponse:
@@ -152,6 +158,16 @@ class BotService:
             bot_setting.max_capital_per_symbol_pct = request.max_capital_per_symbol_pct
         if request.enabled is not None:
             bot_setting.enabled = request.enabled
+        if request.auto_start_enabled is not None:
+            bot_setting.auto_start_enabled = request.auto_start_enabled
+        if request.auto_start_time is not None:
+            bot_setting.auto_start_time = request.auto_start_time or None
+        if request.auto_end_time is not None:
+            bot_setting.auto_end_time = request.auto_end_time or None
+        if request.auto_close_before_end is not None:
+            bot_setting.auto_close_before_end = request.auto_close_before_end
+        if request.auto_close_minutes is not None:
+            bot_setting.auto_close_minutes = request.auto_close_minutes
 
         self.bot_setting_repo.update(bot_setting)
         self.audit.log("SETTINGS_UPDATED", "bot_setting", str(bot_setting.id), {
@@ -161,6 +177,7 @@ class BotService:
             "max_positions": bot_setting.max_positions,
             "max_capital_per_symbol_pct": str(bot_setting.max_capital_per_symbol_pct),
             "enabled": bot_setting.enabled,
+            "auto_start_enabled": bot_setting.auto_start_enabled,
         })
 
         return BotSettingsUpdateResponse(
@@ -171,6 +188,11 @@ class BotService:
             max_positions=bot_setting.max_positions,
             max_capital_per_symbol_pct=bot_setting.max_capital_per_symbol_pct,
             enabled=bot_setting.enabled,
+            auto_start_enabled=bot_setting.auto_start_enabled,
+            auto_start_time=bot_setting.auto_start_time,
+            auto_end_time=bot_setting.auto_end_time,
+            auto_close_before_end=bot_setting.auto_close_before_end,
+            auto_close_minutes=bot_setting.auto_close_minutes,
         )
 
     # ------------------------------------------------------------------
@@ -182,7 +204,11 @@ class BotService:
 
     @classmethod
     def _market_day_start(cls) -> datetime:
-        """直近の取引日開始（UTC 21:00）を返す。"""
+        """直近の取引日開始（UTC 21:00）を返す。
+
+        Returns:
+            現在時刻が UTC 21:00 以前なら前日 21:00、以降なら本日 21:00。
+        """
         now = datetime.now(timezone.utc)
         cutoff = now.replace(hour=cls.MARKET_DAY_CUTOFF_UTC, minute=0, second=0, microsecond=0)
         if now < cutoff:

@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.core.config import Settings, get_settings
 from app.core.database import SessionLocal
@@ -19,37 +19,91 @@ from app.services.signal_service import SignalService
 logger = logging.getLogger(__name__)
 
 DEFAULT_CYCLE_INTERVAL = 10
+AUTO_SCHEDULE_INTERVAL = 30  # スケジューラーの確認間隔（秒）
+JST = timezone(timedelta(hours=9))
 
 
 class TradingLoop:
     """バックグラウンドでシグナル評価・注文・リスク管理の取引サイクルを継続実行する。
 
-    シングルトンとして `trading_loop` モジュール変数で共有し、
+    シングルトンとして ``trading_loop`` モジュール変数で共有し、
     main.py の起動時および API から start/stop を制御する。
+    スケジューラーはアプリ起動時に独立起動し、取引ループとは別ライフサイクルで動作する。
     """
 
     def __init__(self, settings: Settings | None = None) -> None:
+        """
+        Args:
+            settings: アプリケーション設定。省略時は get_settings() から取得。
+        """
         self.settings = settings or get_settings()
         self._stop_event = asyncio.Event()
+        self._scheduler_stop_event = asyncio.Event()
         self._running = False
         self._task: asyncio.Task | None = None
+        self._scheduler_task: asyncio.Task | None = None
+        self._auto_close_done = False
 
     @property
     def is_running(self) -> bool:
-        """ループが実行中かを返す。"""
+        """ループが実行中かを返す。
+
+        Returns:
+            取引ループがバックグラウンドで実行中なら True。
+        """
         return self._running
 
+    # ------------------------------------------------------------------
+    # スケジューラー（アプリ起動時に独立起動）
+    # ------------------------------------------------------------------
+
+    async def start_scheduler(self) -> None:
+        """自動開始/終了スケジューラーを起動する。
+
+        アプリ起動時に lifespan から一度だけ呼ばれる。
+        既に起動済みの場合は何もしない。
+        """
+        if self._scheduler_task is not None and not self._scheduler_task.done():
+            return
+        self._scheduler_stop_event.clear()
+        self._scheduler_task = asyncio.create_task(self._auto_scheduler())
+        logger.info("Auto-scheduler started")
+
+    async def stop_scheduler(self) -> None:
+        """スケジューラーを停止する。アプリ終了時に呼ばれる。"""
+        if self._scheduler_task is None:
+            return
+        self._scheduler_stop_event.set()
+        self._scheduler_task.cancel()
+        try:
+            await self._scheduler_task
+        except asyncio.CancelledError:
+            pass
+        self._scheduler_task = None
+        logger.info("Auto-scheduler stopped")
+
+    # ------------------------------------------------------------------
+    # 取引ループ制御（API / スケジューラー両方から呼ばれる）
+    # ------------------------------------------------------------------
+
     async def start(self) -> None:
-        """取引ループを開始する。既に実行中の場合は何もしない。"""
+        """取引ループを開始する。既に実行中の場合は何もしない。
+
+        手動開始（API）およびスケジューラーからの自動開始の両方で使われる。
+        """
         if self._running:
             return
         self._running = True
         self._stop_event.clear()
+        self._auto_close_done = False
         self._task = asyncio.create_task(self._run())
         logger.info("Trading loop started")
 
     async def stop(self) -> None:
-        """取引ループを停止する。"""
+        """取引ループを停止する。スケジューラーは継続して動作する。
+
+        手動停止（API）およびスケジューラーからの自動停止の両方で使われる。
+        """
         if not self._running:
             return
         self._running = False
@@ -60,14 +114,124 @@ class TradingLoop:
                 await self._task
             except asyncio.CancelledError:
                 pass
+        self._task = None
         logger.info("Trading loop stopped")
 
     # ------------------------------------------------------------------
-    # private
+    # auto scheduler (private)
+    # ------------------------------------------------------------------
+
+    async def _auto_scheduler(self) -> None:
+        """自動開始/終了を管理するスケジューラー。
+
+        30秒間隔で BotSetting を読み、設定された開始時刻・終了時刻に応じて
+        取引ループの開始/停止と終了前の自動ポジション決済を実行する。
+        日またぎセッション（例: 23:30〜06:00）にも対応。
+
+        このコルーチンはスケジューラー用の ``_scheduler_stop_event`` で停止制御され、
+        取引ループの ``_stop_event`` とは独立している。
+
+        Raises:
+            内部例外はすべて捕捉しログ出力する（スケジューラーは停止しない）。
+        """
+        while not self._scheduler_stop_event.is_set():
+            try:
+                db = SessionLocal()
+                try:
+                    setting = BotSettingRepository(db).get_latest()
+                    if setting.auto_start_enabled and setting.auto_start_time and setting.auto_end_time:
+                        now_jst = datetime.now(JST)
+                        current_minutes = now_jst.hour * 60 + now_jst.minute
+                        start_minutes = self._parse_time(setting.auto_start_time)
+                        end_minutes = self._parse_time(setting.auto_end_time)
+
+                        # 日またぎセッション対応 (例: 23:30〜06:00)
+                        if start_minutes < end_minutes:
+                            in_session = start_minutes <= current_minutes < end_minutes
+                            after_session = current_minutes >= end_minutes
+                        else:
+                            in_session = current_minutes >= start_minutes or current_minutes < end_minutes
+                            after_session = end_minutes <= current_minutes < start_minutes
+
+                        if in_session:
+                            # 取引時間帯: ループが停止していれば開始
+                            if not self._running:
+                                logger.info("Auto-start: JST %s (session %s-%s)",
+                                            now_jst.strftime("%H:%M"),
+                                            setting.auto_start_time,
+                                            setting.auto_end_time)
+                                await self.start()
+                            # 終了前の自動決済
+                            if setting.auto_close_before_end and not self._auto_close_done:
+                                # end までの残り時間（分）を計算
+                                if current_minutes < end_minutes:
+                                    to_end = end_minutes - current_minutes
+                                else:
+                                    to_end = (1440 - current_minutes) + end_minutes
+                                if to_end <= setting.auto_close_minutes:
+                                    logger.info("Auto-close positions before session end (%d min left)", to_end)
+                                    self._auto_close_positions(db)
+                                    self._auto_close_done = True
+                        elif after_session and not in_session:
+                            # 取引時間外: ループが実行中なら停止
+                            if self._running:
+                                logger.info("Auto-stop: JST %s (session %s-%s ended)",
+                                            now_jst.strftime("%H:%M"),
+                                            setting.auto_start_time,
+                                            setting.auto_end_time)
+                                if setting.auto_close_before_end and not self._auto_close_done:
+                                    self._auto_close_positions(db)
+                                await self.stop()
+                finally:
+                    db.close()
+            except Exception:
+                logger.exception("Auto-scheduler error")
+
+            try:
+                await asyncio.wait_for(self._scheduler_stop_event.wait(), timeout=AUTO_SCHEDULE_INTERVAL)
+                break
+            except asyncio.TimeoutError:
+                pass
+
+    def _auto_close_positions(self, db) -> None:
+        """全保有ポジションを成行決済する。
+
+        Args:
+            db: この操作で使用する SQLAlchemy セッション。
+        """
+        try:
+            svc = PaperTradingService(db, self.settings)
+            result = svc.close_all_positions(reason="auto_session_close")
+            logger.info(
+                "Auto-close: %s closed, %s failed. Symbols: %s",
+                result["closed_count"], result["failed_count"], result.get("closed_symbols", []),
+            )
+        except Exception:
+            logger.exception("Auto-close failed")
+
+    @staticmethod
+    def _parse_time(time_str: str) -> int:
+        """HH:MM 形式の文字列を分単位の整数に変換する。
+
+        Args:
+            time_str: "HH:MM" 形式の時刻文字列。
+
+        Returns:
+            0時からの経過分数（0〜1439）。
+        """
+        parts = time_str.split(":")
+        return int(parts[0]) * 60 + int(parts[1])
+
+    # ------------------------------------------------------------------
+    # private — 取引サイクル
     # ------------------------------------------------------------------
 
     async def _run(self) -> None:
-        """メインループ。停止シグナルが立つまで _execute_cycle を繰り返す。"""
+        """メインループ。停止シグナルが立つまで _execute_cycle を繰り返す。
+
+        Raises:
+            内部例外はすべて捕捉しログ出力する（ループは継続）。
+        """
         while not self._stop_event.is_set():
             cycle_start = datetime.now(timezone.utc)
             db = SessionLocal()
@@ -87,10 +251,16 @@ class TradingLoop:
                 pass
 
     def _execute_cycle(self, db) -> None:
-        """1サイクルの取引処理。有効な監視銘柄に対してシグナル評価→注文→リスク管理を実行する。
+        """1サイクルの取引処理。
+
+        有効な監視銘柄に対してシグナル評価→注文→リスク管理を実行する。
+        Bot が無効または緊急停止中は何もせずに戻る。
 
         Args:
             db: このサイクルで使用する SQLAlchemy セッション。
+
+        Raises:
+            内部例外はすべて捕捉しログ出力する（サイクルは継続）。
         """
         bot_setting = BotSettingRepository(db).get_latest()
         if not bot_setting.enabled:
@@ -148,6 +318,9 @@ class TradingLoop:
             position_repo: PaperPositionRepository インスタンス。
             trading_svc: PaperTradingService インスタンス。
             signal_svc: SignalService インスタンス。
+
+        Raises:
+            内部例外はすべて捕捉しログ出力する（他銘柄の処理は継続）。
         """
         pos = position_repo.get_by_symbol(symbol)
         has_position = pos is not None and pos.qty > 0

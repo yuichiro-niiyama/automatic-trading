@@ -27,11 +27,17 @@ CORS_ORIGINS = os.getenv(
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
-    """アプリケーションのライフサイクル管理。停止時に取引ループを安全終了する。"""
-    yield
+    """アプリケーションのライフサイクル管理。
+
+    起動時に自動開始/終了スケジューラーを起動し、
+    停止時に取引ループとスケジューラーを安全終了する。
+    """
     from app.services.trading_loop import trading_loop
 
+    await trading_loop.start_scheduler()
+    yield
     await trading_loop.stop()
+    await trading_loop.stop_scheduler()
 
 
 app = FastAPI(

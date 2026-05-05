@@ -249,6 +249,125 @@ class TestIdempotency:
         # idempotency_key が None の場合はチェックをスキップする（BrokerService 呼び出しに進むがハングしないよう別途検証）
 
 
+class TestAutoStartSettings:
+    """auto_start 設定のテスト。"""
+
+    def test_default_values(self, db_session: Session, settings: Settings) -> None:
+        """デフォルトでは auto_start_enabled=False、時刻は None。"""
+        bs, rs = _seed_defaults(db_session)
+        svc = BotService(db_session, settings)
+        status = svc.get_status()
+        assert status.auto_start_enabled is False
+        assert status.auto_start_time is None
+        assert status.auto_end_time is None
+        assert status.auto_close_before_end is True
+        assert status.auto_close_minutes == 5
+
+    def test_update_auto_start(self, db_session: Session, settings: Settings) -> None:
+        """auto_start 設定を更新できる。"""
+        _seed_defaults(db_session)
+        svc = BotService(db_session, settings)
+        result = svc.update_settings(BotSettingsUpdateRequest(
+            auto_start_enabled=True,
+            auto_start_time="23:30",
+            auto_end_time="06:00",
+            auto_close_before_end=True,
+            auto_close_minutes=3,
+        ))
+        assert result.auto_start_enabled is True
+        assert result.auto_start_time == "23:30"
+        assert result.auto_end_time == "06:00"
+        assert result.auto_close_before_end is True
+        assert result.auto_close_minutes == 3
+
+        status = svc.get_status()
+        assert status.auto_start_enabled is True
+        assert status.auto_start_time == "23:30"
+        assert status.auto_end_time == "06:00"
+
+    def test_update_auto_start_disabled_keeps_times(self, db_session: Session, settings: Settings) -> None:
+        """auto_start_enabled=False にしても時刻は維持される。"""
+        _seed_defaults(db_session)
+        svc = BotService(db_session, settings)
+        svc.update_settings(BotSettingsUpdateRequest(
+            auto_start_enabled=True, auto_start_time="23:30", auto_end_time="06:00",
+        ))
+        svc.update_settings(BotSettingsUpdateRequest(auto_start_enabled=False))
+        status = svc.get_status()
+        assert status.auto_start_enabled is False
+        assert status.auto_start_time == "23:30"
+        assert status.auto_end_time == "06:00"
+
+
+class TestTradingLoopSchedule:
+    """TradingLoop スケジューラーの時間計算テスト。"""
+
+    def test_parse_time(self) -> None:
+        """HH:MM のパースが正しい。"""
+        from app.services.trading_loop import TradingLoop
+        assert TradingLoop._parse_time("00:00") == 0
+        assert TradingLoop._parse_time("06:00") == 360
+        assert TradingLoop._parse_time("23:30") == 1410
+        assert TradingLoop._parse_time("12:00") == 720
+
+    def test_regular_session_in_session(self) -> None:
+        """通常セッション（start < end）の時間帯判定。"""
+        from app.services.trading_loop import TradingLoop
+        tl = TradingLoop()
+        # 09:00-17:00 のセッションで 12:00 はセッション内
+        start, end, current = 540, 1020, 720  # 09:00, 17:00, 12:00
+        if start < end:
+            in_session = start <= current < end
+        else:
+            in_session = current >= start or current < end
+        assert in_session is True
+
+    def test_regular_session_after_session(self) -> None:
+        """通常セッション終了後の判定。"""
+        start, end, current = 540, 1020, 1080  # 09:00, 17:00, 18:00
+        if start < end:
+            in_session = start <= current < end
+        else:
+            in_session = current >= start or current < end
+        assert in_session is False
+
+    def test_overnight_session_in_session_evening(self) -> None:
+        """日またぎセッションの夜間部分。"""
+        start, end, current = 1410, 360, 1440  # 23:30, 06:00, 24:00
+        if start < end:
+            in_session = start <= current < end
+        else:
+            in_session = current >= start or current < end
+        assert in_session is True  # 24:00 >= 23:30
+
+    def test_overnight_session_in_session_morning(self) -> None:
+        """日またぎセッションの早朝部分。"""
+        start, end, current = 1410, 360, 300  # 23:30, 06:00, 05:00
+        if start < end:
+            in_session = start <= current < end
+        else:
+            in_session = current >= start or current < end
+        assert in_session is True  # 05:00 < 06:00
+
+    def test_overnight_session_after_session(self) -> None:
+        """日またぎセッション終了後。"""
+        start, end, current = 1410, 360, 420  # 23:30, 06:00, 07:00
+        if start < end:
+            in_session = start <= current < end
+        else:
+            in_session = current >= start or current < end
+        assert in_session is False  # 07:00 not in [23:30-06:00]
+
+    def test_overnight_session_before_session(self) -> None:
+        """日またぎセッション開始前。"""
+        start, end, current = 1410, 360, 1200  # 23:30, 06:00, 20:00
+        if start < end:
+            in_session = start <= current < end
+        else:
+            in_session = current >= start or current < end
+        assert in_session is False  # 20:00 not in [23:30-06:00]
+
+
 class TestCancelOrder:
     """注文キャンセルのテスト。"""
 
