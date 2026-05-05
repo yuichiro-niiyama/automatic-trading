@@ -596,8 +596,10 @@ class PaperTradingService:
             cost_price = Decimal(str(bp.get("cost_price", 0) or 0))
             market_val = Decimal(str(bp.get("market_val", 0) or 0))
             current_price = market_val / qty if qty > 0 else None
+            # symbol から React key 用の一意な UUID を生成
+            pos_uuid = uuid.uuid5(uuid.NAMESPACE_OID, symbol)
             pos_responses.append(PaperPositionResponse(
-                id=uuid.UUID(int=0),
+                id=pos_uuid,
                 symbol=symbol,
                 qty=qty,
                 avg_cost_price=cost_price,
@@ -652,8 +654,11 @@ class PaperTradingService:
             except ValueError:
                 order_time = datetime.now(timezone.utc)
 
+            # broker_order_id から React key 用の一意な UUID を生成
+            order_uuid = uuid.uuid5(uuid.NAMESPACE_OID, broker_order_id)
+
             results.append(PaperOrderResponse(
-                id=None,
+                id=order_uuid,
                 symbol=symbol,
                 side=side,
                 order_type=order_type,
