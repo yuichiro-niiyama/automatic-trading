@@ -532,8 +532,8 @@ class PlaceOrderCaptureSdk(DummySdk):
 class TestPlaceOrderSession:
     """place_order の session パラメータと trading_mode 伝播のテスト。"""
 
-    def test_place_order_passes_session_all(self) -> None:
-        """place_order に session=Session.ALL が渡される。"""
+    def test_place_order_passes_session_all_for_live(self) -> None:
+        """live モードでは place_order に session=Session.ALL が渡される。"""
         settings = Settings(
             _env_file=None,
             MOOMOO_OPEND_HOST="127.0.0.1",
@@ -541,7 +541,7 @@ class TestPlaceOrderSession:
             MOOMOO_TRADING_ENV="paper",
         )
         sdk = PlaceOrderCaptureSdk
-        svc = BrokerService(settings, sdk=sdk)  # type: ignore[arg-type]
+        svc = BrokerService(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
         result = svc.place_order("US.AAPL", "BUY", "MARKET", 10)
 
         assert result["status"] == "ok"
@@ -549,6 +549,23 @@ class TestPlaceOrderSession:
         calls = PlaceOrderCaptureTradeContext.captured_calls
         assert len(calls) == 1
         assert calls[0]["session"] == sdk.Session.ALL
+
+    def test_place_order_no_session_for_paper(self) -> None:
+        """paper モードでは place_order に session が渡されない。"""
+        settings = Settings(
+            _env_file=None,
+            MOOMOO_OPEND_HOST="127.0.0.1",
+            MOOMOO_OPEND_PORT=11111,
+            MOOMOO_TRADING_ENV="paper",
+        )
+        sdk = PlaceOrderCaptureSdk
+        svc = BrokerService(settings, sdk=sdk, trading_mode="paper")  # type: ignore[arg-type]
+        result = svc.place_order("US.AAPL", "BUY", "MARKET", 10)
+
+        assert result["status"] == "ok"
+        calls = PlaceOrderCaptureTradeContext.captured_calls
+        assert len(calls) == 1
+        assert calls[0].get("session") == "N/A" or "session" not in calls[0]
 
     def test_place_order_paper_mode_uses_simulate(self) -> None:
         """trading_mode=paper では TrdEnv.SIMULATE が使われる。"""

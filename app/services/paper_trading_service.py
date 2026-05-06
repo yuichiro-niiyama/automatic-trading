@@ -215,22 +215,26 @@ class PaperTradingService:
         symbols = list({p.symbol for p in positions})
         price_map = self.broker.get_current_prices(symbols) if symbols else {}
 
-        pos_responses = [
-            PaperPositionResponse(
+        total_market_value = Decimal("0")
+        pos_responses: list[PaperPositionResponse] = []
+        for p in positions:
+            current_price = Decimal(str(price_map[p.symbol])) if p.symbol in price_map else None
+            market_value = current_price * p.qty if current_price else None
+            if market_value:
+                total_market_value += market_value
+            pos_responses.append(PaperPositionResponse(
                 id=p.id, symbol=p.symbol, qty=p.qty,
                 avg_cost_price=p.avg_cost_price, updated_at=p.updated_at,
-                current_price=(
-                    Decimal(str(price_map[p.symbol])) if p.symbol in price_map else None
-                ),
-                market_value=(
-                    Decimal(str(price_map[p.symbol] * p.qty)) if p.symbol in price_map else None
-                ),
-            )
-            for p in positions
-        ]
+                current_price=current_price,
+                market_value=market_value,
+            ))
 
-        available_cash = self._fetch_available_cash()
-        total_market_value = self._fetch_market_value()
+        # 口座情報は1回だけ取得（cash + market_val 両方に使う）
+        available_cash = Decimal("0")
+        account = self.broker.get_account_information()
+        if account.status == "ok" and account.funds:
+            funds = account.funds[0]
+            available_cash = Decimal(str(funds.get("available_cash") or funds.get("cash", 0) or 0))
 
         return PaperPositionSummaryResponse(
             positions=pos_responses,
@@ -650,9 +654,14 @@ class PaperTradingService:
                 updated_at=datetime.now(timezone.utc),
             ))
 
-        available_cash = self._fetch_available_cash()
-        if total_market_value_snapshot == 0 and pos_responses:
-            total_market_value_snapshot = self._fetch_market_value()
+        # 口座情報は1回だけ取得
+        available_cash = Decimal("0")
+        account = self.broker.get_account_information()
+        if account.status == "ok" and account.funds:
+            funds = account.funds[0]
+            available_cash = Decimal(str(funds.get("available_cash") or funds.get("cash", 0) or 0))
+            if total_market_value_snapshot == 0 and pos_responses:
+                total_market_value_snapshot = Decimal(str(funds.get("market_val") or funds.get("market_value", 0) or 0))
 
         # 市場セッション判定
         try:

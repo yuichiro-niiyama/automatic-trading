@@ -957,15 +957,19 @@ class BrokerService:
                 otype = self._get_order_type(sdk, order_type)
                 trd_env = self._get_trade_env(sdk)
 
-                ret, data = trade_ctx.place_order(
-                    code=symbol,
-                    price=price or 0.0,
-                    qty=qty,
-                    trd_side=trd_side,
-                    order_type=otype,
-                    trd_env=trd_env,
-                    session=sdk.Session.ALL,
-                )
+                # live モードは全セッション許可。paper モードでは overnight 制限を
+                # 回避するためデフォルトセッション（N/A）を使用する。
+                place_kwargs: dict = {
+                    "code": symbol,
+                    "price": price or 0.0,
+                    "qty": qty,
+                    "trd_side": trd_side,
+                    "order_type": otype,
+                    "trd_env": trd_env,
+                }
+                if self.effective_trading_env in ("real", "live"):
+                    place_kwargs["session"] = sdk.Session.ALL
+                ret, data = trade_ctx.place_order(**place_kwargs)
             finally:
                 trade_ctx.close()
         except Exception as exc:
