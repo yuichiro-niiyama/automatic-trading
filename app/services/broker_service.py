@@ -657,6 +657,76 @@ class BrokerService:
             message="Market candles retrieved.",
         )
 
+    def get_market_candles_batch(
+        self, requests: list[tuple[str, str, int]]
+    ) -> list[MarketCandlesResponse]:
+        """複数銘柄のローソク足を単一の OpenQuoteContext で一括取得する。
+
+        Args:
+            requests: (symbol, ktype, count) のリスト。
+
+        Returns:
+            各リクエストに対応する MarketCandlesResponse のリスト（順序保持）。
+        """
+        if not requests:
+            return []
+
+        try:
+            sdk = self._load_sdk()
+            quote_ctx = sdk.OpenQuoteContext(
+                host=self.settings.moomoo_opend_host,
+                port=self.settings.moomoo_opend_port,
+            )
+            results: list[MarketCandlesResponse] = []
+            try:
+                for symbol, ktype, count in requests:
+                    try:
+                        ret_payload = quote_ctx.request_history_kline(
+                            code=symbol,
+                            ktype=self._get_kline_type(sdk, ktype),
+                            max_count=count,
+                            extended_time=True,
+                        )
+                        if isinstance(ret_payload, tuple) and len(ret_payload) >= 2:
+                            ret = ret_payload[0]
+                            data = ret_payload[1]
+                        else:
+                            results.append(MarketCandlesResponse(
+                                status="error", symbol=symbol, ktype=ktype,
+                                count=count, rows=[],
+                                message=f"Unexpected response: {ret_payload}",
+                            ))
+                            continue
+
+                        if ret != getattr(sdk, "RET_OK", 0):
+                            results.append(MarketCandlesResponse(
+                                status="error", symbol=symbol, ktype=ktype,
+                                count=count, rows=[], message=str(data),
+                            ))
+                            continue
+
+                        rows = self._dataframe_to_rows(data)
+                        results.append(MarketCandlesResponse(
+                            status="ok", symbol=symbol, ktype=ktype,
+                            count=count, rows=rows,
+                            message="Market candles retrieved.",
+                        ))
+                    except Exception as exc:
+                        results.append(MarketCandlesResponse(
+                            status="error", symbol=symbol, ktype=ktype,
+                            count=count, rows=[],
+                            message=self._build_sdk_error_message("request_history_kline", exc),
+                        ))
+            finally:
+                quote_ctx.close()
+        except Exception as exc:
+            return [MarketCandlesResponse(
+                status="error", symbol=sym, ktype=kt, count=ct, rows=[],
+                message=self._build_sdk_error_message("request_history_kline", exc),
+            ) for sym, kt, ct in requests]
+
+        return results
+
     def get_trading_info(self, symbol: str, order_type: str, price: float) -> BrokerTradingInfoResponse:
         """指定銘柄・注文種別の取引可能数量情報を取得する。
 

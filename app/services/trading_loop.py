@@ -301,14 +301,52 @@ class TradingLoop:
         signal_svc = SignalService(self.settings)
         risk_svc = RiskService(db, self.settings)
 
+        # 全銘柄×全戦略のシグナル評価リクエストを収集し、一括でローソク足取得
+        eval_requests: list[dict] = []
+        eval_targets: list[dict] = []
         for item in watchlist:
+            pos = positions_all.get(item.symbol)
+            has_long = pos is not None and pos.qty > 0
+            has_short = pos is not None and pos.qty < 0
+            long_ok = bot_setting is None or bot_setting.long_enabled
+            short_ok = bot_setting is None or bot_setting.short_enabled
+            for st in enabled:
+                qty = st.parameters.get("qty", 10)
+                ktype = st.parameters.get("ktype", "K_DAY")
+                eval_requests.append({
+                    "symbol": item.symbol,
+                    "strategy_name": st.name,
+                    "short_window": st.parameters.get("short_window", 5),
+                    "long_window": st.parameters.get("long_window", 20),
+                    "ktype": ktype,
+                })
+                eval_targets.append({
+                    "symbol": item.symbol, "pos": pos,
+                    "has_long": has_long, "has_short": has_short,
+                    "long_ok": long_ok, "short_ok": short_ok,
+                    "qty": qty, "strategy_name": st.name,
+                })
+
+        if eval_requests:
             try:
-                pos = positions_all.get(item.symbol)
-                self._process_symbol(
-                    item.symbol, pos, enabled, trading_svc, signal_svc, bot_setting
-                )
+                results = signal_svc.evaluate_batch(eval_requests)
             except Exception:
-                logger.exception("Error processing %s", item.symbol)
+                logger.exception("Batch signal evaluation failed")
+                results = []
+
+            for i, result in enumerate(results):
+                if i >= len(eval_targets):
+                    break
+                try:
+                    tgt = eval_targets[i]
+                    self._execute_signal(
+                        tgt["symbol"], tgt["pos"], result, tgt["qty"],
+                        tgt["has_long"], tgt["has_short"],
+                        tgt["long_ok"], tgt["short_ok"],
+                        trading_svc,
+                    )
+                except Exception:
+                    logger.exception("Error processing signal for %s", tgt.get("symbol", "?"))
 
         try:
             risk_svc.evaluate_positions()
@@ -321,108 +359,90 @@ class TradingLoop:
             logger.exception("Pending order sync failed")
 
     @staticmethod
-    def _process_symbol(
+    def _execute_signal(
         symbol: str,
         pos,
-        strategies,
+        result,
+        qty: int,
+        has_long: bool,
+        has_short: bool,
+        long_ok: bool,
+        short_ok: bool,
         trading_svc,
-        signal_svc,
-        bot_setting=None,
     ) -> None:
-        """1銘柄に対して全有効戦略のシグナルを評価し、売買を実行する。
+        """シグナル評価結果に基づいて売買注文を実行する。
 
         Args:
             symbol: 対象銘柄コード。
-            pos: PaperPosition または None（事前に一括取得したもの）。
-            strategies: 有効な StrategyConfig のリスト。
+            pos: PaperPosition または None。
+            result: SignalResult（evaluate_batch の結果）。
+            qty: 注文数量。
+            has_long: 買いポジション保有中か。
+            has_short: 空売りポジション保有中か。
+            long_ok: 信用買いが許可されているか。
+            short_ok: 信用売りが許可されているか。
             trading_svc: PaperTradingService インスタンス。
-            signal_svc: SignalService インスタンス。
-            bot_setting: BotSetting（long_enabled/short_enabled チェック用）。
         """
-        has_long = pos is not None and pos.qty > 0
-        has_short = pos is not None and pos.qty < 0
+        now = datetime.now(timezone.utc)
+        minute_key = now.strftime("%Y%m%d%H%M")
 
-        long_ok = bot_setting is None or bot_setting.long_enabled
-        short_ok = bot_setting is None or bot_setting.short_enabled
+        if result.signal == "BUY" and long_ok:
+            if has_short:
+                cover_qty = min(qty, abs(pos.qty))
+                idem_key = f"auto_cover_{symbol}_{minute_key}"
+                resp = trading_svc.place_order(
+                    PaperOrderRequest(
+                        symbol=symbol, side="BUY", order_type="MARKET",
+                        qty=cover_qty, confirmed=True,
+                        idempotency_key=idem_key, strategy_name=result.strategy_name,
+                    )
+                )
+                logger.info(
+                    "Auto %s COVER(SHORT) qty=%s status=%s: %s",
+                    symbol, cover_qty, resp.status, resp.message,
+                )
+            elif not has_long:
+                idem_key = f"auto_long_{symbol}_{minute_key}"
+                resp = trading_svc.place_order(
+                    PaperOrderRequest(
+                        symbol=symbol, side="BUY", order_type="MARKET",
+                        qty=qty, confirmed=True,
+                        idempotency_key=idem_key, strategy_name=result.strategy_name,
+                    )
+                )
+                logger.info(
+                    "Auto %s LONG(BUY) qty=%s status=%s: %s",
+                    symbol, qty, resp.status, resp.message,
+                )
 
-        for st in strategies:
-            short_window = st.parameters.get("short_window", 5)
-            long_window = st.parameters.get("long_window", 20)
-            qty = st.parameters.get("qty", 10)
-            ktype = st.parameters.get("ktype", "K_DAY")
-
-            result = signal_svc.evaluate(
-                symbol=symbol,
-                strategy_name=st.name,
-                short_window=short_window,
-                long_window=long_window,
-                ktype=ktype,
-            )
-
-            now = datetime.now(timezone.utc)
-            minute_key = now.strftime("%Y%m%d%H%M")
-
-            if result.signal == "BUY" and long_ok:
-                if has_short:
-                    # 空売りポジションあり → 買戻し（決済）
-                    cover_qty = min(qty, abs(pos.qty))
-                    idem_key = f"auto_cover_{symbol}_{minute_key}"
-                    resp = trading_svc.place_order(
-                        PaperOrderRequest(
-                            symbol=symbol, side="BUY", order_type="MARKET",
-                            qty=cover_qty, confirmed=True,
-                            idempotency_key=idem_key, strategy_name=st.name,
-                        )
+        elif result.signal == "SELL" and short_ok:
+            if has_long:
+                sell_qty = min(qty, pos.qty)
+                idem_key = f"auto_sell_{symbol}_{minute_key}"
+                resp = trading_svc.place_order(
+                    PaperOrderRequest(
+                        symbol=symbol, side="SELL", order_type="MARKET",
+                        qty=sell_qty, confirmed=True,
+                        idempotency_key=idem_key, strategy_name=result.strategy_name,
                     )
-                    logger.info(
-                        "Auto %s COVER(SHORT) qty=%s status=%s: %s",
-                        symbol, cover_qty, resp.status, resp.message,
+                )
+                logger.info(
+                    "Auto %s SELL(LONG) qty=%s status=%s: %s",
+                    symbol, sell_qty, resp.status, resp.message,
+                )
+            elif not has_short:
+                idem_key = f"auto_short_{symbol}_{minute_key}"
+                resp = trading_svc.place_order(
+                    PaperOrderRequest(
+                        symbol=symbol, side="SELL", order_type="MARKET",
+                        qty=qty, confirmed=True,
+                        idempotency_key=idem_key, strategy_name=result.strategy_name,
                     )
-                elif not has_long:
-                    # ポジションなし → 信用買いでエントリー
-                    idem_key = f"auto_long_{symbol}_{minute_key}"
-                    resp = trading_svc.place_order(
-                        PaperOrderRequest(
-                            symbol=symbol, side="BUY", order_type="MARKET",
-                            qty=qty, confirmed=True,
-                            idempotency_key=idem_key, strategy_name=st.name,
-                        )
-                    )
-                    logger.info(
-                        "Auto %s LONG(BUY) qty=%s status=%s: %s",
-                        symbol, qty, resp.status, resp.message,
-                    )
-
-            elif result.signal == "SELL" and short_ok:
-                if has_long:
-                    # 買いポジションあり → 売却（決済）
-                    sell_qty = min(qty, pos.qty)
-                    idem_key = f"auto_sell_{symbol}_{minute_key}"
-                    resp = trading_svc.place_order(
-                        PaperOrderRequest(
-                            symbol=symbol, side="SELL", order_type="MARKET",
-                            qty=sell_qty, confirmed=True,
-                            idempotency_key=idem_key, strategy_name=st.name,
-                        )
-                    )
-                    logger.info(
-                        "Auto %s SELL(LONG) qty=%s status=%s: %s",
-                        symbol, sell_qty, resp.status, resp.message,
-                    )
-                elif not has_short:
-                    # ポジションなし → 空売りでエントリー
-                    idem_key = f"auto_short_{symbol}_{minute_key}"
-                    resp = trading_svc.place_order(
-                        PaperOrderRequest(
-                            symbol=symbol, side="SELL", order_type="MARKET",
-                            qty=qty, confirmed=True,
-                            idempotency_key=idem_key, strategy_name=st.name,
-                        )
-                    )
-                    logger.info(
-                        "Auto %s SHORT(SELL) qty=%s status=%s: %s",
-                        symbol, qty, resp.status, resp.message,
-                    )
+                )
+                logger.info(
+                    "Auto %s SHORT(SELL) qty=%s status=%s: %s",
+                    symbol, qty, resp.status, resp.message,
+                )
 
 
 # アプリ全体で共有するシングルトンインスタンス

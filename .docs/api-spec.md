@@ -223,8 +223,8 @@ POST /api/paper/orders/evaluate
 GET /api/paper/positions
 
 - 保有中の全ポジションと資金サマリ（時価総額、利用可能資金）を返す。
-- **デフォルトは moomoo からリアルタイム取得する。** `position_list_query()` を使用。
-- クエリ: `source`（`broker`=デフォルト、moomooから直接取得。`local`=ローカルDBから取得）。
+- **デフォルトはローカルDBから取得し、現在価格のみ moomoo からリアルタイム取得する。**
+- クエリ: `source`（`local`=デフォルト、DB+現在価格。`broker`=moomooから直接取得）。
 - 各ポジションに `current_price`（現在価格）、`market_value`（時価評価額）を付与する。
 - レスポンス: `positions[]`, `total_market_value`, `available_cash`, `message`。
 

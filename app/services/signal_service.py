@@ -166,6 +166,62 @@ class SignalService:
         """
         return self._run_primary(symbol, strategy_name, short_window, long_window, ktype)
 
+    def evaluate_batch(
+        self,
+        requests: list[dict],
+    ) -> list[SignalResult]:
+        """複数銘柄のシグナルを単一の OpenQuoteContext で一括評価する。
+
+        Args:
+            requests: 各要素は {"symbol", "strategy_name", "short_window",
+                      "long_window", "ktype"} を含む辞書。
+
+        Returns:
+            各リクエストに対応する SignalResult のリスト（順序保持）。
+        """
+        # (symbol, ktype, count) ごとに一意な candle リクエストを収集
+        candle_specs: dict[tuple[str, str, int], int] = {}  # key -> index in candle list
+        candle_requests: list[tuple[str, str, int]] = []
+        eval_indices: list[tuple[int, str, int, int]] = []  # (candle_idx, strategy_name, short, long)
+
+        for req in requests:
+            symbol = str(req["symbol"])
+            ktype = str(req.get("ktype", "K_DAY"))
+            short_window = int(req["short_window"])
+            long_window = int(req["long_window"])
+            strategy_name = str(req["strategy_name"])
+            count = max(short_window, long_window) + 10
+            key = (symbol, ktype, count)
+            if key not in candle_specs:
+                candle_specs[key] = len(candle_requests)
+                candle_requests.append((symbol, ktype, count))
+            eval_indices.append((candle_specs[key], strategy_name, short_window, long_window))
+
+        # 一括でローソク足取得
+        candle_results = BrokerService(self.settings).get_market_candles_batch(candle_requests)
+
+        # 各評価を実行
+        results: list[SignalResult] = []
+        for candle_idx, strategy_name, short_window, long_window in eval_indices:
+            cr = candle_results[candle_idx] if candle_idx < len(candle_results) else None
+            if cr is None or cr.status != "ok":
+                results.append(SignalResult(
+                    symbol=candle_requests[candle_idx][0] if cr else "unknown",
+                    signal="HOLD",
+                    strategy_name=strategy_name,
+                    message=f"Candle fetch failed: {cr.message if cr else 'no result'}",
+                ))
+                continue
+            prices = [float(r["close"]) for r in cr.rows if "close" in r]
+            results.append(evaluate_sma_crossover(
+                symbol=cr.symbol,
+                prices=prices,
+                strategy_name=strategy_name,
+                short_window=short_window,
+                long_window=long_window,
+            ))
+        return results
+
     def evaluate_with_confidence(
         self,
         symbol: str,
