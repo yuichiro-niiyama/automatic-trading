@@ -213,12 +213,20 @@ class PaperTradingService:
         price_map: dict[str, float] = {}
         if symbols:
             quote = self.broker.get_stock_quote(symbols)
-            if quote.status == "ok":
+            if quote.status == "ok" and quote.rows:
                 for row in quote.rows:
                     code = str(row.get("code", ""))
                     last = float(row.get("last_price", 0) or 0)
                     if code and last > 0:
                         price_map[code] = last
+            if not price_map:
+                snapshot = self.broker.get_market_snapshot(symbols)
+                if snapshot.status == "ok":
+                    for row in snapshot.rows:
+                        code = str(row.get("code", ""))
+                        last = float(row.get("last_price", 0) or 0)
+                        if code and last > 0:
+                            price_map[code] = last
 
         pos_responses = [
             PaperPositionResponse(
@@ -630,19 +638,29 @@ class PaperTradingService:
 
         diag: list[str] = [f"positions={len(pos_list)}"]
 
-        # リアルタイム現在価格を stock_quote から取得（時間外取引の価格も反映）
+        # リアルタイム現在価格を取得（時間外は stock_quote、失敗時は snapshot にフォールバック）
         price_map: dict[str, float] = {}
         if symbols:
             quote = self.broker.get_stock_quote(symbols)
-            if quote.status == "ok":
+            if quote.status == "ok" and quote.rows:
                 for row in quote.rows:
                     code = str(row.get("code", ""))
                     last = float(row.get("last_price", 0) or 0)
                     if code and last > 0:
                         price_map[code] = last
-                diag.append(f"quote=ok prices={len(price_map)}/{len(symbols)} symbols={symbols}")
+            # stock_quote 失敗時は market_snapshot にフォールバック
+            if not price_map:
+                diag.append(f"quote_failed, fallback to snapshot")
+                snapshot = self.broker.get_market_snapshot(symbols)
+                if snapshot.status == "ok":
+                    for row in snapshot.rows:
+                        code = str(row.get("code", ""))
+                        last = float(row.get("last_price", 0) or 0)
+                        if code and last > 0:
+                            price_map[code] = last
+                diag.append(f"snapshot prices={len(price_map)}/{len(symbols)}")
             else:
-                diag.append(f"quote=FAILED status={quote.status} msg={quote.message}")
+                diag.append(f"quote=ok prices={len(price_map)}/{len(symbols)} symbols={symbols}")
 
         pos_responses: list[PaperPositionResponse] = []
         total_market_value_snapshot = Decimal("0")
