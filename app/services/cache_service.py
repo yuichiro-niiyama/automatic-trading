@@ -72,3 +72,4 @@ class SettingCache:
 
 # アプリ全体で共有するシングルトン
 setting_cache = SettingCache()
+market_data_cache = SettingCache()  # ローソク足・現在価格のキャッシュ

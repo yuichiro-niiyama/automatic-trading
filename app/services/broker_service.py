@@ -187,11 +187,19 @@ class BrokerService:
 
         Returns:
             銘柄コードをキーとする現在価格の辞書。取得失敗時は空辞書。
+        結果は5秒間キャッシュされ、同一サイクル内の重複リクエストを防止する。
         """
         import time
 
+        from app.services.cache_service import market_data_cache
+
         if not symbols:
             return {}
+
+        cache_key = f"prices:{','.join(sorted(symbols))}"
+        cached = market_data_cache.get(cache_key, ttl=5.0)
+        if cached is not None:
+            return cached
 
         try:
             sdk = self._load_sdk()
@@ -219,6 +227,7 @@ class BrokerService:
         except Exception:
             return {}
 
+        market_data_cache.put(cache_key, result)
         return result
 
     def get_account_information(self) -> BrokerAccountResponse:
@@ -597,6 +606,7 @@ class BrokerService:
         """指定銘柄の履歴ローソク足を取得する。
 
         OpenD の `request_history_kline()` を利用し、最新側から `count` 件を返す。
+        K_DAY は日中不変のため長時間キャッシュする。
 
         Args:
             symbol: 銘柄コード（例: US.AAPL）。
@@ -607,6 +617,13 @@ class BrokerService:
             ローソク足データを含む MarketCandlesResponse。
             取得失敗時は status="error"。
         """
+        from app.services.cache_service import market_data_cache
+
+        cache_key = f"candles:{symbol}:{ktype}:{count}"
+        ttl = 21600.0 if ktype == "K_DAY" else 300.0  # K_DAY=6時間, その他=5分
+        cached = market_data_cache.get(cache_key, ttl=ttl)
+        if cached is not None:
+            return cached
 
         try:
             sdk = self._load_sdk()
@@ -648,7 +665,7 @@ class BrokerService:
             return MarketCandlesResponse(status="error", symbol=symbol, ktype=ktype, count=count, rows=[], message=str(data))
 
         rows = self._dataframe_to_rows(data)
-        return MarketCandlesResponse(
+        resp = MarketCandlesResponse(
             status="ok",
             symbol=symbol,
             ktype=ktype,
@@ -656,11 +673,15 @@ class BrokerService:
             rows=rows,
             message="Market candles retrieved.",
         )
+        market_data_cache.put(cache_key, resp)
+        return resp
 
     def get_market_candles_batch(
         self, requests: list[tuple[str, str, int]]
     ) -> list[MarketCandlesResponse]:
         """複数銘柄のローソク足を単一の OpenQuoteContext で一括取得する。
+
+        キャッシュ済みのデータは OpenD に問い合わせず再利用する。
 
         Args:
             requests: (symbol, ktype, count) のリスト。
@@ -668,8 +689,25 @@ class BrokerService:
         Returns:
             各リクエストに対応する MarketCandlesResponse のリスト（順序保持）。
         """
+        from app.services.cache_service import market_data_cache
+
         if not requests:
             return []
+
+        # キャッシュを先にチェックし、未取得のみを収集
+        results: list[MarketCandlesResponse | None] = [None] * len(requests)
+        uncached: list[tuple[int, str, str, int, float]] = []  # (idx, symbol, ktype, count, ttl)
+        for i, (symbol, ktype, count) in enumerate(requests):
+            cache_key = f"candles:{symbol}:{ktype}:{count}"
+            ttl = 21600.0 if ktype == "K_DAY" else 300.0
+            cached = market_data_cache.get(cache_key, ttl=ttl)
+            if cached is not None:
+                results[i] = cached
+            else:
+                uncached.append((i, symbol, ktype, count, ttl))
+
+        if not uncached:
+            return [r for r in results if r is not None]  # type: ignore[return-value]
 
         try:
             sdk = self._load_sdk()
@@ -677,9 +715,9 @@ class BrokerService:
                 host=self.settings.moomoo_opend_host,
                 port=self.settings.moomoo_opend_port,
             )
-            results: list[MarketCandlesResponse] = []
             try:
-                for symbol, ktype, count in requests:
+                for idx, symbol, ktype, count, ttl in uncached:
+                    cache_key = f"candles:{symbol}:{ktype}:{count}"
                     try:
                         ret_payload = quote_ctx.request_history_kline(
                             code=symbol,
@@ -691,41 +729,46 @@ class BrokerService:
                             ret = ret_payload[0]
                             data = ret_payload[1]
                         else:
-                            results.append(MarketCandlesResponse(
+                            results[idx] = MarketCandlesResponse(
                                 status="error", symbol=symbol, ktype=ktype,
                                 count=count, rows=[],
                                 message=f"Unexpected response: {ret_payload}",
-                            ))
+                            )
                             continue
 
                         if ret != getattr(sdk, "RET_OK", 0):
-                            results.append(MarketCandlesResponse(
+                            results[idx] = MarketCandlesResponse(
                                 status="error", symbol=symbol, ktype=ktype,
                                 count=count, rows=[], message=str(data),
-                            ))
+                            )
                             continue
 
                         rows = self._dataframe_to_rows(data)
-                        results.append(MarketCandlesResponse(
+                        resp = MarketCandlesResponse(
                             status="ok", symbol=symbol, ktype=ktype,
                             count=count, rows=rows,
                             message="Market candles retrieved.",
-                        ))
+                        )
+                        market_data_cache.put(cache_key, resp)
+                        results[idx] = resp
                     except Exception as exc:
-                        results.append(MarketCandlesResponse(
+                        results[idx] = MarketCandlesResponse(
                             status="error", symbol=symbol, ktype=ktype,
                             count=count, rows=[],
                             message=self._build_sdk_error_message("request_history_kline", exc),
-                        ))
+                        )
             finally:
                 quote_ctx.close()
         except Exception as exc:
-            return [MarketCandlesResponse(
-                status="error", symbol=sym, ktype=kt, count=ct, rows=[],
-                message=self._build_sdk_error_message("request_history_kline", exc),
-            ) for sym, kt, ct in requests]
+            for idx, symbol, ktype, count, _ttl in uncached:
+                if results[idx] is None:
+                    results[idx] = MarketCandlesResponse(
+                        status="error", symbol=symbol, ktype=ktype,
+                        count=count, rows=[],
+                        message=self._build_sdk_error_message("request_history_kline", exc),
+                    )
 
-        return results
+        return [r for r in results if r is not None]  # type: ignore[return-value]
 
     def get_trading_info(self, symbol: str, order_type: str, price: float) -> BrokerTradingInfoResponse:
         """指定銘柄・注文種別の取引可能数量情報を取得する。
