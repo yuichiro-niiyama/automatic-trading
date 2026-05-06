@@ -9,18 +9,21 @@ from app.core.config import Settings
 from app.models.daily_pnl import DailyPnl
 from app.models.order import Order
 from app.models.paper_position import PaperPosition
+from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.daily_pnl_repository import DailyPnlRepository
 from app.schemas.pnl import DailyPnlResponse, PnlSummaryResponse, SymbolPerformance
 from app.services.broker_service import BrokerService
 
 
 class PnlService:
-    """日次損益の集計・取得を担当するサービス。"""
+    """日次損益の集計・取得を担当するサービス。trading_mode 別に独立集計する。"""
 
     def __init__(self, db: Session, settings: Settings) -> None:
         self.db = db
         self.settings = settings
-        self.repo = DailyPnlRepository(db)
+        bot_setting = BotSettingRepository(db).get_latest()
+        self.trading_mode = bot_setting.trading_mode
+        self.repo = DailyPnlRepository(db, trading_mode=self.trading_mode)
 
     def compute_today(self) -> DailyPnlResponse:
         """本日の実現損益＋含み損益を計算して返す。DailyPnl テーブルにも反映する。
@@ -73,6 +76,7 @@ class PnlService:
             Order.updated_at >= day_start,
             Order.updated_at < day_end,
             Order.side == "SELL",
+            Order.trading_mode == self.trading_mode,
         ).all()
 
         realized = Decimal("0")
@@ -202,6 +206,7 @@ class PnlService:
             Order.status == "FILLED",
             Order.updated_at >= start,
             Order.side == "SELL",
+            Order.trading_mode == self.trading_mode,
         ).all()
 
     def _analyze_trades(self, orders: list[Order]) -> tuple[Decimal, list[Order]]:
@@ -300,6 +305,7 @@ class PnlService:
             Order.status == "FILLED",
             Order.updated_at >= today_start,
             Order.side == "SELL",
+            Order.trading_mode == self.trading_mode,
         ).all()
 
         pl = Decimal("0")
@@ -314,7 +320,9 @@ class PnlService:
         Returns:
             全保有ポジションの含み損益合計。
         """
-        positions = self.db.query(PaperPosition).filter(PaperPosition.qty > 0).all()
+        positions = self.db.query(PaperPosition).filter(
+            PaperPosition.qty > 0, PaperPosition.trading_mode == self.trading_mode
+        ).all()
         if not positions:
             return Decimal("0")
 

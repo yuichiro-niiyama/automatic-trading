@@ -60,11 +60,13 @@ class PaperTradingService:
         """
         self.db = db
         self.settings = settings
-        self.order_repo = OrderRepository(db)
-        self.position_repo = PaperPositionRepository(db)
         self.bot_setting_repo = BotSettingRepository(db)
+        bot_setting = self.bot_setting_repo.get_latest()
+        self.trading_mode = bot_setting.trading_mode
+        self.order_repo = OrderRepository(db)
+        self.position_repo = PaperPositionRepository(db, trading_mode=self.trading_mode)
         self.validator = OrderValidationService()
-        self.broker = BrokerService(settings)
+        self.broker = BrokerService(settings, trading_mode=self.trading_mode)
         self.risk_service = RiskService(db, settings)
         self.audit = AuditService(db)
         self.notification = NotificationService()
@@ -177,6 +179,7 @@ class PaperTradingService:
             broker_order_id=broker_order_id,
             idempotency_key=request.idempotency_key,
             strategy_name=request.strategy_name,
+            trading_mode=self.trading_mode,
             status="PENDING",
             message="Order sent to broker.",
         )
@@ -371,6 +374,7 @@ class PaperTradingService:
                 qty=qty,
                 price=pos.avg_cost_price,
                 broker_order_id=broker_order_id,
+                trading_mode=self.trading_mode,
                 status="PENDING",
                 message=f"Session close liquidation: {reason}.",
             )
@@ -552,6 +556,7 @@ class PaperTradingService:
                     limit_price=Decimal(str(price)) if price > 0 else None,
                     filled_qty=dealt_qty,
                     filled_price=Decimal(str(dealt_avg)) if dealt_avg > 0 else None,
+                    trading_mode=self.trading_mode,
                     status=internal_status,
                     message=f"{moomoo_status} [{session_label}]",
                     created_at=order_time,
@@ -845,7 +850,8 @@ class PaperTradingService:
         """
         account = self.broker.get_account_information()
         if account.status == "ok" and account.funds:
-            return float(account.funds[0].get("cash", 0) or 0)
+            funds = account.funds[0]
+            return float(funds.get("available_cash") or funds.get("cash", 0) or 0)
         return 0.0
 
     def _fetch_market_value(self) -> Decimal:
@@ -856,7 +862,8 @@ class PaperTradingService:
         """
         account = self.broker.get_account_information()
         if account.status == "ok" and account.funds:
-            return Decimal(str(account.funds[0].get("market_val", 0) or 0))
+            funds = account.funds[0]
+            return Decimal(str(funds.get("market_val") or funds.get("market_value", 0) or 0))
         return Decimal("0")
 
     def _create_rejected(self, request: PaperOrderRequest, message: str) -> Order:
@@ -874,6 +881,7 @@ class PaperTradingService:
             qty=request.qty, limit_price=request.limit_price,
             idempotency_key=request.idempotency_key,
             strategy_name=request.strategy_name,
+            trading_mode=self.trading_mode,
             status="REJECTED", message=message,
         )
         self.order_repo.create(order)

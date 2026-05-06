@@ -33,6 +33,7 @@ class BotService:
         self.bot_setting_repo = BotSettingRepository(self.db)
         self.risk_state_repo = RiskStateRepository(self.db)
         self.audit = AuditService(self.db)
+        self._trading_mode: str | None = None
 
     def get_status(self) -> BotStatusResponse:
         """Bot の現在状態を集約して返す。
@@ -241,11 +242,14 @@ class BotService:
         Returns:
             本取引日の実現損益（概算）。
         """
+        if self._trading_mode is None:
+            self._trading_mode = self.bot_setting_repo.get_latest().trading_mode
         today_start = self._market_day_start()
         filled_orders = self.db.query(Order).filter(
             Order.status == "FILLED",
             Order.updated_at >= today_start,
             Order.side == "SELL",
+            Order.trading_mode == self._trading_mode,
         ).all()
 
         pl = Decimal("0")

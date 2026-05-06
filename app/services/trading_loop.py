@@ -295,7 +295,7 @@ class TradingLoop:
         if not enabled:
             return
 
-        position_repo = PaperPositionRepository(db)
+        position_repo = PaperPositionRepository(db, trading_mode=bot_setting.trading_mode)
         positions_all = {p.symbol: p for p in position_repo.get_all()}
         trading_svc = PaperTradingService(db, self.settings)
         signal_svc = SignalService(self.settings)

@@ -56,11 +56,13 @@ class RiskService:
         self.db = db
         self.settings = settings
         self.bot_setting_repo = BotSettingRepository(db)
-        self.position_repo = PaperPositionRepository(db)
+        bot_setting = self.bot_setting_repo.get_latest()
+        self.trading_mode = bot_setting.trading_mode
+        self.position_repo = PaperPositionRepository(db, trading_mode=self.trading_mode)
         self.order_repo = OrderRepository(db)
         self.risk_state_repo = RiskStateRepository(db)
         self.audit = AuditService(db)
-        self.broker = BrokerService(settings)
+        self.broker = BrokerService(settings, trading_mode=self.trading_mode)
         self.notification = NotificationService()
 
     # ------------------------------------------------------------------
@@ -412,6 +414,7 @@ class RiskService:
             Order.status == "FILLED",
             Order.updated_at >= today_start,
             Order.side == "SELL",
+            Order.trading_mode == self.trading_mode,
         ).all()
 
         pl = Decimal("0")
@@ -472,6 +475,7 @@ class RiskService:
                 order_type="MARKET",
                 qty=qty,
                 price=pos.avg_cost_price,
+                trading_mode=self.trading_mode,
                 status="REJECTED",
                 message=f"Broker rejected: {result['message']}",
             )
@@ -485,6 +489,7 @@ class RiskService:
             qty=qty,
             price=pos.avg_cost_price,
             broker_order_id=result["broker_order_id"],
+            trading_mode=self.trading_mode,
             status="PENDING",
             message="Risk management close.",
         )

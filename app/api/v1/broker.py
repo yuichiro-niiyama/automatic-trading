@@ -1,8 +1,11 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.database import get_db
+from app.repositories.bot_setting_repository import BotSettingRepository
 from app.schemas.broker import (
     BrokerAccountResponse,
     BrokerCapabilitiesResponse,
@@ -133,13 +136,14 @@ def broker_connection(settings: Settings = Depends(get_settings)) -> BrokerConne
         }
     },
 )
-def broker_account(settings: Settings = Depends(get_settings)) -> BrokerAccountResponse:
+def broker_account(settings: Settings = Depends(get_settings), db: Session = Depends(get_db)) -> BrokerAccountResponse:
     """口座一覧、取引権限、資金情報を取得する。
 
-    Swagger から現在の OpenD ログイン状態と、US ペーパートレード口座の見え方を確認するために使います。
+    Swagger から現在の OpenD ログイン状態と、US 口座の見え方を確認するために使います。
+    bot_setting.trading_mode が "live" の場合は本番口座情報を返します。
     """
-
-    result = BrokerService(settings).get_account_information()
+    bot_setting = BotSettingRepository(db).get_latest()
+    result = BrokerService(settings, trading_mode=bot_setting.trading_mode).get_account_information()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 

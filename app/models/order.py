@@ -18,6 +18,7 @@ class Order(Base):
     broker_order_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     idempotency_key: Mapped[str | None] = mapped_column(String(100), nullable=True, unique=True)
     strategy_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    trading_mode: Mapped[str] = mapped_column(String(10), nullable=False, default="paper")
     symbol: Mapped[str] = mapped_column(String(20), nullable=False)
     side: Mapped[str] = mapped_column(String(10), nullable=False)
     order_type: Mapped[str] = mapped_column(String(20), nullable=False, default="MARKET")

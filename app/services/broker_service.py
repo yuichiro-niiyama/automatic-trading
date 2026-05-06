@@ -29,14 +29,22 @@ class BrokerService:
     現段階では安全性を優先し、注文送信や口座操作は扱いません。
     """
 
-    def __init__(self, settings: Settings, sdk: ModuleType | None = None) -> None:
+    def __init__(self, settings: Settings, sdk: ModuleType | None = None, trading_mode: str | None = None) -> None:
         """設定と SDK を受け取ってサービスを初期化する。
 
         `sdk` はテスト用の差し替え口です。本番では指定せず、`moomoo` パッケージを遅延 import します。
+        `trading_mode` は bot_setting.trading_mode に対応し、env var より優先されます。
         """
 
         self.settings = settings
         self.sdk = sdk
+        self._trading_mode = trading_mode
+
+    @property
+    def effective_trading_env(self) -> str:
+        """bot_setting.trading_mode を env var より優先した実効的な取引環境を返す。"""
+        mode = self._trading_mode or self.settings.moomoo_trading_env
+        return mode.lower()
 
     def check_opend_status(self) -> BrokerStatusResponse:
         """OpenD の TCP ポートに接続できるかを確認する。
@@ -54,7 +62,7 @@ class BrokerService:
                     status="ok",
                     host=host,
                     port=port,
-                    trading_env=self.settings.moomoo_trading_env,
+                    trading_env=self.effective_trading_env,
                     market=self.settings.moomoo_market,
                     message="OpenD is reachable.",
                 )
@@ -63,7 +71,7 @@ class BrokerService:
                 status="error",
                 host=host,
                 port=port,
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 message=f"OpenD is not reachable: {exc}",
             )
@@ -91,7 +99,7 @@ class BrokerService:
                 status="error",
                 host=host,
                 port=port,
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 message=self._build_sdk_error_message("get_global_state", exc),
             )
@@ -101,7 +109,7 @@ class BrokerService:
                 status="error",
                 host=host,
                 port=port,
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 message=str(data),
             )
@@ -112,7 +120,7 @@ class BrokerService:
             status="ok",
             host=host,
             port=port,
-            trading_env=self.settings.moomoo_trading_env,
+            trading_env=self.effective_trading_env,
             market=self.settings.moomoo_market,
             qot_logined=bool(normalized.get("qot_logined")) if isinstance(normalized, dict) else None,
             trd_logined=bool(normalized.get("trd_logined")) if isinstance(normalized, dict) else None,
@@ -177,7 +185,7 @@ class BrokerService:
                 if ret_accounts != getattr(sdk, "RET_OK", 0):
                     return BrokerAccountResponse(
                         status="error",
-                        trading_env=self.settings.moomoo_trading_env,
+                        trading_env=self.effective_trading_env,
                         market=self.settings.moomoo_market,
                         accounts=[],
                         funds=[],
@@ -188,7 +196,7 @@ class BrokerService:
                 if ret_funds != getattr(sdk, "RET_OK", 0):
                     return BrokerAccountResponse(
                         status="error",
-                        trading_env=self.settings.moomoo_trading_env,
+                        trading_env=self.effective_trading_env,
                         market=self.settings.moomoo_market,
                         accounts=self._dataframe_to_rows(account_data),
                         funds=[],
@@ -200,7 +208,7 @@ class BrokerService:
         except Exception as exc:
             return BrokerAccountResponse(
                 status="error",
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 accounts=[],
                 funds=[],
@@ -209,7 +217,7 @@ class BrokerService:
 
         return BrokerAccountResponse(
             status="ok",
-            trading_env=self.settings.moomoo_trading_env,
+            trading_env=self.effective_trading_env,
             market=self.settings.moomoo_market,
             accounts=self._dataframe_to_rows(account_data),
             funds=self._dataframe_to_rows(fund_data),
@@ -235,7 +243,7 @@ class BrokerService:
         except Exception as exc:
             return BrokerPositionsResponse(
                 status="error",
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 positions=[],
                 message=self._build_sdk_error_message("get_positions", exc),
@@ -244,7 +252,7 @@ class BrokerService:
         if ret != getattr(sdk, "RET_OK", 0):
             return BrokerPositionsResponse(
                 status="error",
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 positions=[],
                 message=str(data),
@@ -252,7 +260,7 @@ class BrokerService:
 
         return BrokerPositionsResponse(
             status="ok",
-            trading_env=self.settings.moomoo_trading_env,
+            trading_env=self.effective_trading_env,
             market=self.settings.moomoo_market,
             positions=self._dataframe_to_rows(data),
             message="Broker positions retrieved.",
@@ -284,7 +292,7 @@ class BrokerService:
         except Exception as exc:
             return BrokerOrdersResponse(
                 status="error",
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 history=history,
                 orders=[],
@@ -294,7 +302,7 @@ class BrokerService:
         if ret != getattr(sdk, "RET_OK", 0):
             return BrokerOrdersResponse(
                 status="error",
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 history=history,
                 orders=[],
@@ -303,7 +311,7 @@ class BrokerService:
 
         return BrokerOrdersResponse(
             status="ok",
-            trading_env=self.settings.moomoo_trading_env,
+            trading_env=self.effective_trading_env,
             market=self.settings.moomoo_market,
             history=history,
             orders=self._dataframe_to_rows(data),
@@ -336,7 +344,7 @@ class BrokerService:
         except Exception as exc:
             return BrokerExecutionsResponse(
                 status="error",
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 history=history,
                 executions=[],
@@ -349,7 +357,7 @@ class BrokerService:
             if "Paper trading does not support deal data." in str(data):
                 return BrokerExecutionsResponse(
                     status="ok",
-                    trading_env=self.settings.moomoo_trading_env,
+                    trading_env=self.effective_trading_env,
                     market=self.settings.moomoo_market,
                     history=history,
                     executions=[],
@@ -358,7 +366,7 @@ class BrokerService:
 
             return BrokerExecutionsResponse(
                 status="error",
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 history=history,
                 executions=[],
@@ -367,7 +375,7 @@ class BrokerService:
 
         return BrokerExecutionsResponse(
             status="ok",
-            trading_env=self.settings.moomoo_trading_env,
+            trading_env=self.effective_trading_env,
             market=self.settings.moomoo_market,
             history=history,
             executions=self._dataframe_to_rows(data),
@@ -391,7 +399,7 @@ class BrokerService:
         except Exception as exc:
             return BrokerPermissionsResponse(
                 status="error",
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 available_markets=[],
                 available_acc_types=[],
@@ -403,7 +411,7 @@ class BrokerService:
         if ret != getattr(sdk, "RET_OK", 0):
             return BrokerPermissionsResponse(
                 status="error",
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 available_markets=[],
                 available_acc_types=[],
@@ -424,7 +432,7 @@ class BrokerService:
 
         return BrokerPermissionsResponse(
             status="ok",
-            trading_env=self.settings.moomoo_trading_env,
+            trading_env=self.effective_trading_env,
             market=self.settings.moomoo_market,
             available_markets=sorted(market_set),
             available_acc_types=sorted(acc_type_set),
@@ -447,7 +455,7 @@ class BrokerService:
                 if ret != getattr(sdk, "RET_OK", 0):
                     return BrokerCapabilitiesResponse(
                         status="error",
-                        trading_env=self.settings.moomoo_trading_env,
+                        trading_env=self.effective_trading_env,
                         configured_market=configured_market,
                         available_markets=[],
                         market_supported=False,
@@ -512,7 +520,7 @@ class BrokerService:
         except Exception as exc:
             return BrokerCapabilitiesResponse(
                 status="error",
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 configured_market=configured_market,
                 available_markets=[],
                 market_supported=False,
@@ -524,7 +532,7 @@ class BrokerService:
 
         return BrokerCapabilitiesResponse(
             status="ok",
-            trading_env=self.settings.moomoo_trading_env,
+            trading_env=self.effective_trading_env,
             configured_market=configured_market,
             available_markets=available_markets,
             market_supported=market_supported,
@@ -618,7 +626,7 @@ class BrokerService:
         if normalized_order_type not in allowed_order_types:
             return BrokerTradingInfoResponse(
                 status="error",
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 symbol=symbol,
                 order_type=normalized_order_type,
@@ -642,7 +650,7 @@ class BrokerService:
         except Exception as exc:
             return BrokerTradingInfoResponse(
                 status="error",
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 symbol=symbol,
                 order_type=normalized_order_type,
@@ -654,7 +662,7 @@ class BrokerService:
         if ret != getattr(sdk, "RET_OK", 0):
             return BrokerTradingInfoResponse(
                 status="error",
-                trading_env=self.settings.moomoo_trading_env,
+                trading_env=self.effective_trading_env,
                 market=self.settings.moomoo_market,
                 symbol=symbol,
                 order_type=normalized_order_type,
@@ -665,7 +673,7 @@ class BrokerService:
 
         return BrokerTradingInfoResponse(
             status="ok",
-            trading_env=self.settings.moomoo_trading_env,
+            trading_env=self.effective_trading_env,
             market=self.settings.moomoo_market,
             symbol=symbol,
             order_type=normalized_order_type,
@@ -733,7 +741,7 @@ class BrokerService:
 
         return BrokerOrderTypesResponse(
             status="ok",
-            trading_env=self.settings.moomoo_trading_env,
+            trading_env=self.effective_trading_env,
             market=self.settings.moomoo_market,
             symbol=symbol,
             price=price,
@@ -894,9 +902,13 @@ class BrokerService:
         )
 
     def _get_trade_env(self, sdk: ModuleType) -> Any:
-        """設定値から moomoo SDK の取引環境定数へ変換する。"""
+        """設定値から moomoo SDK の取引環境定数へ変換する。
 
-        trading_env = self.settings.moomoo_trading_env.lower()
+        bot_setting.trading_mode（self._trading_mode）が "live" の場合は
+        env var より優先して TrdEnv.REAL を返す。
+        """
+
+        trading_env = self.effective_trading_env
         if trading_env in {"real", "live"}:
             return sdk.TrdEnv.REAL
         return sdk.TrdEnv.SIMULATE
@@ -930,7 +942,7 @@ class BrokerService:
     def _get_allowed_order_types(self) -> list[str]:
         """設定値から許可注文種別リストを生成する。"""
 
-        trading_env = self.settings.moomoo_trading_env.lower()
+        trading_env = self.effective_trading_env
         if trading_env in {"real", "live"} and self.settings.moomoo_allowed_order_types_live.strip():
             raw_value = self.settings.moomoo_allowed_order_types_live
         elif trading_env not in {"real", "live"} and self.settings.moomoo_allowed_order_types_paper.strip():

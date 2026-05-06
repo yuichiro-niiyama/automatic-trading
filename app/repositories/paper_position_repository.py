@@ -8,19 +8,28 @@ from app.repositories.base import BaseRepository
 
 
 class PaperPositionRepository(BaseRepository):
-    """PaperPosition テーブルのデータアクセスを担当するリポジトリ。"""
+    """PaperPosition テーブルのデータアクセスを担当するリポジトリ。
+
+    trading_mode で紙取引/本番を分離して管理する。
+    """
 
     _model_class: ClassVar[type] = PaperPosition
 
-    def __init__(self, db: Session) -> None:
+    def __init__(self, db: Session, trading_mode: str = "paper") -> None:
         super().__init__(db)
+        self.trading_mode = trading_mode
 
     def get_all(self) -> list[PaperPosition]:
-        """保有数量が非ゼロのポジションを全取得する。"""
-        return self.db.query(PaperPosition).filter(PaperPosition.qty != 0).order_by(PaperPosition.symbol).all()
+        """保有数量が非ゼロのポジションを全取得する（trading_mode でフィルタ）。"""
+        return (
+            self.db.query(PaperPosition)
+            .filter(PaperPosition.qty != 0, PaperPosition.trading_mode == self.trading_mode)
+            .order_by(PaperPosition.symbol)
+            .all()
+        )
 
     def get_by_symbol(self, symbol: str) -> PaperPosition | None:
-        """指定銘柄のポジションを取得する。
+        """指定銘柄のポジションを取得する（trading_mode でフィルタ）。
 
         Args:
             symbol: 銘柄コード。
@@ -28,7 +37,11 @@ class PaperPositionRepository(BaseRepository):
         Returns:
             該当する PaperPosition、存在しない場合は None。
         """
-        return self.db.query(PaperPosition).filter(PaperPosition.symbol == symbol).first()
+        return (
+            self.db.query(PaperPosition)
+            .filter(PaperPosition.symbol == symbol, PaperPosition.trading_mode == self.trading_mode)
+            .first()
+        )
 
     def upsert(self, symbol: str, filled_qty: int, filled_price: Decimal) -> PaperPosition:
         """約定数量・価格でポジションを更新（存在しなければ新規作成）する。
@@ -47,7 +60,10 @@ class PaperPositionRepository(BaseRepository):
         pos = self.get_by_symbol(symbol)
         if pos is None or pos.qty == 0:
             if pos is None:
-                pos = PaperPosition(symbol=symbol, qty=filled_qty, avg_cost_price=filled_price)
+                pos = PaperPosition(
+                    symbol=symbol, trading_mode=self.trading_mode,
+                    qty=filled_qty, avg_cost_price=filled_price,
+                )
                 self.db.add(pos)
             else:
                 pos.qty = filled_qty
@@ -83,7 +99,10 @@ class PaperPositionRepository(BaseRepository):
         """
         pos = self.get_by_symbol(symbol)
         if pos is None:
-            pos = PaperPosition(symbol=symbol, qty=qty, avg_cost_price=avg_cost_price)
+            pos = PaperPosition(
+                symbol=symbol, trading_mode=self.trading_mode,
+                qty=qty, avg_cost_price=avg_cost_price,
+            )
             self.db.add(pos)
         else:
             pos.qty = qty
