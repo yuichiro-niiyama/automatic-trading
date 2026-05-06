@@ -327,7 +327,7 @@ class PnlService:
             return Decimal("0")
 
         symbols = [p.symbol for p in positions]
-        price_map = BrokerService(self.settings).get_current_prices(symbols)
+        price_map = BrokerService(self.settings, trading_mode=self.trading_mode).get_current_prices(symbols)
 
         pl = Decimal("0")
         for pos in positions:

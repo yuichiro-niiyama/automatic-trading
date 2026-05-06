@@ -11,11 +11,16 @@ GET /api/health
 
 ## Broker / moomoo
 
+**環境選択**: `/api/broker/status` と `/api/broker/connection` を除く全 Broker API は `bot_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境に接続する。`trading_mode` パラメータは env var より優先される。
+
+**注文セッション**: 全注文は `session=Session.ALL` で発行され、プレマーケット・立会・アフターマーケットの全セッションで有効。
+
 GET /api/broker/status
 
 - OpenD の待受ホスト、ポートへ接続できるかを確認する。
 - デフォルトは `127.0.0.1:11111`。
 - この API は口座情報取得や注文送信を行わない。
+- `trading_mode` 非依存。
 
 GET /api/broker/connection
 
@@ -23,18 +28,21 @@ GET /api/broker/connection
 - `qot_logined`、`trd_logined`、OpenD バージョン、プログラム状態を返す。
 - この API は注文送信を行わない。
 - 失敗時メッセージは `timeout while waiting for OpenD response` / `OpenD connection was closed or refused` など原因分類つきで返す。
+- `trading_mode` 非依存。
 
 GET /api/broker/account
 
 - 口座一覧、取引権限、資金情報を取得する。
 - `get_acc_list()` と `accinfo_query()` を利用する。
 - 読み取り専用で、取引パスワードの unlock や注文送信は行わない。
+- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/permissions
 
 - 口座一覧から取引市場権限と口座種別を要約して取得する。
 - `get_acc_list()` を利用する。
 - 読み取り専用で、注文送信は行わない。
+- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/capabilities
 
@@ -42,12 +50,14 @@ GET /api/broker/capabilities
 - `get_acc_list()` と `acctradinginfo_query()` を利用する。
 - 主なクエリは `symbol`, `price`。
 - 運用前の最終チェック用途（Phase2 完了判定）として利用する。
+- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/trading-info
 
 - 指定銘柄、注文種別、価格に対する取引可能数量を取得する。
 - `acctradinginfo_query()` を利用する。
 - 主なクエリは `symbol`, `order_type`, `price`。
+- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/order-types
 
@@ -56,24 +66,28 @@ GET /api/broker/order-types
 - 主なクエリは `symbol`, `price`, `order_types`。
 - `order_types` 未指定時は `MOOMOO_ALLOWED_ORDER_TYPES` の設定値を利用する。
 - `MOOMOO_ALLOWED_ORDER_TYPES_PAPER` / `MOOMOO_ALLOWED_ORDER_TYPES_LIVE` が設定されている場合はそちらを優先する。
+- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/positions
 
 - 現在の保有ポジション一覧を取得する。
 - `position_list_query()` を利用する。
 - 読み取り専用で、注文送信やポジション変更は行わない。
+- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/orders
 
 - 当日注文または履歴注文を取得する。
 - `history=false` の場合は `order_list_query()`、`history=true` の場合は `history_order_list_query()` を利用する。
 - 読み取り専用で、注文作成、変更、キャンセルは行わない。
+- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/executions
 
 - 当日約定または履歴約定を取得する。
 - `history=false` の場合は `deal_list_query()`、`history=true` の場合は `history_deal_list_query()` を利用する。
 - 読み取り専用で、注文送信やポジション変更は行わない。
+- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 ## Market Data
 
@@ -173,6 +187,10 @@ GET /api/signals/evaluate
 - レスポンス: `SignalConfidence` — `SignalResult` の全フィールドに加え、`confidence_score`（0.0-1.0, AI未実装時は null）, `ai_reasoning`（AI推論根拠, 未実装時は null）, `ai_available`（AI判定の利用可否）を含む。
 
 ## 紙取引（paper-trade）
+
+**環境選択**: 全 paper-trade API は `bot_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境を使用する。paper モードでも moomoo OpenD の SIMULATE 環境経由で注文が執行される（ローカル完結ではない）。
+
+**注文セッション**: 全注文（シグナル売買・損切利確とも）は `session=Session.ALL` で発行され、プレマーケット・立会・アフターマーケットの全セッションで約定可能。
 
 POST /api/paper/orders
 

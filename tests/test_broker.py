@@ -88,6 +88,10 @@ class DummySdk:
     class TrdMarket:
         US = "US"
 
+    class TrdSide:
+        BUY = "BUY"
+        SELL = "SELL"
+
     class SecurityFirm:
         FUTUINC = "FUTUINC"
 
@@ -97,6 +101,16 @@ class DummySdk:
     class OrderType:
         NORMAL = "NORMAL"
         MARKET = "MARKET"
+
+    class Session:
+        ALL = "ALL"
+        RTH = "RTH"
+        ETH = "ETH"
+        NONE = "NONE"
+        OVERNIGHT = "OVERNIGHT"
+
+    class ModifyOrderOp:
+        CANCEL = "CANCEL"
 
     RET_OK = 0
     OpenQuoteContext = DummyQuoteContext
@@ -480,3 +494,99 @@ def test_broker_service_uses_live_specific_allowed_order_types() -> None:
 
     service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
     assert service._get_allowed_order_types() == ["NORMAL", "MARKET"]
+
+
+# ------------------------------------------------------------------
+# place_order session / trading_mode 伝播テスト
+# ------------------------------------------------------------------
+
+
+class PlaceOrderCaptureTradeContext(DummyTradeContext):
+    """place_order の呼出引数をキャプチャする TradeContext。"""
+
+    captured_calls: list[dict] = []
+
+    def __init__(self, filter_trdmarket: str, host: str, port: int, security_firm: str) -> None:
+        super().__init__(filter_trdmarket, host, port, security_firm)
+        PlaceOrderCaptureTradeContext.captured_calls = []
+
+    def place_order(
+        self, code, price, qty, trd_side, order_type, trd_env,
+        adjust_limit=0, acc_id=0, acc_index=0, remark=None,
+        time_in_force="DAY", fill_outside_rth=False, aux_price=None,
+        trail_type=None, trail_value=None, trail_spread=None,
+        session="N/A", jp_acc_type="JP_GENERAL", position_id=None,
+    ) -> tuple[int, list[dict[str, object]]]:
+        PlaceOrderCaptureTradeContext.captured_calls.append({
+            "code": code, "price": price, "qty": qty,
+            "trd_side": trd_side, "order_type": order_type,
+            "trd_env": trd_env, "session": session,
+        })
+        return 0, [{"order_id": "test-order-001"}]
+
+
+class PlaceOrderCaptureSdk(DummySdk):
+    OpenSecTradeContext = PlaceOrderCaptureTradeContext
+
+
+class TestPlaceOrderSession:
+    """place_order の session パラメータと trading_mode 伝播のテスト。"""
+
+    def test_place_order_passes_session_all(self) -> None:
+        """place_order に session=Session.ALL が渡される。"""
+        settings = Settings(
+            _env_file=None,
+            MOOMOO_OPEND_HOST="127.0.0.1",
+            MOOMOO_OPEND_PORT=11111,
+            MOOMOO_TRADING_ENV="paper",
+        )
+        sdk = PlaceOrderCaptureSdk
+        svc = BrokerService(settings, sdk=sdk)  # type: ignore[arg-type]
+        result = svc.place_order("US.AAPL", "BUY", "MARKET", 10)
+
+        assert result["status"] == "ok"
+        assert result["broker_order_id"] == "test-order-001"
+        calls = PlaceOrderCaptureTradeContext.captured_calls
+        assert len(calls) == 1
+        assert calls[0]["session"] == sdk.Session.ALL
+
+    def test_place_order_paper_mode_uses_simulate(self) -> None:
+        """trading_mode=paper では TrdEnv.SIMULATE が使われる。"""
+        settings = Settings(
+            _env_file=None,
+            MOOMOO_OPEND_HOST="127.0.0.1",
+            MOOMOO_OPEND_PORT=11111,
+            MOOMOO_TRADING_ENV="paper",
+        )
+        sdk = PlaceOrderCaptureSdk
+        svc = BrokerService(settings, sdk=sdk)  # type: ignore[arg-type]
+        svc.place_order("US.AAPL", "SELL", "MARKET", 5)
+        calls = PlaceOrderCaptureTradeContext.captured_calls
+        assert calls[0]["trd_env"] == sdk.TrdEnv.SIMULATE
+
+    def test_place_order_live_mode_uses_real(self) -> None:
+        """trading_mode=live では TrdEnv.REAL が使われる。"""
+        settings = Settings(
+            _env_file=None,
+            MOOMOO_OPEND_HOST="127.0.0.1",
+            MOOMOO_OPEND_PORT=11111,
+            MOOMOO_TRADING_ENV="paper",
+        )
+        sdk = PlaceOrderCaptureSdk
+        svc = BrokerService(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
+        svc.place_order("US.AAPL", "BUY", "MARKET", 10)
+        calls = PlaceOrderCaptureTradeContext.captured_calls
+        assert calls[0]["trd_env"] == sdk.TrdEnv.REAL
+
+    def test_trading_mode_overrides_env_var(self) -> None:
+        """trading_mode パラメータが env var より優先される。"""
+        settings = Settings(
+            _env_file=None,
+            MOOMOO_OPEND_HOST="127.0.0.1",
+            MOOMOO_OPEND_PORT=11111,
+            MOOMOO_TRADING_ENV="paper",
+        )
+        sdk = PlaceOrderCaptureSdk
+        svc = BrokerService(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
+        # effective_trading_env が "live" を返すことを確認
+        assert svc.effective_trading_env == "live"

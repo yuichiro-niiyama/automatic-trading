@@ -261,3 +261,98 @@ class TestCapitalAllocation:
         svc = RiskService(db_session, settings)
         result = svc.check_before_order("US.AAPL", Decimal("5000"))
         assert result.passed is True
+
+
+# ------------------------------------------------------------------
+# _create_close_order の trading_mode 伝播テスト
+# ------------------------------------------------------------------
+
+
+class DummyBrokerServiceForRisk:
+    """RiskService._create_close_order の呼出を検証するためのダミーブローカー。"""
+
+    def __init__(self) -> None:
+        self.place_order_calls: list[dict] = []
+        self.sync_calls: list[dict] = []
+
+    def get_current_prices(self, symbols: list[str]) -> dict[str, float]:
+        return {s: 90.0 for s in symbols}  # 損切ラインを超える価格
+
+    def place_order(self, symbol: str, side: str, order_type: str, qty: int, price: float | None = None) -> dict:
+        self.place_order_calls.append({
+            "symbol": symbol, "side": side, "order_type": order_type, "qty": qty, "price": price,
+        })
+        return {"status": "ok", "broker_order_id": "dummy-order-id"}
+
+    def sync_order_status(self, broker_order_id: str) -> list[dict]:
+        self.sync_calls.append({"broker_order_id": broker_order_id})
+        return [{"order_status": "FILLED_ALL", "dealt_qty": 10, "dealt_avg_price": 90.0, "status": "ok"}]
+
+
+class TestCreateCloseOrder:
+    """_create_close_order のテスト。"""
+
+    def test_close_long_calls_broker_place_order(self, db_session: Session) -> None:
+        """買いポジションの損切で SELL 注文が brokerservice に送られる。"""
+        bs = BotSetting(
+            max_daily_loss=Decimal("0"),
+            take_profit_pct=Decimal("10"),
+            stop_loss_pct=Decimal("5"),
+        )
+        db_session.add(bs)
+        pos = PaperPosition(
+            symbol="US.AAPL", qty=10, avg_cost_price=Decimal("100.0"),
+            trading_mode=bs.trading_mode,
+        )
+        db_session.add(pos)
+        db_session.commit()
+
+        svc = RiskService(db_session, Settings(_env_file=None))
+        dummy = DummyBrokerServiceForRisk()
+        svc.broker = dummy  # type: ignore[assignment]
+
+        result = svc.evaluate_positions()
+        assert len(result.stop_loss_hits) == 1  # 90.0 は -10% → 損切ライン -5% 超え
+        assert len(dummy.place_order_calls) == 1
+        assert dummy.place_order_calls[0]["side"] == "SELL"
+        assert dummy.place_order_calls[0]["qty"] == 10
+
+    def test_close_short_calls_broker_place_order(self, db_session: Session) -> None:
+        """空売りポジションの損切で BUY 注文が送られる。"""
+        bs = BotSetting(
+            max_daily_loss=Decimal("0"),
+            take_profit_pct=Decimal("10"),
+            stop_loss_pct_short=Decimal("5"),
+        )
+        db_session.add(bs)
+        pos = PaperPosition(
+            symbol="US.AAPL", qty=-10, avg_cost_price=Decimal("100.0"),
+            trading_mode=bs.trading_mode,
+        )
+        db_session.add(pos)
+        db_session.commit()
+
+        svc = RiskService(db_session, Settings(_env_file=None))
+        dummy = DummyBrokerServiceForRisk()
+        dummy.get_current_prices = lambda symbols: {s: 110.0 for s in symbols}  # 空売りに不利な価格
+        svc.broker = dummy  # type: ignore[assignment]
+
+        result = svc.evaluate_positions()
+        assert len(result.stop_loss_hits) == 1  # 110.0 は空売りにとって -10% → 損切ライン -5% 超え
+        assert len(dummy.place_order_calls) == 1
+        assert dummy.place_order_calls[0]["side"] == "BUY"
+        assert dummy.place_order_calls[0]["qty"] == 10
+
+    def test_trading_mode_read_from_bot_setting(self, db_session: Session) -> None:
+        """RiskService の trading_mode は BotSetting から読み取られる。"""
+        bs = BotSetting(
+            max_daily_loss=Decimal("0"),
+            trading_mode="live",
+        )
+        db_session.add(bs)
+        db_session.commit()
+
+        svc = RiskService(db_session, Settings(_env_file=None))
+        assert svc.trading_mode == "live"
+        # BrokerService にも trading_mode が伝播している
+        assert svc.broker._trading_mode == "live"  # type: ignore[attr-defined]
