@@ -212,9 +212,9 @@ class PaperTradingService:
         symbols = list({p.symbol for p in positions})
         price_map: dict[str, float] = {}
         if symbols:
-            snapshot = self.broker.get_market_snapshot(symbols)
-            if snapshot.status == "ok":
-                for row in snapshot.rows:
+            quote = self.broker.get_stock_quote(symbols)
+            if quote.status == "ok":
+                for row in quote.rows:
                     code = str(row.get("code", ""))
                     last = float(row.get("last_price", 0) or 0)
                     if code and last > 0:
@@ -630,19 +630,19 @@ class PaperTradingService:
 
         diag: list[str] = [f"positions={len(pos_list)}"]
 
-        # リアルタイム現在価格を market snapshot から取得
+        # リアルタイム現在価格を stock_quote から取得（時間外取引の価格も反映）
         price_map: dict[str, float] = {}
         if symbols:
-            snapshot = self.broker.get_market_snapshot(symbols)
-            if snapshot.status == "ok":
-                for row in snapshot.rows:
+            quote = self.broker.get_stock_quote(symbols)
+            if quote.status == "ok":
+                for row in quote.rows:
                     code = str(row.get("code", ""))
                     last = float(row.get("last_price", 0) or 0)
                     if code and last > 0:
                         price_map[code] = last
-                diag.append(f"snapshot=ok prices={len(price_map)}/{len(symbols)} symbols={symbols}")
+                diag.append(f"quote=ok prices={len(price_map)}/{len(symbols)} symbols={symbols}")
             else:
-                diag.append(f"snapshot=FAILED status={snapshot.status} msg={snapshot.message}")
+                diag.append(f"quote=FAILED status={quote.status} msg={quote.message}")
 
         pos_responses: list[PaperPositionResponse] = []
         total_market_value_snapshot = Decimal("0")
