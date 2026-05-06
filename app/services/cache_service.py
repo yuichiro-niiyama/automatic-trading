@@ -1,0 +1,74 @@
+"""取引ループ向け設定キャッシュ。
+
+毎サイクルDBから取得していた BotSetting, RiskState, Watchlist, StrategyConfig を
+インメモリキャッシュし、設定更新APIで明示的に破棄することでDB負荷を低減する。
+"""
+
+import logging
+import threading
+import time
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+class SettingCache:
+    """スレッドセーフなシンプルインメモリキャッシュ。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._store: dict[str, tuple[Any, float]] = {}
+
+    def get(self, key: str, ttl: float = 10.0) -> Any | None:
+        """キャッシュから取得。TTL切れなら None を返す。
+
+        Args:
+            key: キャッシュキー。
+            ttl: 有効期限（秒）。デフォルト10秒。
+
+        Returns:
+            キャッシュされた値、または存在しない/期限切れなら None。
+        """
+        with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                return None
+            value, created_at = entry
+            if time.monotonic() - created_at > ttl:
+                del self._store[key]
+                return None
+            return value
+
+    def put(self, key: str, value: Any) -> None:
+        """値をキャッシュに保存する。
+
+        Args:
+            key: キャッシュキー。
+            value: 保存する値。
+        """
+        with self._lock:
+            self._store[key] = (value, time.monotonic())
+
+    def invalidate(self, *keys: str) -> None:
+        """指定キー（1つ以上）をキャッシュから削除する。キー未指定は全削除。"""
+        with self._lock:
+            if not keys:
+                self._store.clear()
+                logger.debug("Cache cleared (all keys)")
+                return
+            for key in keys:
+                self._store.pop(key, None)
+            logger.debug("Cache invalidated: %s", keys)
+
+    def invalidate_prefix(self, prefix: str) -> None:
+        """指定プレフィックスに一致する全キーを削除する。"""
+        with self._lock:
+            keys_to_remove = [k for k in self._store if k.startswith(prefix)]
+            for k in keys_to_remove:
+                del self._store[k]
+            if keys_to_remove:
+                logger.debug("Cache invalidated by prefix '%s': %s", prefix, keys_to_remove)
+
+
+# アプリ全体で共有するシングルトン
+setting_cache = SettingCache()

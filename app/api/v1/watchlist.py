@@ -8,6 +8,7 @@ from app.core.database import get_db
 from app.models.watchlist_item import WatchlistItem
 from app.repositories.watchlist_repository import WatchlistRepository
 from app.schemas.watchlist import WatchlistItemCreate, WatchlistItemResponse, WatchlistItemUpdate
+from app.services.cache_service import setting_cache
 
 router = APIRouter(prefix="/watchlist")
 
@@ -56,7 +57,9 @@ def create_watchlist_item(
         market=body.market,
         enabled=body.enabled,
     )
-    return repo.create(item)
+    item = repo.create(item)
+    setting_cache.invalidate("watchlist_enabled")
+    return item
 
 
 @router.patch(
@@ -77,7 +80,9 @@ def update_watchlist_item(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     if body.enabled is not None:
         item.enabled = body.enabled
-    return repo.update(item)
+    item = repo.update(item)
+    setting_cache.invalidate("watchlist_enabled")
+    return item
 
 
 @router.delete(
@@ -96,3 +101,4 @@ def delete_watchlist_item(
     if item is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     repo.delete(item)
+    setting_cache.invalidate("watchlist_enabled")

@@ -7,6 +7,7 @@ from app.core.database import get_db
 from app.models.strategy_config import StrategyConfig
 from app.repositories.strategy_config_repository import StrategyConfigRepository
 from app.schemas.strategy import StrategyConfigCreate, StrategyConfigResponse, StrategyConfigUpdate
+from app.services.cache_service import setting_cache
 
 router = APIRouter(prefix="/strategies")
 
@@ -40,7 +41,9 @@ def create_strategy(
         parameters=body.parameters,
         enabled=body.enabled,
     )
-    return StrategyConfigRepository(db).create(config)
+    config = StrategyConfigRepository(db).create(config)
+    setting_cache.invalidate("strategies_sma")
+    return config
 
 
 @router.patch(
@@ -65,7 +68,9 @@ def update_strategy(
         config.parameters = body.parameters
     if body.enabled is not None:
         config.enabled = body.enabled
-    return repo.update(config)
+    config = repo.update(config)
+    setting_cache.invalidate("strategies_sma")
+    return config
 
 
 @router.delete(
@@ -84,3 +89,4 @@ def delete_strategy(
     if config is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     repo.delete(config)
+    setting_cache.invalidate("strategies_sma")

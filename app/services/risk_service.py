@@ -18,6 +18,7 @@ from app.repositories.paper_position_repository import PaperPositionRepository
 from app.repositories.risk_state_repository import RiskStateRepository
 from app.services.audit_service import AuditService
 from app.services.broker_service import BrokerService
+from app.services.cache_service import setting_cache
 from app.services.notification_service import NotificationEvent, NotificationService
 
 
@@ -82,6 +83,7 @@ class RiskService:
         state.emergency_stop_active = True
         state.emergency_stop_reason = reason
         self.risk_state_repo.update(state)
+        setting_cache.invalidate("risk_state")
 
         self.audit.log("EMERGENCY_STOP_ACTIVATED", "risk_state", str(state.id), {"reason": reason})
         self.notification.notify(
@@ -119,6 +121,7 @@ class RiskService:
         state.emergency_stop_active = False
         state.emergency_stop_reason = None
         self.risk_state_repo.update(state)
+        setting_cache.invalidate("risk_state")
         self.audit.log("EMERGENCY_STOP_DEACTIVATED", "risk_state", str(state.id))
         return EmergencyStopResult(activated=False, message="Emergency stop deactivated.")
 

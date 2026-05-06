@@ -12,6 +12,7 @@ from app.repositories.risk_state_repository import RiskStateRepository
 from app.repositories.strategy_config_repository import StrategyConfigRepository
 from app.repositories.watchlist_repository import WatchlistRepository
 from app.schemas.order import PaperOrderRequest
+from app.services.cache_service import setting_cache
 from app.services.paper_trading_service import PaperTradingService
 from app.services.risk_service import RiskService
 from app.services.signal_service import SignalService
@@ -138,7 +139,10 @@ class TradingLoop:
             try:
                 db = SessionLocal()
                 try:
-                    setting = BotSettingRepository(db).get_latest()
+                    setting = setting_cache.get("bot_setting")
+                    if setting is None:
+                        setting = BotSettingRepository(db).get_latest()
+                        setting_cache.put("bot_setting", setting)
                     if setting.auto_start_enabled and setting.auto_start_time and setting.auto_end_time:
                         now_jst = datetime.now(JST)
                         current_minutes = now_jst.hour * 60 + now_jst.minute
@@ -262,32 +266,46 @@ class TradingLoop:
         Raises:
             内部例外はすべて捕捉しログ出力する（サイクルは継続）。
         """
-        bot_setting = BotSettingRepository(db).get_latest()
+        bot_setting = setting_cache.get("bot_setting")
+        if bot_setting is None:
+            bot_setting = BotSettingRepository(db).get_latest()
+            setting_cache.put("bot_setting", bot_setting)
         if not bot_setting.enabled:
             return
 
-        risk_state = RiskStateRepository(db).get_current()
+        risk_state = setting_cache.get("risk_state")
+        if risk_state is None:
+            risk_state = RiskStateRepository(db).get_current()
+            setting_cache.put("risk_state", risk_state)
         if risk_state.emergency_stop_active:
             return
 
-        watchlist = WatchlistRepository(db).get_enabled()
+        watchlist = setting_cache.get("watchlist_enabled")
+        if watchlist is None:
+            watchlist = WatchlistRepository(db).get_enabled()
+            setting_cache.put("watchlist_enabled", watchlist)
         if not watchlist:
             return
 
-        strategies = StrategyConfigRepository(db).get_by_type("sma_crossover")
+        strategies = setting_cache.get("strategies_sma")
+        if strategies is None:
+            strategies = StrategyConfigRepository(db).get_by_type("sma_crossover")
+            setting_cache.put("strategies_sma", strategies)
         enabled = [s for s in strategies if s.enabled]
         if not enabled:
             return
 
         position_repo = PaperPositionRepository(db)
+        positions_all = {p.symbol: p for p in position_repo.get_all()}
         trading_svc = PaperTradingService(db, self.settings)
         signal_svc = SignalService(self.settings)
         risk_svc = RiskService(db, self.settings)
 
         for item in watchlist:
             try:
+                pos = positions_all.get(item.symbol)
                 self._process_symbol(
-                    item.symbol, enabled, position_repo, trading_svc, signal_svc, bot_setting
+                    item.symbol, pos, enabled, trading_svc, signal_svc, bot_setting
                 )
             except Exception:
                 logger.exception("Error processing %s", item.symbol)
@@ -305,29 +323,22 @@ class TradingLoop:
     @staticmethod
     def _process_symbol(
         symbol: str,
+        pos,
         strategies,
-        position_repo,
         trading_svc,
         signal_svc,
         bot_setting=None,
     ) -> None:
         """1銘柄に対して全有効戦略のシグナルを評価し、売買を実行する。
 
-        信用買い・信用売り（空売り）両方に対応。long_enabled/short_enabled で
-        それぞれの方向を個別に無効化できる。
-
         Args:
             symbol: 対象銘柄コード。
+            pos: PaperPosition または None（事前に一括取得したもの）。
             strategies: 有効な StrategyConfig のリスト。
-            position_repo: PaperPositionRepository インスタンス。
             trading_svc: PaperTradingService インスタンス。
             signal_svc: SignalService インスタンス。
             bot_setting: BotSetting（long_enabled/short_enabled チェック用）。
-
-        Raises:
-            内部例外はすべて捕捉しログ出力する（他銘柄の処理は継続）。
         """
-        pos = position_repo.get_by_symbol(symbol)
         has_long = pos is not None and pos.qty > 0
         has_short = pos is not None and pos.qty < 0
 

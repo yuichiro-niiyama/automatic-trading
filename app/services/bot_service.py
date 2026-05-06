@@ -18,6 +18,7 @@ from app.schemas.bot import (
     BotStatusResponse,
 )
 from app.services.audit_service import AuditService
+from app.services.cache_service import setting_cache
 
 
 @dataclass
@@ -182,6 +183,7 @@ class BotService:
             bot_setting.take_profit_pct_short = request.take_profit_pct_short
 
         self.bot_setting_repo.update(bot_setting)
+        setting_cache.invalidate("bot_setting")
         self.audit.log("SETTINGS_UPDATED", "bot_setting", str(bot_setting.id), {
             "max_daily_loss": str(bot_setting.max_daily_loss),
             "stop_loss_pct": str(bot_setting.stop_loss_pct),
