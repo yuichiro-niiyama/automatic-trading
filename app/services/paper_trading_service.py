@@ -212,21 +212,13 @@ class PaperTradingService:
         symbols = list({p.symbol for p in positions})
         price_map: dict[str, float] = {}
         if symbols:
-            quote = self.broker.get_stock_quote(symbols)
-            if quote.status == "ok" and quote.rows:
-                for row in quote.rows:
+            snapshot = self.broker.get_market_snapshot(symbols)
+            if snapshot.status == "ok":
+                for row in snapshot.rows:
                     code = str(row.get("code", ""))
                     last = float(row.get("last_price", 0) or 0)
                     if code and last > 0:
                         price_map[code] = last
-            if not price_map:
-                snapshot = self.broker.get_market_snapshot(symbols)
-                if snapshot.status == "ok":
-                    for row in snapshot.rows:
-                        code = str(row.get("code", ""))
-                        last = float(row.get("last_price", 0) or 0)
-                        if code and last > 0:
-                            price_map[code] = last
 
         pos_responses = [
             PaperPositionResponse(
@@ -636,31 +628,16 @@ class PaperTradingService:
             })
             symbols.append(symbol)
 
-        diag: list[str] = [f"positions={len(pos_list)}"]
-
-        # リアルタイム現在価格を取得（時間外は stock_quote、失敗時は snapshot にフォールバック）
+        # 現在価格を market snapshot から取得
         price_map: dict[str, float] = {}
         if symbols:
-            quote = self.broker.get_stock_quote(symbols)
-            if quote.status == "ok" and quote.rows:
-                for row in quote.rows:
+            snapshot = self.broker.get_market_snapshot(symbols)
+            if snapshot.status == "ok":
+                for row in snapshot.rows:
                     code = str(row.get("code", ""))
                     last = float(row.get("last_price", 0) or 0)
                     if code and last > 0:
                         price_map[code] = last
-            # stock_quote 失敗時は market_snapshot にフォールバック
-            if not price_map:
-                diag.append(f"quote_failed, fallback to snapshot")
-                snapshot = self.broker.get_market_snapshot(symbols)
-                if snapshot.status == "ok":
-                    for row in snapshot.rows:
-                        code = str(row.get("code", ""))
-                        last = float(row.get("last_price", 0) or 0)
-                        if code and last > 0:
-                            price_map[code] = last
-                diag.append(f"snapshot prices={len(price_map)}/{len(symbols)}")
-            else:
-                diag.append(f"quote=ok prices={len(price_map)}/{len(symbols)} symbols={symbols}")
 
         pos_responses: list[PaperPositionResponse] = []
         total_market_value_snapshot = Decimal("0")
@@ -684,22 +661,36 @@ class PaperTradingService:
                 updated_at=datetime.now(timezone.utc),
             ))
 
-        diag.append(f"priced={priced_count}/{len(pos_list)} mktval_snapshot={total_market_value_snapshot}")
-
         available_cash = self._fetch_available_cash()
-        diag.append(f"cash={available_cash}")
-
-        # 時価総額は snapshot ベースの値を使用（取得失敗時は account info からフォールバック）
         if total_market_value_snapshot == 0 and pos_responses:
             total_market_value_snapshot = self._fetch_market_value()
-            diag.append(f"fallback_mktval={total_market_value_snapshot}")
+
+        # 市場セッション判定
+        try:
+            from zoneinfo import ZoneInfo
+            et = datetime.now(ZoneInfo("America/New_York"))
+            hour_min = et.hour * 60 + et.minute
+            if et.weekday() >= 5:
+                session = "休場"
+            elif hour_min < 4 * 60:
+                session = "時間外"
+            elif hour_min < 9 * 60 + 30:
+                session = "プレマーケット"
+            elif hour_min < 16 * 60:
+                session = "通常取引"
+            elif hour_min < 20 * 60:
+                session = "アフターマーケット"
+            else:
+                session = "時間外"
+        except Exception:
+            session = "不明"
 
         now_utc = datetime.now(timezone.utc).strftime("%H:%M:%S")
         return PaperPositionSummaryResponse(
             positions=pos_responses,
             total_market_value=total_market_value_snapshot,
             available_cash=available_cash,
-            message=f"[DIAG {now_utc} UTC] broker_positions={len(broker_resp.positions)} {', '.join(diag)}",
+            message=f"[{session}] [DIAG {now_utc} UTC] broker_pos={len(broker_resp.positions)} pos={len(pos_list)} priced={priced_count}/{len(pos_list)} mktval={total_market_value_snapshot} cash={available_cash}",
         )
 
     # ------------------------------------------------------------------

@@ -140,6 +140,11 @@ class BrokerService:
             sdk = self._load_sdk()
             quote_ctx = sdk.OpenQuoteContext(host=host, port=port)
             try:
+                # 時間外取引のデータも取得できるよう extended_time=True で購読を要求
+                try:
+                    quote_ctx.subscribe(symbols, [sdk.SubType.QUOTE], extended_time=True)
+                except Exception:
+                    pass
                 ret, data = quote_ctx.get_market_snapshot(symbols)
             finally:
                 quote_ctx.close()
@@ -156,44 +161,6 @@ class BrokerService:
 
         rows = self._dataframe_to_rows(data)
         return MarketSnapshotResponse(status="ok", symbols=symbols, rows=rows, message="Market snapshot retrieved.")
-
-    def get_stock_quote(self, symbols: list[str]) -> MarketSnapshotResponse:
-        """指定銘柄のリアルタイム株価を取得する。
-
-        get_market_snapshot と異なり、時間外取引（ETH/pre-market）の
-        最終約定価格も含めた直近の株価を返します。
-
-        Args:
-            symbols: 取得対象の銘柄コード一覧（例: ["US.AAPL"]）。
-
-        Returns:
-            last_price などを含む MarketSnapshotResponse。
-            取得失敗時は status="error"。
-        """
-
-        host = self.settings.moomoo_opend_host
-        port = self.settings.moomoo_opend_port
-
-        try:
-            sdk = self._load_sdk()
-            quote_ctx = sdk.OpenQuoteContext(host=host, port=port)
-            try:
-                ret, data = quote_ctx.get_stock_quote(symbols)
-            finally:
-                quote_ctx.close()
-        except Exception as exc:
-            return MarketSnapshotResponse(
-                status="error",
-                symbols=symbols,
-                rows=[],
-                message=self._build_sdk_error_message("get_stock_quote", exc),
-            )
-
-        if ret != getattr(sdk, "RET_OK", 0):
-            return MarketSnapshotResponse(status="error", symbols=symbols, rows=[], message=str(data))
-
-        rows = self._dataframe_to_rows(data)
-        return MarketSnapshotResponse(status="ok", symbols=symbols, rows=rows, message="Stock quote retrieved.")
 
     def get_account_information(self) -> BrokerAccountResponse:
         """口座一覧と資金情報を取得する。
