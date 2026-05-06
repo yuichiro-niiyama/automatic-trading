@@ -97,8 +97,12 @@ class RiskService:
         # 全ポジションを成行でクローズ
         closed: list[str] = []
         positions = self.position_repo.get_all()
+        symbols = list({p.symbol for p in positions})
+        price_map: dict[str, float] = {}
+        if symbols:
+            price_map = self.broker.get_current_prices(symbols)
         for pos in positions:
-            current_price, _, _ = self._fetch_prices(pos.symbol)
+            current_price = price_map.get(pos.symbol, 0.0)
             if current_price <= 0:
                 continue
             order = self._create_close_order(pos, current_price)
@@ -218,11 +222,16 @@ class RiskService:
         stop_loss_hits: list[dict[str, object]] = []
         take_profit_hits: list[dict[str, object]] = []
 
-        for pos in positions:
-            if pos.qty == 0:
-                continue
+        # 全銘柄の現在価格を一括取得（ポジションごとに OpenD 接続を開閉しない）
+        active_positions = [p for p in positions if p.qty != 0]
+        symbols = list({p.symbol for p in active_positions})
+        price_map: dict[str, float] = {}
+        if symbols:
+            price_map = self.broker.get_current_prices(symbols)
 
-            current_price, _, _ = self._fetch_prices(pos.symbol)
+        for pos in active_positions:
+
+            current_price = price_map.get(pos.symbol, 0.0)
             if current_price <= 0:
                 continue
 
@@ -379,10 +388,13 @@ class RiskService:
 
         positions = self.position_repo.get_all()
         holdings_value = Decimal("0")
-        for p in positions:
-            if p.qty <= 0:
-                continue
-            price, _, _ = self._fetch_prices(p.symbol)
+        active_long = [p for p in positions if p.qty > 0]
+        symbols = list({p.symbol for p in active_long})
+        price_map: dict[str, float] = {}
+        if symbols:
+            price_map = self.broker.get_current_prices(symbols)
+        for p in active_long:
+            price = price_map.get(p.symbol, 0.0)
             if price > 0:
                 holdings_value += Decimal(str(price)) * p.qty
         return cash + holdings_value
@@ -422,21 +434,6 @@ class RiskService:
             if o.filled_price is not None and o.price is not None:
                 pl += (o.filled_price - o.price) * o.filled_qty
         return pl
-
-    def _fetch_prices(self, symbol: str) -> tuple[float, float | None, float | None]:
-        """BrokerService から指定銘柄の現在価格を取得する。
-
-        get_stock_quote を使い、市場セッションに応じた最適な価格を返す。
-
-        Args:
-            symbol: 銘柄コード。
-
-        Returns:
-            (current_price, bid_price, ask_price) のタプル。
-        """
-        prices = self.broker.get_current_prices([symbol])
-        current = prices.get(symbol, 0.0)
-        return current, None, None
 
     def _create_close_order(self, pos: PaperPosition, current_price: float) -> Order:
         """ポジション決済の成行注文を moomoo 経由で発行する。
