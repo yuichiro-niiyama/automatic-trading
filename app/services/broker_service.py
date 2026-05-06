@@ -197,7 +197,7 @@ class BrokerService:
             return {}
 
         cache_key = f"prices:{','.join(sorted(symbols))}"
-        cached = market_data_cache.get(cache_key, ttl=5.0)
+        cached = market_data_cache.get(cache_key, ttl=3.0)
         if cached is not None:
             return cached
 
@@ -617,10 +617,13 @@ class BrokerService:
             ローソク足データを含む MarketCandlesResponse。
             取得失敗時は status="error"。
         """
+        from datetime import date
+
         from app.services.cache_service import market_data_cache
 
-        cache_key = f"candles:{symbol}:{ktype}:{count}"
-        ttl = 21600.0 if ktype == "K_DAY" else 300.0  # K_DAY=6時間, その他=5分
+        day_suffix = f":{date.today().isoformat()}" if ktype == "K_DAY" else ""
+        cache_key = f"candles:{symbol}:{ktype}:{count}{day_suffix}"
+        ttl = 3600.0 if ktype == "K_DAY" else 60.0  # K_DAY=1時間(日付キー付), その他=1分
         cached = market_data_cache.get(cache_key, ttl=ttl)
         if cached is not None:
             return cached
@@ -689,22 +692,26 @@ class BrokerService:
         Returns:
             各リクエストに対応する MarketCandlesResponse のリスト（順序保持）。
         """
+        from datetime import date
+
         from app.services.cache_service import market_data_cache
 
         if not requests:
             return []
 
+        today_str = date.today().isoformat()
         # キャッシュを先にチェックし、未取得のみを収集
         results: list[MarketCandlesResponse | None] = [None] * len(requests)
-        uncached: list[tuple[int, str, str, int, float]] = []  # (idx, symbol, ktype, count, ttl)
+        uncached: list[tuple[int, str, str, int, str, float]] = []  # (idx, symbol, ktype, count, cache_key, ttl)
         for i, (symbol, ktype, count) in enumerate(requests):
-            cache_key = f"candles:{symbol}:{ktype}:{count}"
-            ttl = 21600.0 if ktype == "K_DAY" else 300.0
+            day_suffix = f":{today_str}" if ktype == "K_DAY" else ""
+            cache_key = f"candles:{symbol}:{ktype}:{count}{day_suffix}"
+            ttl = 3600.0 if ktype == "K_DAY" else 60.0  # K_DAY=1時間(日付キー付), その他=1分
             cached = market_data_cache.get(cache_key, ttl=ttl)
             if cached is not None:
                 results[i] = cached
             else:
-                uncached.append((i, symbol, ktype, count, ttl))
+                uncached.append((i, symbol, ktype, count, cache_key, ttl))
 
         if not uncached:
             return [r for r in results if r is not None]  # type: ignore[return-value]
@@ -716,8 +723,7 @@ class BrokerService:
                 port=self.settings.moomoo_opend_port,
             )
             try:
-                for idx, symbol, ktype, count, ttl in uncached:
-                    cache_key = f"candles:{symbol}:{ktype}:{count}"
+                for idx, symbol, ktype, count, cache_key, ttl in uncached:
                     try:
                         ret_payload = quote_ctx.request_history_kline(
                             code=symbol,
