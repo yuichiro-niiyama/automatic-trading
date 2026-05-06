@@ -845,6 +845,7 @@ class BrokerService:
                     trd_side=trd_side,
                     order_type=otype,
                     trd_env=trd_env,
+                    session=sdk.Session.ALL,
                 )
             finally:
                 trade_ctx.close()
