@@ -212,10 +212,10 @@ class PaperTradingService:
         symbols = list({p.symbol for p in positions})
         price_map: dict[str, float] = {}
         if symbols:
-            snapshot = BrokerService(self.settings).get_market_snapshot(symbols)
+            snapshot = self.broker.get_market_snapshot(symbols)
             if snapshot.status == "ok":
                 for row in snapshot.rows:
-                    code = row.get("code", "")
+                    code = str(row.get("code", ""))
                     last = float(row.get("last_price", 0) or 0)
                     if code and last > 0:
                         price_map[code] = last
@@ -628,19 +628,25 @@ class PaperTradingService:
             })
             symbols.append(symbol)
 
+        diag: list[str] = [f"positions={len(pos_list)}"]
+
         # リアルタイム現在価格を market snapshot から取得
         price_map: dict[str, float] = {}
         if symbols:
-            snapshot = BrokerService(self.settings).get_market_snapshot(symbols)
+            snapshot = self.broker.get_market_snapshot(symbols)
             if snapshot.status == "ok":
                 for row in snapshot.rows:
                     code = str(row.get("code", ""))
                     last = float(row.get("last_price", 0) or 0)
                     if code and last > 0:
                         price_map[code] = last
+                diag.append(f"snapshot=ok prices={len(price_map)}/{len(symbols)} symbols={symbols}")
+            else:
+                diag.append(f"snapshot=FAILED status={snapshot.status} msg={snapshot.message}")
 
         pos_responses: list[PaperPositionResponse] = []
         total_market_value_snapshot = Decimal("0")
+        priced_count = 0
         for p in pos_list:
             sym = p["symbol"]
             realtime_price = price_map.get(sym)
@@ -648,6 +654,7 @@ class PaperTradingService:
             market_value = current_price * p["qty"] if current_price else None
             if market_value:
                 total_market_value_snapshot += market_value
+                priced_count += 1
             pos_uuid = uuid.uuid5(uuid.NAMESPACE_OID, sym)
             pos_responses.append(PaperPositionResponse(
                 id=pos_uuid,
@@ -659,16 +666,22 @@ class PaperTradingService:
                 updated_at=datetime.now(timezone.utc),
             ))
 
+        diag.append(f"priced={priced_count}/{len(pos_list)} mktval_snapshot={total_market_value_snapshot}")
+
         available_cash = self._fetch_available_cash()
+        diag.append(f"cash={available_cash}")
+
         # 時価総額は snapshot ベースの値を使用（取得失敗時は account info からフォールバック）
         if total_market_value_snapshot == 0 and pos_responses:
             total_market_value_snapshot = self._fetch_market_value()
+            diag.append(f"fallback_mktval={total_market_value_snapshot}")
 
+        now_utc = datetime.now(timezone.utc).strftime("%H:%M:%S")
         return PaperPositionSummaryResponse(
             positions=pos_responses,
             total_market_value=total_market_value_snapshot,
             available_cash=available_cash,
-            message="Broker-sourced positions with real-time prices.",
+            message=f"[DIAG {now_utc} UTC] broker_positions={len(broker_resp.positions)} {', '.join(diag)}",
         )
 
     # ------------------------------------------------------------------
@@ -806,7 +819,7 @@ class PaperTradingService:
             (current_price, bid_price, ask_price) のタプル。
             取得失敗時は (0.0, None, None)。
         """
-        snapshot = BrokerService(self.settings).get_market_snapshot([symbol])
+        snapshot = self.broker.get_market_snapshot([symbol])
         if snapshot.status != "ok" or not snapshot.rows:
             return 0.0, None, None
         row = snapshot.rows[0]
@@ -821,7 +834,7 @@ class PaperTradingService:
         Returns:
             利用可能資金。取得失敗時は 0.0。
         """
-        account = BrokerService(self.settings).get_account_information()
+        account = self.broker.get_account_information()
         if account.status == "ok" and account.funds:
             return float(account.funds[0].get("cash", 0) or 0)
         return 0.0
@@ -832,7 +845,7 @@ class PaperTradingService:
         Returns:
             時価総額。取得失敗時は Decimal("0")。
         """
-        account = BrokerService(self.settings).get_account_information()
+        account = self.broker.get_account_information()
         if account.status == "ok" and account.funds:
             return Decimal(str(account.funds[0].get("market_val", 0) or 0))
         return Decimal("0")

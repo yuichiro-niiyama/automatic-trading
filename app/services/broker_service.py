@@ -142,7 +142,6 @@ class BrokerService:
             try:
                 ret, data = quote_ctx.get_market_snapshot(symbols)
             finally:
-                # スナップショット取得だけでも SDK 接続は明示的に閉じる。
                 quote_ctx.close()
         except Exception as exc:
             return MarketSnapshotResponse(
