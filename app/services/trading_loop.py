@@ -293,10 +293,10 @@ class TradingLoop:
         if not watchlist:
             return
 
-        strategies = setting_cache.get("strategies_sma")
+        strategies = setting_cache.get("strategies_enabled")
         if strategies is None:
-            strategies = StrategyConfigRepository(db).get_by_type("sma_crossover")
-            setting_cache.put("strategies_sma", strategies)
+            strategies = StrategyConfigRepository(db).get_enabled()
+            setting_cache.put("strategies_enabled", strategies)
         enabled = [s for s in strategies if s.enabled]
         if not enabled:
             return
