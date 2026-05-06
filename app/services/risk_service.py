@@ -251,7 +251,7 @@ class RiskService:
                 pos_type = "short"
 
             if sl_pct > 0 and change_pct <= -sl_pct:
-                self._create_close_order(pos, current_price)
+                self._create_close_order(pos, current_price, f"Stop Loss ({round(change_pct, 1)}%)")
                 stop_loss_hits.append({
                     "symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type,
                     "cost": float(pos.avg_cost_price), "current": current_price,
@@ -267,7 +267,7 @@ class RiskService:
                     {"symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type, "price": current_price},
                 )
             elif tp_pct > 0 and change_pct >= tp_pct:
-                self._create_close_order(pos, current_price)
+                self._create_close_order(pos, current_price, f"Take Profit (+{round(change_pct, 1)}%)")
                 take_profit_hits.append({
                     "symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type,
                     "cost": float(pos.avg_cost_price), "current": current_price,
@@ -435,7 +435,7 @@ class RiskService:
                 pl += (o.filled_price - o.price) * o.filled_qty
         return pl
 
-    def _create_close_order(self, pos: PaperPosition, current_price: float) -> Order:
+    def _create_close_order(self, pos: PaperPosition, current_price: float, label: str = "Risk Close") -> Order:
         """ポジション決済の成行注文を moomoo 経由で発行する。
 
         買いポジション（qty>0）は SELL、空売り（qty<0）は BUY で決済する。
@@ -443,6 +443,7 @@ class RiskService:
         Args:
             pos: 決済する PaperPosition。
             current_price: 現在価格。
+            label: 注文の戦略名として記録されるラベル。
 
         Returns:
             作成された Order。
@@ -470,6 +471,7 @@ class RiskService:
                 qty=qty,
                 price=pos.avg_cost_price,
                 trading_mode=self.trading_mode,
+                strategy_name=label,
                 status="REJECTED",
                 message=f"Broker rejected: {result['message']}",
             )
@@ -484,6 +486,7 @@ class RiskService:
             price=pos.avg_cost_price,
             broker_order_id=result["broker_order_id"],
             trading_mode=self.trading_mode,
+            strategy_name=label,
             status="PENDING",
             message="Risk management close.",
         )
