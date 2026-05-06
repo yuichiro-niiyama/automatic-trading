@@ -426,20 +426,17 @@ class RiskService:
     def _fetch_prices(self, symbol: str) -> tuple[float, float | None, float | None]:
         """BrokerService から指定銘柄の現在価格を取得する。
 
+        get_stock_quote を使い、市場セッションに応じた最適な価格を返す。
+
         Args:
             symbol: 銘柄コード。
 
         Returns:
             (current_price, bid_price, ask_price) のタプル。
         """
-        snapshot = BrokerService(self.settings).get_market_snapshot([symbol])
-        if snapshot.status != "ok" or not snapshot.rows:
-            return 0.0, None, None
-        row = snapshot.rows[0]
-        current = float(row.get("last_price", 0) or 0)
-        bid = float(row.get("bid_price", 0) or 0) or None
-        ask = float(row.get("ask_price", 0) or 0) or None
-        return current, bid, ask
+        prices = self.broker.get_current_prices([symbol])
+        current = prices.get(symbol, 0.0)
+        return current, None, None
 
     def _create_close_order(self, pos: PaperPosition, current_price: float) -> Order:
         """ポジション決済の成行注文を moomoo 経由で発行する。

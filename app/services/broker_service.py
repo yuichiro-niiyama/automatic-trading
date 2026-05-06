@@ -170,6 +170,57 @@ class BrokerService:
         rows = self._dataframe_to_rows(data)
         return MarketSnapshotResponse(status="ok", symbols=symbols, rows=rows, message="Market snapshot retrieved.")
 
+    def get_current_prices(self, symbols: list[str]) -> dict[str, float]:
+        """全セッション（24時間）で現在価格を取得する。
+
+        subscribe(TICKER, extended_time=True) + get_rt_ticker を使い、
+        プレマーケット・通常取引・アフターマーケット・時間外のすべてで
+        最新の約定価格を返す。moomoo アプリと同等のデータソース。
+
+        moomoo SDK 仕様:
+        - get_market_snapshot の last_price は RTH のみ更新
+        - get_stock_quote の last_price も RTH のみ
+        - 時間外は TICKER 購読 + get_rt_ticker が必要（extended_time=True が有効）
+
+        Args:
+            symbols: 取得対象の銘柄コード一覧。
+
+        Returns:
+            銘柄コードをキーとする現在価格の辞書。取得失敗時は空辞書。
+        """
+        import time
+
+        if not symbols:
+            return {}
+
+        try:
+            sdk = self._load_sdk()
+            quote_ctx = sdk.OpenQuoteContext(
+                host=self.settings.moomoo_opend_host,
+                port=self.settings.moomoo_opend_port,
+            )
+            try:
+                # TICKER + extended_time=True で全セッションのリアルタイムデータを購読
+                quote_ctx.subscribe(symbols, [sdk.SubType.TICKER], extended_time=True)
+                time.sleep(0.3)
+
+                result: dict[str, float] = {}
+                for sym in symbols:
+                    try:
+                        ret, data = quote_ctx.get_rt_ticker(sym, num=1)
+                        if ret == 0 and data is not None and len(data) > 0:
+                            price = float(data.iloc[0].get("price", 0) or 0)
+                            if price > 0:
+                                result[sym] = price
+                    except Exception:
+                        continue
+            finally:
+                quote_ctx.close()
+        except Exception:
+            return {}
+
+        return result
+
     def get_account_information(self) -> BrokerAccountResponse:
         """口座一覧と資金情報を取得する。
 

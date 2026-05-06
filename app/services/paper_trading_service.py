@@ -213,15 +213,7 @@ class PaperTradingService:
         positions = self.position_repo.get_all()
 
         symbols = list({p.symbol for p in positions})
-        price_map: dict[str, float] = {}
-        if symbols:
-            snapshot = self.broker.get_market_snapshot(symbols)
-            if snapshot.status == "ok":
-                for row in snapshot.rows:
-                    code = str(row.get("code", ""))
-                    last = float(row.get("last_price", 0) or 0)
-                    if code and last > 0:
-                        price_map[code] = last
+        price_map = self.broker.get_current_prices(symbols) if symbols else {}
 
         pos_responses = [
             PaperPositionResponse(
@@ -602,7 +594,7 @@ class PaperTradingService:
         """moomoo から直接ポジションを取得する（ローカルDB不使用）。
 
         ポジションの数量・取得単価は moomoo の position_list_query を正とし、
-        現在価格・時価評価額は get_market_snapshot でリアルタイム取得する。
+        現在価格・時価評価額は get_stock_quote で全セッション対応でリアルタイム取得する。
 
         Returns:
             ブローカーソースの PaperPositionSummaryResponse。
@@ -633,16 +625,8 @@ class PaperTradingService:
             })
             symbols.append(symbol)
 
-        # 現在価格を market snapshot から取得
-        price_map: dict[str, float] = {}
-        if symbols:
-            snapshot = self.broker.get_market_snapshot(symbols)
-            if snapshot.status == "ok":
-                for row in snapshot.rows:
-                    code = str(row.get("code", ""))
-                    last = float(row.get("last_price", 0) or 0)
-                    if code and last > 0:
-                        price_map[code] = last
+        # 現在価格を get_stock_quote から取得（全セッション対応）
+        price_map = self.broker.get_current_prices(symbols) if symbols else {}
 
         pos_responses: list[PaperPositionResponse] = []
         total_market_value_snapshot = Decimal("0")
@@ -824,7 +808,10 @@ class PaperTradingService:
         self.order_repo.update(order)
 
     def _fetch_prices(self, symbol: str) -> tuple[float, float | None, float | None]:
-        """BrokerService から指定銘柄の現在価格・bid・ask を取得する。
+        """BrokerService から指定銘柄の現在価格を取得する。
+
+        get_stock_quote を使い、市場セッション（通常・プレマーケット・アフター）に
+        応じた最適な価格を返す。
 
         Args:
             symbol: 銘柄コード。
@@ -833,14 +820,9 @@ class PaperTradingService:
             (current_price, bid_price, ask_price) のタプル。
             取得失敗時は (0.0, None, None)。
         """
-        snapshot = self.broker.get_market_snapshot([symbol])
-        if snapshot.status != "ok" or not snapshot.rows:
-            return 0.0, None, None
-        row = snapshot.rows[0]
-        current = float(row.get("last_price", 0) or 0)
-        bid = float(row.get("bid_price", 0) or 0) or None
-        ask = float(row.get("ask_price", 0) or 0) or None
-        return current, bid, ask
+        prices = self.broker.get_current_prices([symbol])
+        current = prices.get(symbol, 0.0)
+        return current, None, None
 
     def _fetch_available_cash(self) -> float:
         """BrokerService から口座の利用可能資金を取得する。

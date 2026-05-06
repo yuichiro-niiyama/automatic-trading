@@ -327,11 +327,7 @@ class PnlService:
             return Decimal("0")
 
         symbols = [p.symbol for p in positions]
-        snapshot = BrokerService(self.settings).get_market_snapshot(symbols)
-        price_map: dict[str, float] = {}
-        if snapshot.status == "ok":
-            for row in snapshot.rows:
-                price_map[str(row.get("symbol", ""))] = float(row.get("last_price", 0) or 0)
+        price_map = BrokerService(self.settings).get_current_prices(symbols)
 
         pl = Decimal("0")
         for pos in positions:
