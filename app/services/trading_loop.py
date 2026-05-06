@@ -155,7 +155,13 @@ class TradingLoop:
                             after_session = current_minutes >= end_minutes
                         else:
                             in_session = current_minutes >= start_minutes or current_minutes < end_minutes
-                            after_session = end_minutes <= current_minutes < start_minutes
+                            # オーバーナイト: ギャップ中央より後なら「セッション終了後」、
+                            # 中央より前なら「セッション開始待ち」と判定する
+                            gap_mid = (end_minutes + start_minutes) / 2
+                            if end_minutes <= current_minutes < start_minutes:
+                                after_session = current_minutes < gap_mid
+                            else:
+                                after_session = False
 
                         if in_session:
                             # 取引時間帯: ループが停止していれば開始
