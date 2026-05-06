@@ -318,14 +318,17 @@ class TradingLoop:
             short_ok = bot_setting is None or bot_setting.short_enabled
             for st in enabled:
                 qty = st.parameters.get("qty", 10)
-                ktype = st.parameters.get("ktype", "K_DAY")
-                eval_requests.append({
+                ktype = st.parameters.get("ktype", "K_5M")
+                strategy_type = st.strategy_type
+                req: dict = {
                     "symbol": item.symbol,
                     "strategy_name": st.name,
-                    "short_window": st.parameters.get("short_window", 5),
-                    "long_window": st.parameters.get("long_window", 20),
+                    "strategy_type": strategy_type,
                     "ktype": ktype,
-                })
+                }
+                # 戦略パラメータをすべて伝播
+                req.update(st.parameters)
+                eval_requests.append(req)
                 eval_targets.append({
                     "symbol": item.symbol, "pos": pos,
                     "has_long": has_long, "has_short": has_short,
