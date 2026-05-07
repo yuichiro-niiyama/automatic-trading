@@ -13,7 +13,7 @@ GET /api/health
 
 **環境選択**: `/api/broker/status` と `/api/broker/connection` を除く全 Broker API は `bot_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境に接続する。`trading_mode` パラメータは env var より優先される。
 
-**注文セッション**: 全注文は `session=Session.ALL` で発行され、プレマーケット・立会・アフターマーケットの全セッションで有効。
+**注文セッション**: 注文セッションは `trading_mode` と口座能力に応じて決定される。live は既定で `Session.ALL`、paper は既定でセッション未指定（RTH相当）。US margin paper 口座（`sim_acc_type=STOCK_AND_OPTION`）かつ ETH 条件時のみ `session=ETH` を利用する。
 
 GET /api/broker/status
 
@@ -190,12 +190,15 @@ GET /api/signals/evaluate
 
 **環境選択**: 全 paper-trade API は `bot_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境を使用する。paper モードでも moomoo OpenD の SIMULATE 環境経由で注文が執行される（ローカル完結ではない）。
 
-**注文セッション**: 全注文（シグナル売買・損切利確とも）は `session=Session.ALL` で発行され、プレマーケット・立会・アフターマーケットの全セッションで約定可能。
+**注文セッション**:
+- live: 既定で `session=Session.ALL`。
+- paper: 既定はセッション未指定（RTH相当）。
+- ただし US margin paper 口座（`sim_acc_type=STOCK_AND_OPTION`）で ETH が許可される場合、シグナル売買・損切利確ともに `session=ETH` + `NORMAL` 注文で発行する。
 
 POST /api/paper/orders
 
 - 模擬注文を発行し、バリデーションと約定シミュレーションを一括実行する。
-- Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), `qty`, `limit_price` (LIMIT時必須), `confirmed`（live モード時に true 必須）, `idempotency_key`（重複発注防止用の冪等性キー）。
+- Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), `qty`, `limit_price` (LIMIT時必須), `session`（任意, `RTH/ETH/ALL/NONE`）, `confirmed`（live モード時に true 必須）, `idempotency_key`（重複発注防止用の冪等性キー）。
 - live モード時、`confirmed: false` では発注されず `CONFIRMATION_REQUIRED` が返る。
 - paper モードでは `confirmed` は無視される。
 - `idempotency_key` を指定すると同一キーの重複発注が防止される（既存注文が返る）。
@@ -225,6 +228,7 @@ GET /api/paper/positions
 - 保有中の全ポジションと資金サマリを返す。
 - **デフォルトは moomoo から直接取得し、moomooアプリと同一の値を表示する。**
 - クエリ: `source`（`broker`=デフォルト、moomoo直接取得。`local`=DB+現在価格）。
+- `positions` は `symbol` 昇順で返す。
 - 各ポジション: `id`, `symbol`, `qty`（正=買い/負=空売り）, `avg_cost_price`, `current_price`（moomoo nominal_price）, `market_value`（時価評価額）, `unrealized_pl`（評価損益）, `pl_ratio`（評価損益率）, `today_pl_val`（本日損益）, `pending_qty`（未約定数量）, `updated_at`。
 - レスポンス: `positions[]`, `total_market_value`, `available_cash`（預り金）, `total_assets`（資産総額）, `account_market_val`（口座時価評価額）, `account_unrealized_pl`（口座評価損益）, `message`。
 

@@ -484,7 +484,15 @@ class RiskService:
         ).count() > 0
 
     def _has_recent_rejected_close(self, symbol: str, cooldown_seconds: int = 120) -> bool:
-        """直近で同銘柄の REJECTED 決済注文があるかを返す（通知スパム抑止）。"""
+        """直近で同銘柄の REJECTED 決済注文があるかを返す（通知スパム抑止）。
+
+        Args:
+            symbol: 確認する銘柄コード。
+            cooldown_seconds: REJECTED 判定のクールダウン秒数。
+
+        Returns:
+            クールダウン期間内の REJECTED 決済注文があれば True。
+        """
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=cooldown_seconds)
         return self.db.query(Order).filter(
             Order.symbol == symbol,
@@ -620,7 +628,11 @@ class RiskService:
 
     @staticmethod
     def _is_eth_session_now() -> bool:
-        """現在が米国拡張時間（ETH: 4:00-9:30 / 16:00-20:00 ET）かを返す。"""
+        """現在が米国拡張時間（ETH: 4:00-9:30 / 16:00-20:00 ET）かを返す。
+
+        Returns:
+            ETH セッション中であれば True。
+        """
         from zoneinfo import ZoneInfo
 
         et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))

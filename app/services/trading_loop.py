@@ -478,6 +478,7 @@ class TradingLoop:
             long_ok: 信用買いが許可されているか。
             short_ok: 信用売りが許可されているか。
             trading_svc: PaperTradingService インスタンス。
+            paper_eth_mode: paper かつ ETH 取引許可モードか。
         """
         now = datetime.now(timezone.utc)
         minute_key = now.strftime("%Y%m%d%H%M")

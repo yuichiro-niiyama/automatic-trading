@@ -651,7 +651,7 @@ class PaperTradingService:
             local = self.order_repo.find_by_broker_order_id(broker_order_id)
             if local is None:
                 session = str(bo.get("session", ""))
-                session_label = self._session_label(session, create_time_str)
+                session_label = self._session_label(session)
                 # moomoo の実約定価格を price に設定（BUY=買付原価、SELL=決済時の原価は後で補完）
                 order_price = Decimal(str(dealt_avg)) if dealt_avg > 0 and side == "BUY" else None
                 order = Order(
@@ -881,7 +881,7 @@ class PaperTradingService:
             order_uuid = local.id if local else uuid.uuid5(uuid.NAMESPACE_OID, broker_order_id)
 
             session = str(bo.get("session", ""))
-            session_label = self._session_label(session, create_time_str)
+            session_label = self._session_label(session)
             results.append(PaperOrderResponse(
                 id=order_uuid,
                 symbol=symbol,
@@ -906,10 +906,16 @@ class PaperTradingService:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _session_label(session: str, create_time_str: str | None = None) -> str:
+    def _session_label(session: str) -> str:
         """注文セッションを表示ラベルへ変換する。
 
         moomoo 表示に合わせ、ETH は「立会+市場前•後」として扱う。
+
+        Args:
+            session: moomoo のセッション値（RTH/ETH/ALL/NONE）。
+
+        Returns:
+            UI 表示用のセッションラベル。
         """
         normalized = (session or "").upper()
         if normalized == "RTH":

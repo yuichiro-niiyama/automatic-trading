@@ -963,6 +963,9 @@ class BrokerService:
     def supports_us_margin_paper_eth(self, accounts: list[dict[str, Any]] | None = None) -> bool:
         """US margin paper 口座で ETH（プレ/アフター）取引が可能かを返す。
 
+        Args:
+            accounts: 事前取得済み口座一覧。未指定時は get_account_information() で取得。
+
         Returns:
             SIMULATE かつ sim_acc_type=STOCK_AND_OPTION かつ US 権限ありなら True。
         """
@@ -1016,9 +1019,6 @@ class BrokerService:
             broker_order_id: moomoo 側の注文 ID
             message: 補足メッセージ
         """
-        host = self.settings.moomoo_opend_host
-        port = self.settings.moomoo_opend_port
-
         try:
             sdk = self._load_sdk()
             trade_ctx = self._create_security_trade_context(sdk)
@@ -1072,9 +1072,6 @@ class BrokerService:
             status: ok / error
             message: 補足メッセージ
         """
-        host = self.settings.moomoo_opend_host
-        port = self.settings.moomoo_opend_port
-
         try:
             sdk = self._load_sdk()
             trade_ctx = self._create_security_trade_context(sdk)
