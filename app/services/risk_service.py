@@ -50,6 +50,7 @@ class RuntimeRiskSnapshot:
 
     broker_positions: list[dict] | None = None
     total_assets: Decimal | None = None
+    excluded_symbols: set[str] | None = None
 
 
 class RiskService:
@@ -270,10 +271,15 @@ class RiskService:
         sl_short = float(bot_setting.stop_loss_pct_short) if bot_setting else 0.0
 
         positions = self._fetch_broker_positions()  # moomoo 直参照（nominal_price 含む）
+        excluded_symbols = self.runtime_snapshot.excluded_symbols if self.runtime_snapshot else None
+        if excluded_symbols is None:
+            excluded_symbols = self.position_repo.get_auto_trade_disabled_symbols()
         stop_loss_hits: list[dict[str, object]] = []
         take_profit_hits: list[dict[str, object]] = []
 
         for pos in positions:
+            if excluded_symbols and pos.symbol in excluded_symbols:
+                continue
 
             # moomoo の nominal_price を現在価格として使用
             current_price = pos.nominal_price

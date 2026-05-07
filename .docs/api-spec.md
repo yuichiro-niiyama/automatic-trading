@@ -229,8 +229,15 @@ GET /api/paper/positions
 - **デフォルトは moomoo から直接取得し、moomooアプリと同一の値を表示する。**
 - クエリ: `source`（`broker`=デフォルト、moomoo直接取得。`local`=DB+現在価格）。
 - `positions` は `symbol` 昇順で返す。
-- 各ポジション: `id`, `symbol`, `qty`（正=買い/負=空売り）, `avg_cost_price`, `current_price`（moomoo nominal_price）, `market_value`（時価評価額）, `unrealized_pl`（評価損益）, `pl_ratio`（評価損益率）, `today_pl_val`（本日損益）, `pending_qty`（未約定数量）, `updated_at`。
+- 各ポジション: `id`, `symbol`, `qty`（正=買い/負=空売り）, `avg_cost_price`, `current_price`（moomoo nominal_price）, `market_value`（時価評価額）, `unrealized_pl`（評価損益）, `pl_ratio`（評価損益率）, `today_pl_val`（本日損益）, `pending_qty`（未約定数量）, `auto_trade_enabled`（自動売買対象フラグ）, `updated_at`。
 - レスポンス: `positions[]`, `total_market_value`, `available_cash`（預り金）, `total_assets`（資産総額）, `account_market_val`（口座時価評価額）, `account_unrealized_pl`（口座評価損益）, `message`。
+
+PATCH /api/paper/positions/{symbol}/auto-trade
+
+- 指定銘柄の自動売買対象フラグを更新する。
+- Body: `auto_trade_enabled`（true=自動売買対象、false=自動売買対象外）。
+- `false` の銘柄は、取引ループの自動発注および自動損切/利確の対象外となる。
+- レスポンス: `symbol`, `auto_trade_enabled`, `message`。
 
 POST /api/paper/sync-positions
 

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from app.core.config import Settings, get_settings
 from app.core.database import SessionLocal
 from app.repositories.bot_setting_repository import BotSettingRepository
+from app.repositories.paper_position_repository import PaperPositionRepository
 from app.repositories.risk_state_repository import RiskStateRepository
 from app.repositories.strategy_config_repository import StrategyConfigRepository
 from app.repositories.watchlist_repository import WatchlistRepository
@@ -346,6 +347,10 @@ class TradingLoop:
                 nominal_price = float(bp.get("nominal_price", 0) or 0)
                 if sym and nominal_price > 0:
                     price_by_symbol[sym] = nominal_price
+        excluded_symbols = PaperPositionRepository(
+            db,
+            trading_mode=bot_setting.trading_mode,
+        ).get_auto_trade_disabled_symbols()
 
         available_cash: float | None = None
         total_assets_decimal = None
@@ -376,6 +381,7 @@ class TradingLoop:
         risk_snapshot = RuntimeRiskSnapshot(
             broker_positions=broker_positions_rows,
             total_assets=total_assets_decimal,
+            excluded_symbols=excluded_symbols,
         )
         risk_svc = RiskService(db, self.settings, broker=broker, runtime_snapshot=risk_snapshot)
         trading_snapshot = PaperTradingService.RuntimeTradingSnapshot(
@@ -395,6 +401,8 @@ class TradingLoop:
         eval_requests: list[dict] = []
         eval_targets: list[dict] = []
         for item in watchlist:
+            if item.symbol in excluded_symbols:
+                continue
             pos = positions_all.get(item.symbol)
             has_long = pos is not None and pos.qty > 0
             has_short = pos is not None and pos.qty < 0
@@ -442,7 +450,8 @@ class TradingLoop:
                 except Exception:
                     logger.exception("Error processing signal for %s", tgt.get("symbol", "?"))
 
-        if positions_all:
+        managed_positions = [s for s in positions_all if s not in excluded_symbols]
+        if managed_positions:
             try:
                 risk_svc.evaluate_positions()
             except Exception:

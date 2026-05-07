@@ -2,7 +2,7 @@ import uuid
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
@@ -11,6 +11,8 @@ from app.schemas.order import CancelOrderResponse, PaperOrderRequest, PaperOrder
 from app.schemas.position import (
     OrderSyncResponse,
     PaperPositionSummaryResponse,
+    PositionAutoTradeToggleRequest,
+    PositionAutoTradeToggleResponse,
     PositionSyncResponse,
 )
 from app.services.paper_trading_service import PaperTradingService
@@ -89,6 +91,31 @@ def list_paper_positions(
 ) -> PaperPositionSummaryResponse:
     """模擬ポジション一覧と資金サマリを取得する。"""
     return PaperTradingService(db, settings).get_positions(source=source)
+
+
+@router.patch(
+    "/positions/{symbol}/auto-trade",
+    response_model=PositionAutoTradeToggleResponse,
+    summary="自動売買対象フラグを更新",
+    description=(
+        "指定銘柄を自動売買対象に含めるかを更新します。"
+        "false にすると、取引ループの自動発注および自動損切/利確の対象外になります。"
+    ),
+)
+def set_position_auto_trade(
+    symbol: Annotated[str, Path(description="対象銘柄コード。", examples=["US.AAPL"])],
+    body: Annotated[
+        PositionAutoTradeToggleRequest,
+        Body(description="自動売買対象フラグの更新内容。"),
+    ],
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> PositionAutoTradeToggleResponse:
+    """指定銘柄の自動売買対象フラグを更新する。"""
+    return PaperTradingService(db, settings).set_position_auto_trade(
+        symbol=symbol,
+        enabled=body.auto_trade_enabled,
+    )
 
 
 # ------------------------------------------------------------------

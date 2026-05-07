@@ -17,6 +17,7 @@ from app.schemas.order import CancelOrderResponse, PaperOrderRequest, PaperOrder
 from app.schemas.position import (
     OrderSyncItem,
     OrderSyncResponse,
+    PositionAutoTradeToggleResponse,
     PaperPositionResponse,
     PaperPositionSummaryResponse,
     PositionSyncItem,
@@ -276,6 +277,7 @@ class PaperTradingService:
                 unrealized_pl=unrealized_pl,
                 pl_ratio=pl_ratio,
                 pending_qty=pending,
+                auto_trade_enabled=bool(getattr(p, "auto_trade_enabled", True)),
             ))
 
         # 口座情報（cash + 口座レベルの値を取得）
@@ -612,6 +614,24 @@ class PaperTradingService:
         broker_resp = self.broker.get_orders(history=False)
         return self._sync_orders_from_broker(broker_resp)
 
+    def set_position_auto_trade(self, symbol: str, enabled: bool) -> PositionAutoTradeToggleResponse:
+        """指定銘柄の自動売買対象フラグを更新する。
+
+        Args:
+            symbol: 対象銘柄コード。
+            enabled: 自動売買対象に含める場合は True。
+
+        Returns:
+            更新結果。
+        """
+        normalized_symbol = (symbol or "").strip().upper()
+        updated = self.position_repo.set_auto_trade_enabled(symbol=normalized_symbol, enabled=enabled)
+        return PositionAutoTradeToggleResponse(
+            symbol=updated.symbol,
+            auto_trade_enabled=updated.auto_trade_enabled,
+            message="Position auto-trade setting updated.",
+        )
+
     def _sync_orders_from_broker(self, broker_resp) -> OrderSyncResponse:
         """moomoo の注文レスポンスをローカル orders テーブルに同期する内部メソッド。"""
         if broker_resp.status != "ok":
@@ -753,6 +773,7 @@ class PaperTradingService:
             )
 
         from datetime import datetime, timezone
+        auto_trade_disabled_symbols = self.position_repo.get_auto_trade_disabled_symbols()
 
         # ポジション一覧を構築（moomoo の nominal_price, market_val を正とする）
         pos_list: list[dict] = []
@@ -810,6 +831,7 @@ class PaperTradingService:
                 unrealized_pl=unrealized_pl,
                 pl_ratio=pl_ratio,
                 today_pl_val=today_pl,
+                auto_trade_enabled=(sym not in auto_trade_disabled_symbols),
                 updated_at=datetime.now(timezone.utc),
             ))
 
