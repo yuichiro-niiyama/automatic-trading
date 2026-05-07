@@ -220,24 +220,28 @@ class BotService:
     # private helpers
     # ------------------------------------------------------------------
 
-    # 米国市場は季節問わず UTC 21:00 までに終了するため、これを取引日の区切りとする
-    MARKET_DAY_CUTOFF_UTC = 21
+    # 米国市場の取引日: プレマーケット開始(4:00 ET) を区切りとする
+
+    @classmethod
+    def _et_offset_hours(cls) -> int:
+        """米国東部時間のUTCオフセット時間を返す（EDT=4, EST=5）。"""
+        from zoneinfo import ZoneInfo
+        et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
+        return int(et.utcoffset().total_seconds() // 3600)
 
     @classmethod
     def _market_day_start(cls) -> datetime:
-        """直近の取引日開始（UTC 21:00）を返す。
-
-        Returns:
-            現在時刻が UTC 21:00 以前なら前日 21:00、以降なら本日 21:00。
-        """
-        now = datetime.now(timezone.utc)
-        cutoff = now.replace(hour=cls.MARKET_DAY_CUTOFF_UTC, minute=0, second=0, microsecond=0)
-        if now < cutoff:
-            return cutoff - timedelta(days=1)
-        return cutoff
+        """直近の取引日開始（ET 4:00）をUTCで返す。"""
+        from zoneinfo import ZoneInfo
+        et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
+        offset = cls._et_offset_hours()
+        today_start_et = et.replace(hour=4, minute=0, second=0, microsecond=0)
+        if et < today_start_et:
+            today_start_et -= timedelta(days=1)
+        return (today_start_et + timedelta(hours=offset)).replace(tzinfo=timezone.utc)
 
     def _compute_daily_realized_pl(self) -> Decimal:
-        """本取引日に約定した売り注文から実現損益を概算する。取引日は UTC 21:00 区切り。
+        """本取引日に約定した売り注文から実現損益を概算する。取引日は ET 4:00 区切り。
 
         Returns:
             本取引日の実現損益（概算）。

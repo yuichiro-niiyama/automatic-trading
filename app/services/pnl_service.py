@@ -56,7 +56,7 @@ class PnlService:
     def compute_today(self) -> DailyPnlResponse:
         """本日の実現損益＋含み損益を計算して返す。DailyPnl テーブルにも反映する。
 
-        取引日は UTC 21:00 を区切りとする（米国市場終了後にあたる）。
+        取引日は ET 4:00 〜 翌4:00（プレマーケット開始）を区切りとする。
 
         Returns:
             DailyPnlResponse。
@@ -66,6 +66,12 @@ class PnlService:
         unrealized = self._compute_unrealized_pl()
         total = realized + unrealized
 
+        # 本日の取引数・勝敗
+        day_start = self._market_day_start()
+        day_orders = self._get_filled_sell_orders(day_start)
+        day_trades = len(day_orders)
+        day_wins = sum(1 for o in day_orders if o.filled_price and o.price and o.filled_price > o.price)
+
         total_assets, account_growth = self._fetch_account_data()
 
         pnl = DailyPnl(
@@ -74,6 +80,8 @@ class PnlService:
             unrealized_pl=unrealized,
             total_pl=total,
             total_assets=total_assets,
+            total_trades=day_trades,
+            winning_trades=day_wins,
         )
         self.repo.upsert(pnl)
 
@@ -82,13 +90,19 @@ class PnlService:
         prev_assets = prev.total_assets if prev else None
         day_change = total_assets - prev_assets if (total_assets is not None and prev_assets is not None) else None
 
+        # 実現損益（moomoo口座ベース）= 損益合計 - 評価損益
+        realized_account = (account_growth - unrealized) if account_growth is not None else None
+
         return DailyPnlResponse(
             date=today,
             realized_pl=realized,
             unrealized_pl=unrealized,
             total_pl=total,
+            total_trades=day_trades,
+            winning_trades=day_wins,
             total_assets=total_assets,
             account_growth=account_growth,
+            realized_pl_account=realized_account,
             prev_day_assets=prev_assets,
             day_change=day_change,
         )
@@ -96,20 +110,20 @@ class PnlService:
     def compute_for_date(self, target: date) -> DailyPnlResponse:
         """指定取引日の実現損益＋含み損益を計算して返す。
 
-        取引日は UTC 21:00 を区切りとする。
+        取引日は ET 4:00 〜 翌4:00 を区切りとする。
 
         Args:
-            target: 取得したい取引日付。
+            target: 取得したい取引日付（ET基準）。
 
         Returns:
             DailyPnlResponse。
         """
         from datetime import datetime
 
-        # 指定日の取引開始 = target の 21:00 UTC（前日の21時から始まる場合もある）
-        # target の取引は target-1 21:00 UTC 〜 target 21:00 UTC
-        day_start = datetime(target.year, target.month, target.day, self.MARKET_DAY_CUTOFF_UTC, tzinfo=timezone.utc) - timedelta(days=1)
-        day_end = datetime(target.year, target.month, target.day, self.MARKET_DAY_CUTOFF_UTC, tzinfo=timezone.utc)
+        # 指定日の取引: target 4:00 ET 〜 target+1 4:00 ET
+        offset = self._et_offset_hours()
+        day_start = datetime(target.year, target.month, target.day, 4 + offset, tzinfo=timezone.utc)
+        day_end = day_start + timedelta(days=1)
 
         filled = self.db.query(Order).filter(
             Order.status == "FILLED",
@@ -157,6 +171,9 @@ class PnlService:
                 realized_pl=r.realized_pl,
                 unrealized_pl=r.unrealized_pl,
                 total_pl=r.total_pl,
+                total_trades=r.total_trades if r.total_trades else 0,
+                winning_trades=r.winning_trades if r.winning_trades else 0,
+                total_assets=r.total_assets,
             )
             for r in records
         ]
@@ -176,15 +193,23 @@ class PnlService:
         unrealized_pl = self._compute_unrealized_pl()
 
         total_assets, account_growth = self._fetch_account_data()
+        realized_account = (account_growth - unrealized_pl) if account_growth is not None else None
+        by_sym = self._group_by_symbol(trades)
+        total_wins = sum(s.winning_trades for s in by_sym)
+        total_trades_count = sum(s.total_trades for s in by_sym)
+        overall_win_rate = Decimal(str(round(total_wins / total_trades_count, 4))) if total_trades_count > 0 else Decimal("0")
         return PnlSummaryResponse(
             period=period,
             realized_pl=realized_pl,
             unrealized_pl=unrealized_pl,
             total_pl=realized_pl + unrealized_pl,
-            total_trades=len(trades),
+            total_trades=total_trades_count,
+            total_wins=total_wins,
+            win_rate=overall_win_rate,
             total_assets=total_assets,
             account_growth=account_growth,
-            by_symbol=self._group_by_symbol(trades),
+            realized_pl_account=realized_account,
+            by_symbol=by_sym,
             by_strategy=self._group_by_strategy(trades),
         )
 
@@ -192,44 +217,57 @@ class PnlService:
     # private helpers
     # ------------------------------------------------------------------
 
-    # 米国市場は季節問わず UTC 21:00 までに終了するため、これを取引日の区切りとする
-    MARKET_DAY_CUTOFF_UTC = 21
+    # 米国市場の取引日: プレマーケット開始(4:00 ET) 〜 アフターマーケット終了(20:00 ET)
+    # サマータイム: 3月第2日曜〜11月第1日曜は EDT(UTC-4), それ以外は EST(UTC-5)
+    PRE_MARKET_OPEN_ET = 4 * 60       # 4:00 ET
+    AFTER_HOURS_CLOSE_ET = 20 * 60    # 20:00 ET
+
+    @classmethod
+    def _et_now(cls) -> datetime:
+        """米国東部時間の現在日時を返す（サマータイム考慮）。"""
+        from zoneinfo import ZoneInfo
+        return datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
+
+    @classmethod
+    def _et_offset_hours(cls) -> int:
+        """米国東部時間のUTCオフセット時間を返す（EDT=4, EST=5）。"""
+        return cls._et_now().utcoffset().total_seconds() // 3600
 
     @classmethod
     def _market_day_start(cls) -> datetime:
-        """直近の取引日開始（UTC 21:00）を返す。"""
-        now = datetime.now(timezone.utc)
-        cutoff = now.replace(hour=cls.MARKET_DAY_CUTOFF_UTC, minute=0, second=0, microsecond=0)
-        if now < cutoff:
-            return cutoff - timedelta(days=1)
-        return cutoff
+        """直近の取引日開始（ET 4:00）をUTCで返す。"""
+        et = cls._et_now()
+        offset = cls._et_offset_hours()
+        today_start_et = et.replace(hour=4, minute=0, second=0, microsecond=0)
+        if et < today_start_et:
+            today_start_et -= timedelta(days=1)
+        return (today_start_et + timedelta(hours=offset)).replace(tzinfo=timezone.utc)
 
     @classmethod
     def _market_today(cls) -> date:
-        """現在時刻の取引日付を返す。
+        """現在時刻の取引日付（ET基準）を返す。
 
-        UTC 21:00 以降は翌日扱い（日本時間 翌6:00 以降が同じ取引日）。
+        4:00 ET を区切りとし、それ以前は前営業日扱い。
 
         Returns:
             現在時刻に対応する取引日付。
         """
-        now = datetime.now(timezone.utc)
-        if now.hour >= cls.MARKET_DAY_CUTOFF_UTC:
-            return (now + timedelta(days=1)).date()
-        return now.date()
+        et = cls._et_now()
+        if et.hour < 4:
+            return (et - timedelta(days=1)).date()
+        return et.date()
 
     @classmethod
     def _period_start(cls, period: str) -> datetime:
-        """期間に応じた開始日時を返す。
+        """期間に応じた開始日時を返す（ET 4:00基準）。
 
         Args:
             period: 集計期間。"week" / "month" / "all"。
 
         Returns:
-            取引日区切り（UTC 21:00）基準の開始日時。
+            ET 4:00基準の開始日時（UTC）。
         """
-        now = datetime.now(timezone.utc)
-        today_cutoff = now.replace(hour=cls.MARKET_DAY_CUTOFF_UTC, minute=0, second=0, microsecond=0)
+        today_cutoff = cls._market_day_start()
         if period == "week":
             return today_cutoff - timedelta(days=7)
         if period == "month":
@@ -271,13 +309,13 @@ class PnlService:
 
     @staticmethod
     def _group_by_symbol(orders: list[Order]) -> list[SymbolPerformance]:
-        """注文を銘柄別に集計する。
+        """注文を銘柄別に集計する。損益 = (filled_price - price) × filled_qty。
 
         Args:
             orders: 損益計算可能な FILLED 売り注文のリスト。
 
         Returns:
-            銘柄別パフォーマンス指標のリスト（銘柄名でソート済み）。
+            銘柄別パフォーマンス指標のリスト。
         """
         groups: dict[str, list[Order]] = {}
         for o in orders:
@@ -338,7 +376,7 @@ class PnlService:
     def _compute_realized_pl(self) -> Decimal:
         """本取引日に約定した売り注文から実現損益を計算する。
 
-        取引日は UTC 21:00 区切り。
+        取引日は ET 4:00 区切り。
 
         Returns:
             本取引日の実現損益合計。
