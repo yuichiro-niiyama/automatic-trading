@@ -291,6 +291,8 @@ class PaperTradingService:
             account_market_val = self._safe_decimal(funds.get("market_val"))
             account_unrealized_pl = self._safe_decimal(funds.get("unrealized_pl"))
 
+        pos_responses.sort(key=lambda p: p.symbol)
+
         return PaperPositionSummaryResponse(
             positions=pos_responses,
             total_market_value=total_market_value,
@@ -823,6 +825,8 @@ class PaperTradingService:
             total_assets = self._safe_decimal(funds.get("total_assets"))
             account_market_val = self._safe_decimal(funds.get("market_val"))
             account_unrealized_pl = self._safe_decimal(funds.get("unrealized_pl"))
+
+        pos_responses.sort(key=lambda p: p.symbol)
 
         return PaperPositionSummaryResponse(
             positions=pos_responses,
