@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 
 from app.core.config import Settings, get_settings
@@ -15,7 +16,7 @@ from app.schemas.order import PaperOrderRequest
 from app.services.broker_service import BrokerService
 from app.services.cache_service import setting_cache
 from app.services.paper_trading_service import PaperTradingService
-from app.services.risk_service import RiskService
+from app.services.risk_service import RiskService, RuntimeRiskSnapshot
 from app.services.signal_service import SignalService
 
 logger = logging.getLogger(__name__)
@@ -264,6 +265,30 @@ class TradingLoop:
             except asyncio.TimeoutError:
                 pass
 
+    @staticmethod
+    def _is_rth() -> bool:
+        """現在が米国通常取引時間（RTH 9:30-16:00 ET）かを返す。"""
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+        et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
+        if et.weekday() >= 5:
+            return False
+        total = et.hour * 60 + et.minute
+        return 9 * 60 + 30 <= total < 16 * 60
+
+    @staticmethod
+    def _is_eth() -> bool:
+        """現在が米国拡張時間（ETH: 4:00-9:30 / 16:00-20:00 ET）かを返す。"""
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+        et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
+        if et.weekday() >= 5:
+            return False
+        total = et.hour * 60 + et.minute
+        in_pre = 4 * 60 <= total < 9 * 60 + 30
+        in_after = 16 * 60 <= total < 20 * 60
+        return in_pre or in_after
+
     def _execute_cycle(self, db) -> None:
         """1サイクルの取引処理。
 
@@ -309,15 +334,62 @@ class TradingLoop:
         broker = BrokerService(self.settings, trading_mode=bot_setting.trading_mode)
         broker_resp = broker.get_positions()
         positions_all: dict[str, SimpleNamespace] = {}
+        price_by_symbol: dict[str, float] = {}
+        broker_positions_rows: list[dict] | None = None
         if broker_resp.status == "ok":
+            broker_positions_rows = broker_resp.positions
             for bp in broker_resp.positions:
                 sym = str(bp.get("code", ""))
                 qty = int(bp.get("qty", 0) or 0)
                 if qty != 0 and sym:
                     positions_all[sym] = SimpleNamespace(symbol=sym, qty=qty)
-        trading_svc = PaperTradingService(db, self.settings)
+                nominal_price = float(bp.get("nominal_price", 0) or 0)
+                if sym and nominal_price > 0:
+                    price_by_symbol[sym] = nominal_price
+
+        available_cash: float | None = None
+        total_assets_decimal = None
+        account = broker.get_account_information()
+        if account.status == "ok" and account.funds:
+            funds = account.funds[0]
+            cash_raw = funds.get("available_cash") or funds.get("cash", 0) or 0
+            try:
+                available_cash = float(cash_raw)
+            except (TypeError, ValueError):
+                available_cash = None
+            try:
+                total_assets_decimal = Decimal(str(funds.get("total_assets", 0) or 0))
+            except Exception:
+                total_assets_decimal = None
+
+        paper_eth_mode = False
+        if bot_setting.trading_mode == "paper":
+            if self._is_rth():
+                paper_eth_mode = False
+            else:
+                paper_eth_allowed = broker.supports_us_margin_paper_eth(accounts=account.accounts if account.status == "ok" else None)
+                if paper_eth_allowed and self._is_eth():
+                    paper_eth_mode = True
+                else:
+                    return
+
+        risk_snapshot = RuntimeRiskSnapshot(
+            broker_positions=broker_positions_rows,
+            total_assets=total_assets_decimal,
+        )
+        risk_svc = RiskService(db, self.settings, broker=broker, runtime_snapshot=risk_snapshot)
+        trading_snapshot = PaperTradingService.RuntimeTradingSnapshot(
+            price_by_symbol=price_by_symbol,
+            available_cash=available_cash,
+        )
+        trading_svc = PaperTradingService(
+            db,
+            self.settings,
+            broker=broker,
+            risk_service=risk_svc,
+            runtime_snapshot=trading_snapshot,
+        )
         signal_svc = SignalService(self.settings)
-        risk_svc = RiskService(db, self.settings)
 
         # 全銘柄×全戦略のシグナル評価リクエストを収集し、一括でローソク足取得
         eval_requests: list[dict] = []
@@ -365,14 +437,16 @@ class TradingLoop:
                         tgt["has_long"], tgt["has_short"],
                         tgt["long_ok"], tgt["short_ok"],
                         trading_svc,
+                        paper_eth_mode,
                     )
                 except Exception:
                     logger.exception("Error processing signal for %s", tgt.get("symbol", "?"))
 
-        try:
-            risk_svc.evaluate_positions()
-        except Exception:
-            logger.exception("Risk evaluation failed")
+        if positions_all:
+            try:
+                risk_svc.evaluate_positions()
+            except Exception:
+                logger.exception("Risk evaluation failed")
 
         try:
             trading_svc.evaluate_pending_orders()
@@ -390,6 +464,7 @@ class TradingLoop:
         long_ok: bool,
         short_ok: bool,
         trading_svc,
+        paper_eth_mode: bool = False,
     ) -> None:
         """シグナル評価結果に基づいて売買注文を実行する。
 
@@ -406,6 +481,12 @@ class TradingLoop:
         """
         now = datetime.now(timezone.utc)
         minute_key = now.strftime("%Y%m%d%H%M")
+        order_type = "NORMAL" if paper_eth_mode else "MARKET"
+        session = "ETH" if paper_eth_mode else None
+        limit_price = float(result.latest_price) if (paper_eth_mode and result.latest_price and result.latest_price > 0) else None
+        if paper_eth_mode and (limit_price is None or limit_price <= 0):
+            logger.info("Skip ETH order due to missing latest_price: %s", symbol)
+            return
 
         if result.signal == "BUY" and long_ok:
             if has_short:
@@ -413,7 +494,9 @@ class TradingLoop:
                 idem_key = f"auto_cover_{symbol}_{minute_key}"
                 resp = trading_svc.place_order(
                     PaperOrderRequest(
-                        symbol=symbol, side="BUY", order_type="MARKET",
+                        symbol=symbol, side="BUY", order_type=order_type,
+                        limit_price=limit_price,
+                        session=session,
                         qty=cover_qty, confirmed=True,
                         idempotency_key=idem_key, strategy_name=result.strategy_name,
                     )
@@ -426,7 +509,9 @@ class TradingLoop:
                 idem_key = f"auto_long_{symbol}_{minute_key}"
                 resp = trading_svc.place_order(
                     PaperOrderRequest(
-                        symbol=symbol, side="BUY", order_type="MARKET",
+                        symbol=symbol, side="BUY", order_type=order_type,
+                        limit_price=limit_price,
+                        session=session,
                         qty=qty, confirmed=True,
                         idempotency_key=idem_key, strategy_name=result.strategy_name,
                     )
@@ -442,7 +527,9 @@ class TradingLoop:
                 idem_key = f"auto_sell_{symbol}_{minute_key}"
                 resp = trading_svc.place_order(
                     PaperOrderRequest(
-                        symbol=symbol, side="SELL", order_type="MARKET",
+                        symbol=symbol, side="SELL", order_type=order_type,
+                        limit_price=limit_price,
+                        session=session,
                         qty=sell_qty, confirmed=True,
                         idempotency_key=idem_key, strategy_name=result.strategy_name,
                     )
@@ -455,7 +542,9 @@ class TradingLoop:
                 idem_key = f"auto_short_{symbol}_{minute_key}"
                 resp = trading_svc.place_order(
                     PaperOrderRequest(
-                        symbol=symbol, side="SELL", order_type="MARKET",
+                        symbol=symbol, side="SELL", order_type=order_type,
+                        limit_price=limit_price,
+                        session=session,
                         qty=qty, confirmed=True,
                         idempotency_key=idem_key, strategy_name=result.strategy_name,
                     )

@@ -40,6 +40,12 @@ class PaperOrderRequest(BaseModel):
         examples=["sma_crossover"],
         max_length=100,
     )
+    session: str | None = Field(
+        default=None,
+        description="注文セッション。US株で時間外取引を明示する場合に指定（RTH/ETH/ALL/NONE）。",
+        examples=["ETH"],
+        pattern="^(RTH|ETH|ALL|NONE)$",
+    )
 
 
 class PaperOrderResponse(BaseModel):

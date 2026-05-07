@@ -44,14 +44,30 @@ class EmergencyStopResult:
     closed_positions: list[str] = field(default_factory=list)
 
 
+@dataclass
+class RuntimeRiskSnapshot:
+    """同一サイクル内で共有するブローカースナップショット。"""
+
+    broker_positions: list[dict] | None = None
+    total_assets: Decimal | None = None
+
+
 class RiskService:
     """紙取引のリスク管理を担当するサービス。"""
 
-    def __init__(self, db: Session, settings: Settings) -> None:
+    def __init__(
+        self,
+        db: Session,
+        settings: Settings,
+        broker: BrokerService | None = None,
+        runtime_snapshot: RuntimeRiskSnapshot | None = None,
+    ) -> None:
         """
         Args:
             db: SQLAlchemy セッション。
             settings: アプリケーション設定。
+            broker: 共有利用する BrokerService。未指定時は新規生成。
+            runtime_snapshot: 同一サイクル内で共有する broker データ。
         """
         self.db = db
         self.settings = settings
@@ -62,8 +78,9 @@ class RiskService:
         self.order_repo = OrderRepository(db)
         self.risk_state_repo = RiskStateRepository(db)
         self.audit = AuditService(db)
-        self.broker = BrokerService(settings, trading_mode=self.trading_mode)
+        self.broker = broker or BrokerService(settings, trading_mode=self.trading_mode)
         self.notification = NotificationService()
+        self.runtime_snapshot = runtime_snapshot
 
     # ------------------------------------------------------------------
     # moomoo 直参照ヘルパー
@@ -79,11 +96,17 @@ class RiskService:
             ポジション情報オブジェクトのリスト。各要素は symbol, qty, avg_cost_price,
             nominal_price, position_id 属性を持つ。
         """
-        resp = self.broker.get_positions()
-        if resp.status != "ok":
-            return []
+        broker_rows: list[dict]
+        if self.runtime_snapshot is not None and self.runtime_snapshot.broker_positions is not None:
+            broker_rows = self.runtime_snapshot.broker_positions
+        else:
+            resp = self.broker.get_positions()
+            if resp.status != "ok":
+                return []
+            broker_rows = resp.positions
+
         result: list[SimpleNamespace] = []
-        for bp in resp.positions:
+        for bp in broker_rows:
             qty = int(bp.get("qty", 0) or 0)
             if qty == 0:
                 continue
@@ -273,37 +296,43 @@ class RiskService:
                 pos_type = "short"
 
             if sl_pct > 0 and change_pct <= -sl_pct:
-                self._create_close_order(pos, current_price, f"Stop Loss ({round(change_pct, 1)}%)")
-                stop_loss_hits.append({
-                    "symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type,
-                    "cost": float(pos.avg_cost_price), "current": current_price,
-                    "change_pct": round(change_pct, 2), "threshold_pct": sl_pct,
-                })
-                self.audit.log("STOP_LOSS_TRIGGERED", "position", pos.position_id, {
-                    "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
-                    "price": current_price, "change_pct": round(change_pct, 2),
-                })
-                self.notification.notify(
-                    NotificationEvent.STOP_LOSS_TRIGGERED,
-                    f"Stop loss [{pos_type}]: {pos.symbol} {abs(pos.qty)}株 @ {current_price} ({round(change_pct, 2)}%)",
-                    {"symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type, "price": current_price},
-                )
+                if self._has_pending_close(pos.symbol) or self._has_recent_rejected_close(pos.symbol):
+                    continue
+                close_order = self._create_close_order(pos, current_price, f"Stop Loss ({round(change_pct, 1)}%)")
+                if close_order.status in {"PENDING", "PARTIAL", "FILLED"}:
+                    stop_loss_hits.append({
+                        "symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type,
+                        "cost": float(pos.avg_cost_price), "current": current_price,
+                        "change_pct": round(change_pct, 2), "threshold_pct": sl_pct,
+                    })
+                    self.audit.log("STOP_LOSS_TRIGGERED", "position", pos.position_id, {
+                        "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
+                        "price": current_price, "change_pct": round(change_pct, 2),
+                    })
+                    self.notification.notify(
+                        NotificationEvent.STOP_LOSS_TRIGGERED,
+                        f"Stop loss [{pos_type}]: {pos.symbol} {abs(pos.qty)}株 @ {current_price} ({round(change_pct, 2)}%)",
+                        {"symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type, "price": current_price},
+                    )
             elif tp_pct > 0 and change_pct >= tp_pct:
-                self._create_close_order(pos, current_price, f"Take Profit (+{round(change_pct, 1)}%)")
-                take_profit_hits.append({
-                    "symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type,
-                    "cost": float(pos.avg_cost_price), "current": current_price,
-                    "change_pct": round(change_pct, 2), "threshold_pct": tp_pct,
-                })
-                self.audit.log("TAKE_PROFIT_TRIGGERED", "position", pos.position_id, {
-                    "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
-                    "price": current_price, "change_pct": round(change_pct, 2),
-                })
-                self.notification.notify(
-                    NotificationEvent.TAKE_PROFIT_TRIGGERED,
-                    f"Take profit [{pos_type}]: {pos.symbol} {abs(pos.qty)}株 @ {current_price} (+{round(change_pct, 2)}%)",
-                    {"symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type, "price": current_price},
-                )
+                if self._has_pending_close(pos.symbol) or self._has_recent_rejected_close(pos.symbol):
+                    continue
+                close_order = self._create_close_order(pos, current_price, f"Take Profit (+{round(change_pct, 1)}%)")
+                if close_order.status in {"PENDING", "PARTIAL", "FILLED"}:
+                    take_profit_hits.append({
+                        "symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type,
+                        "cost": float(pos.avg_cost_price), "current": current_price,
+                        "change_pct": round(change_pct, 2), "threshold_pct": tp_pct,
+                    })
+                    self.audit.log("TAKE_PROFIT_TRIGGERED", "position", pos.position_id, {
+                        "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
+                        "price": current_price, "change_pct": round(change_pct, 2),
+                    })
+                    self.notification.notify(
+                        NotificationEvent.TAKE_PROFIT_TRIGGERED,
+                        f"Take profit [{pos_type}]: {pos.symbol} {abs(pos.qty)}株 @ {current_price} (+{round(change_pct, 2)}%)",
+                        {"symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type, "price": current_price},
+                    )
 
         daily_pl = self._compute_daily_realized_pl()
         max_daily_loss = bot_setting.max_daily_loss if bot_setting else Decimal("0")
@@ -404,6 +433,8 @@ class RiskService:
         Returns:
             moomoo が算出した総資産額。
         """
+        if self.runtime_snapshot is not None and self.runtime_snapshot.total_assets is not None:
+            return self.runtime_snapshot.total_assets
         try:
             account = self.broker.get_account_information()
             if account.status == "ok" and account.funds:
@@ -436,6 +467,31 @@ class RiskService:
         if et < today_start_et:
             today_start_et -= timedelta(days=1)
         return (today_start_et + timedelta(hours=offset)).replace(tzinfo=timezone.utc)
+
+    def _has_pending_close(self, symbol: str) -> bool:
+        """指定銘柄に未決済の決済注文（PENDING SELL/BUY）が既に存在するか。
+
+        Args:
+            symbol: 確認する銘柄コード。
+
+        Returns:
+            既存のPENDING決済注文があれば True。
+        """
+        return self.db.query(Order).filter(
+            Order.symbol == symbol,
+            Order.status == "PENDING",
+            Order.trading_mode == self.trading_mode,
+        ).count() > 0
+
+    def _has_recent_rejected_close(self, symbol: str, cooldown_seconds: int = 120) -> bool:
+        """直近で同銘柄の REJECTED 決済注文があるかを返す（通知スパム抑止）。"""
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=cooldown_seconds)
+        return self.db.query(Order).filter(
+            Order.symbol == symbol,
+            Order.status == "REJECTED",
+            Order.trading_mode == self.trading_mode,
+            Order.updated_at >= cutoff,
+        ).count() > 0
 
     def _compute_daily_realized_pl(self) -> Decimal:
         """本取引日に約定した売り注文から実現損益を概算する。取引日は ET 4:00 区切り。
@@ -479,17 +535,42 @@ class RiskService:
             qty = abs(pos.qty)
             qty_delta_sign = 1  # 空売り決済は数量を増やす（マイナスを減らす）
 
+        order_type = "MARKET"
+        limit_price: float | None = None
+        session: str | None = None
+        if self.trading_mode == "paper" and self._is_eth_session_now():
+            if self.broker.supports_us_margin_paper_eth():
+                order_type = "NORMAL"
+                limit_price = current_price if current_price > 0 else None
+                session = "ETH"
+            else:
+                order = Order(
+                    symbol=pos.symbol,
+                    side=side,
+                    order_type="MARKET",
+                    qty=qty,
+                    price=pos.avg_cost_price,
+                    trading_mode=self.trading_mode,
+                    strategy_name=label,
+                    status="REJECTED",
+                    message="Broker rejected: paper account does not support ETH stop-loss/take-profit close.",
+                )
+                self.order_repo.create(order)
+                return order
+
         result = self.broker.place_order(
             symbol=pos.symbol,
             side=side,
-            order_type="MARKET",
+            order_type=order_type,
             qty=qty,
+            price=limit_price,
+            session=session,
         )
         if result["status"] != "ok":
             order = Order(
                 symbol=pos.symbol,
                 side=side,
-                order_type="MARKET",
+                order_type=order_type,
                 qty=qty,
                 price=pos.avg_cost_price,
                 trading_mode=self.trading_mode,
@@ -503,7 +584,7 @@ class RiskService:
         order = Order(
             symbol=pos.symbol,
             side=side,
-            order_type="MARKET",
+            order_type=order_type,
             qty=qty,
             price=pos.avg_cost_price,
             broker_order_id=result["broker_order_id"],
@@ -536,3 +617,16 @@ class RiskService:
 
         self.order_repo.update(order)
         return order
+
+    @staticmethod
+    def _is_eth_session_now() -> bool:
+        """現在が米国拡張時間（ETH: 4:00-9:30 / 16:00-20:00 ET）かを返す。"""
+        from zoneinfo import ZoneInfo
+
+        et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
+        if et.weekday() >= 5:
+            return False
+        total = et.hour * 60 + et.minute
+        in_pre = 4 * 60 <= total < 9 * 60 + 30
+        in_after = 16 * 60 <= total < 20 * 60
+        return in_pre or in_after

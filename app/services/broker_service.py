@@ -39,12 +39,18 @@ class BrokerService:
         self.settings = settings
         self.sdk = sdk
         self._trading_mode = trading_mode
+        self._positions_cache_ttl_sec = 1.0
+        self._account_cache_ttl_sec = 2.0
+        self._positions_non_empty_fallback_ttl_sec = 8.0
+        self._account_id_cache_ttl_sec = 300.0
 
     @property
     def effective_trading_env(self) -> str:
-        """bot_setting.trading_mode を env var より優先した実効的な取引環境を返す。"""
-        mode = self._trading_mode or self.settings.moomoo_trading_env
-        return mode.lower()
+        """bot_setting.trading_mode を優先し、paper/live へ正規化した取引環境を返す。"""
+        mode = str(self._trading_mode or self.settings.moomoo_trading_env).lower()
+        if mode in {"live", "real"}:
+            return "live"
+        return "paper"
 
     def check_opend_status(self) -> BrokerStatusResponse:
         """OpenD の TCP ポートに接続できるかを確認する。
@@ -197,13 +203,14 @@ class BrokerService:
             return cached
 
         result: dict[str, float] = {}
+        target_symbols = set(symbols)
         try:
             pos_resp = self.get_positions()
             if pos_resp.status != "ok":
                 return {}
             for bp in pos_resp.positions:
                 sym = str(bp.get("code", ""))
-                if sym and sym in set(symbols):
+                if sym and sym in target_symbols:
                     price = float(bp.get("nominal_price", 0) or 0)
                     if price > 0:
                         result[sym] = price
@@ -220,6 +227,13 @@ class BrokerService:
         注文送信は行わず、Phase2 では口座・権限・資金状態の確認だけに使います。
         """
 
+        from app.services.cache_service import market_data_cache
+
+        cache_key = f"broker:account:{self.effective_trading_env}:{self.settings.moomoo_market.upper()}"
+        cached = market_data_cache.get(cache_key, ttl=self._account_cache_ttl_sec)
+        if cached is not None:
+            return cached
+
         try:
             sdk = self._load_sdk()
             trade_ctx = self._create_security_trade_context(sdk)
@@ -235,13 +249,21 @@ class BrokerService:
                         message=str(account_data),
                     )
 
-                ret_funds, fund_data = trade_ctx.accinfo_query(trd_env=self._get_trade_env(sdk), refresh_cache=True)
+                account_rows = self._dataframe_to_rows(account_data)
+                acc_id = self._select_account_id_from_accounts(account_rows)
+                fund_kwargs: dict[str, Any] = {
+                    "trd_env": self._get_trade_env(sdk),
+                    "refresh_cache": True,
+                }
+                if acc_id is not None:
+                    fund_kwargs["acc_id"] = acc_id
+                ret_funds, fund_data = trade_ctx.accinfo_query(**fund_kwargs)
                 if ret_funds != getattr(sdk, "RET_OK", 0):
                     return BrokerAccountResponse(
                         status="error",
                         trading_env=self.effective_trading_env,
                         market=self.settings.moomoo_market,
-                        accounts=self._dataframe_to_rows(account_data),
+                        accounts=account_rows,
                         funds=[],
                         message=str(fund_data),
                     )
@@ -258,14 +280,16 @@ class BrokerService:
                 message=self._build_sdk_error_message("get_account_information", exc),
             )
 
-        return BrokerAccountResponse(
+        resp = BrokerAccountResponse(
             status="ok",
             trading_env=self.effective_trading_env,
             market=self.settings.moomoo_market,
-            accounts=self._dataframe_to_rows(account_data),
+            accounts=account_rows,
             funds=self._dataframe_to_rows(fund_data),
             message="Broker account information retrieved.",
         )
+        market_data_cache.put(cache_key, resp)
+        return resp
 
     def get_positions(self) -> BrokerPositionsResponse:
         """保有ポジション一覧を取得する。
@@ -273,14 +297,25 @@ class BrokerService:
         実売買・ペーパートレードのどちらでも、現在の保有状況を確認するための読み取り API です。
         """
 
+        from app.services.cache_service import market_data_cache
+
+        base_key = f"{self.effective_trading_env}:{self.settings.moomoo_market.upper()}"
+        cache_key = f"broker:positions:{base_key}"
+        non_empty_cache_key = f"broker:positions_non_empty:{base_key}"
+
+        cached = market_data_cache.get(cache_key, ttl=self._positions_cache_ttl_sec)
+        if cached is not None:
+            return cached
+
         try:
             sdk = self._load_sdk()
             trade_ctx = self._create_security_trade_context(sdk)
             try:
+                query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
                 ret, data = trade_ctx.position_list_query(
                     position_market=self._get_trade_market(sdk),
-                    trd_env=self._get_trade_env(sdk),
                     refresh_cache=True,
+                    **query_kwargs,
                 )
             finally:
                 trade_ctx.close()
@@ -302,13 +337,27 @@ class BrokerService:
                 message=str(data),
             )
 
-        return BrokerPositionsResponse(
+        resp = BrokerPositionsResponse(
             status="ok",
             trading_env=self.effective_trading_env,
             market=self.settings.moomoo_market,
             positions=self._dataframe_to_rows(data),
             message="Broker positions retrieved.",
         )
+        market_data_cache.put(cache_key, resp)
+
+        if resp.positions:
+            market_data_cache.put(non_empty_cache_key, resp)
+            return resp
+
+        # OpenD/回線の瞬断時に empty が返るケースがあるため、短時間だけ直近の非空結果へフォールバックする。
+        fallback = market_data_cache.get(non_empty_cache_key, ttl=self._positions_non_empty_fallback_ttl_sec)
+        if fallback is not None:
+            return fallback.model_copy(
+                update={"message": "Broker positions retrieved (fallback to recent non-empty snapshot)."}
+            )
+
+        return resp
 
     def get_orders(self, history: bool = False) -> BrokerOrdersResponse:
         """注文一覧を取得する。
@@ -321,16 +370,17 @@ class BrokerService:
             sdk = self._load_sdk()
             trade_ctx = self._create_security_trade_context(sdk)
             try:
+                query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
                 if history:
                     ret, data = trade_ctx.history_order_list_query(
                         order_market=self._get_trade_market(sdk),
-                        trd_env=self._get_trade_env(sdk),
+                        **query_kwargs,
                     )
                 else:
                     ret, data = trade_ctx.order_list_query(
                         order_market=self._get_trade_market(sdk),
-                        trd_env=self._get_trade_env(sdk),
                         refresh_cache=True,
+                        **query_kwargs,
                     )
             finally:
                 trade_ctx.close()
@@ -374,16 +424,17 @@ class BrokerService:
             sdk = self._load_sdk()
             trade_ctx = self._create_security_trade_context(sdk)
             try:
+                query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
                 if history:
                     ret, data = trade_ctx.history_deal_list_query(
                         deal_market=self._get_trade_market(sdk),
-                        trd_env=self._get_trade_env(sdk),
+                        **query_kwargs,
                     )
                 else:
                     ret, data = trade_ctx.deal_list_query(
                         deal_market=self._get_trade_market(sdk),
-                        trd_env=self._get_trade_env(sdk),
                         refresh_cache=True,
+                        **query_kwargs,
                     )
             finally:
                 trade_ctx.close()
@@ -548,11 +599,12 @@ class BrokerService:
                         )
                         continue
 
+                    query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
                     ret_info, data_info = trade_ctx.acctradinginfo_query(
                         order_type=order_type_enum,
                         code=symbol,
                         price=price,
-                        trd_env=self._get_trade_env(sdk),
+                        **query_kwargs,
                     )
                     checks.append(
                         BrokerCapabilityOrderType(
@@ -752,7 +804,7 @@ class BrokerService:
             finally:
                 quote_ctx.close()
         except Exception as exc:
-            for idx, symbol, ktype, count, _ttl in uncached:
+            for idx, symbol, ktype, count, _cache_key, _ttl in uncached:
                 if results[idx] is None:
                     results[idx] = MarketCandlesResponse(
                         status="error", symbol=symbol, ktype=ktype,
@@ -795,11 +847,12 @@ class BrokerService:
             sdk = self._load_sdk()
             trade_ctx = self._create_security_trade_context(sdk)
             try:
+                query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
                 ret, data = trade_ctx.acctradinginfo_query(
                     order_type=self._get_order_type(sdk, normalized_order_type),
                     code=symbol,
                     price=price,
-                    trd_env=self._get_trade_env(sdk),
+                    **query_kwargs,
                 )
             finally:
                 trade_ctx.close()
@@ -854,6 +907,7 @@ class BrokerService:
             sdk = self._load_sdk()
             trade_ctx = self._create_security_trade_context(sdk)
             try:
+                query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
                 for order_type in target_order_types:
                     if order_type not in allowed_order_types:
                         checks.append(
@@ -875,7 +929,7 @@ class BrokerService:
                         order_type=order_type_enum,
                         code=symbol,
                         price=price,
-                        trd_env=self._get_trade_env(sdk),
+                        **query_kwargs,
                     )
                     checks.append(
                         BrokerOrderTypeCheck(
@@ -906,6 +960,34 @@ class BrokerService:
             message="Order type checks completed.",
         )
 
+    def supports_us_margin_paper_eth(self, accounts: list[dict[str, Any]] | None = None) -> bool:
+        """US margin paper 口座で ETH（プレ/アフター）取引が可能かを返す。
+
+        Returns:
+            SIMULATE かつ sim_acc_type=STOCK_AND_OPTION かつ US 権限ありなら True。
+        """
+        if self.effective_trading_env != "paper":
+            return False
+
+        account_rows = accounts
+        if account_rows is None:
+            account = self.get_account_information()
+            if account.status != "ok":
+                return False
+            account_rows = account.accounts
+
+        for row in account_rows or []:
+            sim_acc_type = str(row.get("sim_acc_type", "")).upper()
+            trd_env = str(row.get("trd_env", "")).upper()
+            markets = row.get("trdmarket_auth", [])
+            if not isinstance(markets, list):
+                markets = [markets]
+            market_set = {str(m).upper() for m in markets}
+
+            if "SIMULATE" in trd_env and sim_acc_type == "STOCK_AND_OPTION" and "US" in market_set:
+                return True
+        return False
+
     # ------------------------------------------------------------------
     # 注文発行
     # ------------------------------------------------------------------
@@ -917,6 +999,7 @@ class BrokerService:
         order_type: str,
         qty: int,
         price: float | None = None,
+        session: str | None = None,
     ) -> dict:
         """moomoo SDK 経由で注文を発行する。
 
@@ -926,6 +1009,7 @@ class BrokerService:
             order_type: 注文種別（MARKET / LIMIT / NORMAL）。
             qty: 注文数量。
             price: 指値価格（LIMIT 注文時に必須）。
+            session: 注文セッション（RTH / ETH / ALL / NONE）。
 
         Returns:
             status: ok / error
@@ -941,20 +1025,28 @@ class BrokerService:
             try:
                 trd_side = sdk.TrdSide.BUY if side.upper() == "BUY" else sdk.TrdSide.SELL
                 otype = self._get_order_type(sdk, order_type)
-                trd_env = self._get_trade_env(sdk)
+                query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
 
                 # live モードは全セッション許可。paper モードでは overnight 制限を
                 # 回避するためデフォルトセッション（N/A）を使用する。
+                # Paper取引は session=ALL 非対応（\"Paper trading does not support the overnight session yet\"）。
                 place_kwargs: dict = {
                     "code": symbol,
                     "price": price or 0.0,
                     "qty": qty,
                     "trd_side": trd_side,
                     "order_type": otype,
-                    "trd_env": trd_env,
                 }
-                if self.effective_trading_env in ("real", "live"):
+                place_kwargs.update(query_kwargs)
+                session_name = (session or "").upper()
+                if session_name and hasattr(sdk, "Session") and hasattr(sdk.Session, session_name):
+                    place_kwargs["session"] = getattr(sdk.Session, session_name)
+                elif self.effective_trading_env == "live":
                     place_kwargs["session"] = sdk.Session.ALL
+
+                # US株のETH/ALLでは時間外約定を許可する。
+                if session_name in {"ETH", "ALL"}:
+                    place_kwargs["fill_outside_rth"] = True
                 ret, data = trade_ctx.place_order(**place_kwargs)
             finally:
                 trade_ctx.close()
@@ -987,13 +1079,13 @@ class BrokerService:
             sdk = self._load_sdk()
             trade_ctx = self._create_security_trade_context(sdk)
             try:
-                trd_env = self._get_trade_env(sdk)
+                query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
                 ret, data = trade_ctx.modify_order(
                     modify_order_op=sdk.ModifyOrderOp.CANCEL,
                     order_id=broker_order_id,
                     qty=0,
                     price=0.0,
-                    trd_env=trd_env,
+                    **query_kwargs,
                 )
             finally:
                 trade_ctx.close()
@@ -1017,10 +1109,10 @@ class BrokerService:
             sdk = self._load_sdk()
             trade_ctx = self._create_security_trade_context(sdk)
             try:
-                trd_env = self._get_trade_env(sdk)
+                query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
                 ret, data = trade_ctx.order_list_query(
-                    trd_env=trd_env,
                     order_market=self._get_trade_market(sdk),
+                    **query_kwargs,
                 )
             finally:
                 trade_ctx.close()
@@ -1070,7 +1162,7 @@ class BrokerService:
         """
 
         trading_env = self.effective_trading_env
-        if trading_env in {"real", "live"}:
+        if trading_env == "live":
             return sdk.TrdEnv.REAL
         return sdk.TrdEnv.SIMULATE
 
@@ -1079,6 +1171,105 @@ class BrokerService:
 
         market = self.settings.moomoo_market.upper()
         return getattr(sdk.TrdMarket, market, sdk.TrdMarket.US)
+
+    def _build_trade_query_kwargs(self, sdk: ModuleType, trade_ctx: Any) -> dict[str, Any]:
+        """取引系 API で共通利用する照会引数を構築する。"""
+
+        kwargs: dict[str, Any] = {"trd_env": self._get_trade_env(sdk)}
+        acc_id = self._resolve_account_id(sdk, trade_ctx)
+        if acc_id is not None:
+            kwargs["acc_id"] = acc_id
+        return kwargs
+
+    def _resolve_account_id(self, sdk: ModuleType, trade_ctx: Any) -> int | None:
+        """実効取引環境に一致する口座 ID を返す。
+
+        acc_index は口座追加/削除で変動しうるため、可能な限り acc_id を明示指定する。
+        """
+        from app.services.cache_service import market_data_cache
+
+        cache_key = f"broker:account_id:{self.effective_trading_env}:{self.settings.moomoo_market.upper()}"
+        cached = market_data_cache.get(cache_key, ttl=self._account_id_cache_ttl_sec)
+        if isinstance(cached, int) and cached > 0:
+            return cached
+
+        try:
+            ret, account_data = trade_ctx.get_acc_list()
+            if ret != getattr(sdk, "RET_OK", 0):
+                return None
+            accounts = self._dataframe_to_rows(account_data)
+            acc_id = self._select_account_id_from_accounts(accounts)
+            if acc_id is not None:
+                market_data_cache.put(cache_key, acc_id)
+            return acc_id
+        except Exception:
+            return None
+
+    def _select_account_id_from_accounts(self, accounts: list[dict[str, Any]]) -> int | None:
+        """口座一覧から実効取引環境に最適な acc_id を選択する。"""
+        if not accounts:
+            return None
+
+        target_env = "REAL" if self.effective_trading_env in {"real", "live"} else "SIMULATE"
+        configured_market = self.settings.moomoo_market.upper()
+
+        # 1) 環境一致 + 市場一致
+        for account in accounts:
+            acc_id = self._to_positive_int(account.get("acc_id"))
+            if acc_id is None:
+                continue
+            if self._is_matching_trade_env(account.get("trd_env"), target_env) and self._has_market_permission(
+                account.get("trdmarket_auth"), configured_market
+            ):
+                return acc_id
+
+        # 2) 環境一致のみ
+        for account in accounts:
+            acc_id = self._to_positive_int(account.get("acc_id"))
+            if acc_id is None:
+                continue
+            if self._is_matching_trade_env(account.get("trd_env"), target_env):
+                return acc_id
+
+        # 3) fallback: 先頭の有効 acc_id
+        for account in accounts:
+            acc_id = self._to_positive_int(account.get("acc_id"))
+            if acc_id is not None:
+                return acc_id
+        return None
+
+    @staticmethod
+    def _to_positive_int(value: Any) -> int | None:
+        """正の整数へ変換可能なら返す。"""
+        try:
+            converted = int(value)
+            return converted if converted > 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _is_matching_trade_env(raw_env: Any, target_env: str) -> bool:
+        """口座行の trd_env が target_env と一致するかを判定する。"""
+        if raw_env is None:
+            return False
+        text = str(raw_env).upper()
+        if target_env in text:
+            return True
+        if target_env == "SIMULATE" and text in {"1", "PAPER"}:
+            return True
+        if target_env == "REAL" and text in {"0", "LIVE"}:
+            return True
+        return False
+
+    @staticmethod
+    def _has_market_permission(raw_markets: Any, configured_market: str) -> bool:
+        """口座が設定市場の取引権限を持つかを判定する。"""
+        if raw_markets is None:
+            return False
+        if not isinstance(raw_markets, list):
+            raw_markets = [raw_markets]
+        market_set = {str(item).upper() for item in raw_markets}
+        return configured_market in market_set
 
     def _get_security_firm(self, sdk: ModuleType) -> Any:
         """設定値から moomoo SDK の証券会社定数へ変換する。"""
@@ -1104,9 +1295,9 @@ class BrokerService:
         """設定値から許可注文種別リストを生成する。"""
 
         trading_env = self.effective_trading_env
-        if trading_env in {"real", "live"} and self.settings.moomoo_allowed_order_types_live.strip():
+        if trading_env == "live" and self.settings.moomoo_allowed_order_types_live.strip():
             raw_value = self.settings.moomoo_allowed_order_types_live
-        elif trading_env not in {"real", "live"} and self.settings.moomoo_allowed_order_types_paper.strip():
+        elif trading_env == "paper" and self.settings.moomoo_allowed_order_types_paper.strip():
             raw_value = self.settings.moomoo_allowed_order_types_paper
         else:
             raw_value = self.settings.moomoo_allowed_order_types

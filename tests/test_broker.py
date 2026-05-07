@@ -1,4 +1,5 @@
 from app.core.config import Settings
+from app.services.cache_service import market_data_cache
 from app.services.broker_service import BrokerService
 
 
@@ -128,31 +129,72 @@ class DummyTradeContext:
     def get_acc_list(self) -> tuple[int, list[dict[str, object]]]:
         return 0, [{"acc_id": 1, "trd_env": "SIMULATE", "trdmarket_auth": ["US"], "acc_type": "MARGIN"}]
 
-    def accinfo_query(self, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
+    def accinfo_query(
+        self,
+        trd_env: str,
+        refresh_cache: bool = False,
+        acc_id: int = 0,
+        acc_index: int = 0,
+    ) -> tuple[int, list[dict[str, object]]]:
         assert trd_env == "SIMULATE"
         return 0, [{"power": 100000.0, "cash": 100000.0}]
 
-    def position_list_query(self, position_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
+    def position_list_query(
+        self,
+        position_market: str,
+        trd_env: str,
+        refresh_cache: bool = False,
+        acc_id: int = 0,
+        acc_index: int = 0,
+    ) -> tuple[int, list[dict[str, object]]]:
         assert position_market == "US"
         assert trd_env == "SIMULATE"
         return 0, [{"code": "US.AAPL", "qty": 10}]
 
-    def order_list_query(self, order_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
+    def order_list_query(
+        self,
+        order_market: str,
+        trd_env: str,
+        refresh_cache: bool = False,
+        acc_id: int = 0,
+        acc_index: int = 0,
+    ) -> tuple[int, list[dict[str, object]]]:
         assert order_market == "US"
         assert trd_env == "SIMULATE"
         return 0, [{"order_id": "1", "code": "US.AAPL", "order_status": "SUBMITTED"}]
 
-    def history_order_list_query(self, order_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
+    def history_order_list_query(
+        self,
+        order_market: str,
+        trd_env: str,
+        refresh_cache: bool = False,
+        acc_id: int = 0,
+        acc_index: int = 0,
+    ) -> tuple[int, list[dict[str, object]]]:
         assert order_market == "US"
         assert trd_env == "SIMULATE"
         return 0, [{"order_id": "2", "code": "US.MSFT", "order_status": "FILLED_ALL"}]
 
-    def deal_list_query(self, deal_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
+    def deal_list_query(
+        self,
+        deal_market: str,
+        trd_env: str,
+        refresh_cache: bool = False,
+        acc_id: int = 0,
+        acc_index: int = 0,
+    ) -> tuple[int, list[dict[str, object]]]:
         assert deal_market == "US"
         assert trd_env == "SIMULATE"
         return 0, [{"deal_id": "1", "order_id": "1", "code": "US.AAPL"}]
 
-    def history_deal_list_query(self, deal_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
+    def history_deal_list_query(
+        self,
+        deal_market: str,
+        trd_env: str,
+        refresh_cache: bool = False,
+        acc_id: int = 0,
+        acc_index: int = 0,
+    ) -> tuple[int, list[dict[str, object]]]:
         assert deal_market == "US"
         assert trd_env == "SIMULATE"
         return 0, [{"deal_id": "2", "order_id": "2", "code": "US.MSFT"}]
@@ -161,7 +203,13 @@ class DummyTradeContext:
         self.closed = True
 
     def acctradinginfo_query(
-        self, order_type: str, code: str, price: float, trd_env: str
+        self,
+        order_type: str,
+        code: str,
+        price: float,
+        trd_env: str,
+        acc_id: int = 0,
+        acc_index: int = 0,
     ) -> tuple[int, list[dict[str, object]]]:
         assert order_type == "NORMAL"
         assert code == "US.AAPL"
@@ -174,7 +222,14 @@ DummySdk.OpenSecTradeContext = DummyTradeContext
 
 
 class UnsupportedDealTradeContext(DummyTradeContext):
-    def deal_list_query(self, deal_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, str]:
+    def deal_list_query(
+        self,
+        deal_market: str,
+        trd_env: str,
+        refresh_cache: bool = False,
+        acc_id: int = 0,
+        acc_index: int = 0,
+    ) -> tuple[int, str]:
         assert deal_market == "US"
         assert trd_env == "SIMULATE"
         return 1, "Paper trading does not support deal data."
@@ -194,12 +249,94 @@ class TimeoutSdk(DummySdk):
 
 
 class DisconnectedTradeContext(DummyTradeContext):
-    def position_list_query(self, position_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
+    def position_list_query(
+        self,
+        position_market: str,
+        trd_env: str,
+        refresh_cache: bool = False,
+        acc_id: int = 0,
+        acc_index: int = 0,
+    ) -> tuple[int, list[dict[str, object]]]:
         raise ConnectionResetError(54, "connection reset by peer")
 
 
 class DisconnectedSdk(DummySdk):
     OpenSecTradeContext = DisconnectedTradeContext
+
+
+class FlakyPositionTradeContext(DummyTradeContext):
+    calls = 0
+
+    def position_list_query(
+        self,
+        position_market: str,
+        trd_env: str,
+        refresh_cache: bool = False,
+        acc_id: int = 0,
+        acc_index: int = 0,
+    ) -> tuple[int, list[dict[str, object]]]:
+        FlakyPositionTradeContext.calls += 1
+        if FlakyPositionTradeContext.calls == 1:
+            return 0, [{"code": "US.AAPL", "qty": 10}]
+        return 0, []
+
+
+class FlakyPositionSdk(DummySdk):
+    OpenSecTradeContext = FlakyPositionTradeContext
+
+
+class CountingAccountTradeContext(DummyTradeContext):
+    accinfo_calls = 0
+
+    def accinfo_query(
+        self,
+        trd_env: str,
+        refresh_cache: bool = False,
+        acc_id: int = 0,
+        acc_index: int = 0,
+    ) -> tuple[int, list[dict[str, object]]]:
+        CountingAccountTradeContext.accinfo_calls += 1
+        return super().accinfo_query(
+            trd_env=trd_env,
+            refresh_cache=refresh_cache,
+            acc_id=acc_id,
+            acc_index=acc_index,
+        )
+
+
+class CountingAccountSdk(DummySdk):
+    OpenSecTradeContext = CountingAccountTradeContext
+
+
+class CaptureAccIdTradeContext(DummyTradeContext):
+    last_position_acc_id: int | None = None
+
+    def get_acc_list(self) -> tuple[int, list[dict[str, object]]]:
+        return 0, [
+            {"acc_id": 111, "trd_env": "REAL", "trdmarket_auth": ["US"], "acc_type": "MARGIN"},
+            {"acc_id": 222, "trd_env": "SIMULATE", "trdmarket_auth": ["US"], "acc_type": "MARGIN"},
+        ]
+
+    def position_list_query(
+        self,
+        position_market: str,
+        trd_env: str,
+        refresh_cache: bool = False,
+        acc_id: int = 0,
+        acc_index: int = 0,
+    ) -> tuple[int, list[dict[str, object]]]:
+        CaptureAccIdTradeContext.last_position_acc_id = acc_id
+        return super().position_list_query(
+            position_market=position_market,
+            trd_env=trd_env,
+            refresh_cache=refresh_cache,
+            acc_id=acc_id,
+            acc_index=acc_index,
+        )
+
+
+class CaptureAccIdSdk(DummySdk):
+    OpenSecTradeContext = CaptureAccIdTradeContext
 
 
 def test_broker_service_checks_sdk_connection() -> None:
@@ -267,6 +404,74 @@ def test_broker_service_returns_disconnect_message_on_positions() -> None:
 
     assert result.status == "error"
     assert "OpenD connection was closed or refused" in result.message
+
+
+def test_broker_service_falls_back_to_recent_non_empty_positions() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+    FlakyPositionTradeContext.calls = 0
+    market_data_cache.invalidate_prefix("broker:positions:")
+    market_data_cache.invalidate_prefix("broker:positions_non_empty:")
+
+    service = BrokerService(settings, sdk=FlakyPositionSdk)  # type: ignore[arg-type]
+    service._positions_cache_ttl_sec = 0.0
+    service._positions_non_empty_fallback_ttl_sec = 30.0
+
+    first = service.get_positions()
+    second = service.get_positions()
+
+    assert first.status == "ok"
+    assert first.positions == [{"code": "US.AAPL", "qty": 10}]
+    assert second.status == "ok"
+    assert second.positions == [{"code": "US.AAPL", "qty": 10}]
+    assert "fallback" in second.message
+
+
+def test_broker_service_caches_account_information_briefly() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+    CountingAccountTradeContext.accinfo_calls = 0
+    market_data_cache.invalidate_prefix("broker:account:")
+
+    service = BrokerService(settings, sdk=CountingAccountSdk)  # type: ignore[arg-type]
+    service._account_cache_ttl_sec = 30.0
+    _ = service.get_account_information()
+    _ = service.get_account_information()
+
+    assert CountingAccountTradeContext.accinfo_calls == 1
+
+
+def test_broker_service_resolves_account_id_by_trading_env() -> None:
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+    market_data_cache.invalidate_prefix("broker:account_id:")
+    CaptureAccIdTradeContext.last_position_acc_id = None
+
+    service = BrokerService(settings, sdk=CaptureAccIdSdk)  # type: ignore[arg-type]
+    _ = service.get_positions()
+
+    assert CaptureAccIdTradeContext.last_position_acc_id == 222
+
+
+def test_broker_service_detects_us_margin_paper_eth_support() -> None:
+    settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="paper")
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+
+    supported = service.supports_us_margin_paper_eth(
+        accounts=[
+            {"trd_env": "SIMULATE", "sim_acc_type": "STOCK_AND_OPTION", "trdmarket_auth": ["US"]},
+        ]
+    )
+    assert supported is True
+
+
+def test_broker_service_detects_no_eth_support_on_normal_paper_account() -> None:
+    settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="paper")
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+
+    supported = service.supports_us_margin_paper_eth(
+        accounts=[
+            {"trd_env": "SIMULATE", "sim_acc_type": "STOCK", "trdmarket_auth": ["US"]},
+        ]
+    )
+    assert supported is False
 
 
 def test_broker_service_gets_orders() -> None:
@@ -496,6 +701,20 @@ def test_broker_service_uses_live_specific_allowed_order_types() -> None:
     assert service._get_allowed_order_types() == ["NORMAL", "MARKET"]
 
 
+def test_broker_service_normalizes_real_env_to_live() -> None:
+    settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="real")
+
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    assert service.effective_trading_env == "live"
+
+
+def test_broker_service_defaults_unknown_env_to_paper() -> None:
+    settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="unknown")
+
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    assert service.effective_trading_env == "paper"
+
+
 # ------------------------------------------------------------------
 # place_order session / trading_mode 伝播テスト
 # ------------------------------------------------------------------
@@ -551,7 +770,7 @@ class TestPlaceOrderSession:
         assert calls[0]["session"] == sdk.Session.ALL
 
     def test_place_order_no_session_for_paper(self) -> None:
-        """paper モードでは place_order に session が渡されない。"""
+        """paper モードでは place_order に session が渡されない（paperはALL非対応のため）。"""
         settings = Settings(
             _env_file=None,
             MOOMOO_OPEND_HOST="127.0.0.1",
@@ -566,6 +785,23 @@ class TestPlaceOrderSession:
         calls = PlaceOrderCaptureTradeContext.captured_calls
         assert len(calls) == 1
         assert calls[0].get("session") == "N/A" or "session" not in calls[0]
+
+    def test_place_order_passes_eth_session_when_requested(self) -> None:
+        """paper モードでも session=ETH 指定時は ETH が渡される。"""
+        settings = Settings(
+            _env_file=None,
+            MOOMOO_OPEND_HOST="127.0.0.1",
+            MOOMOO_OPEND_PORT=11111,
+            MOOMOO_TRADING_ENV="paper",
+        )
+        sdk = PlaceOrderCaptureSdk
+        svc = BrokerService(settings, sdk=sdk, trading_mode="paper")  # type: ignore[arg-type]
+        result = svc.place_order("US.AAPL", "BUY", "NORMAL", 10, price=200.0, session="ETH")
+
+        assert result["status"] == "ok"
+        calls = PlaceOrderCaptureTradeContext.captured_calls
+        assert len(calls) == 1
+        assert calls[0]["session"] == sdk.Session.ETH
 
     def test_place_order_paper_mode_uses_simulate(self) -> None:
         """trading_mode=paper では TrdEnv.SIMULATE が使われる。"""

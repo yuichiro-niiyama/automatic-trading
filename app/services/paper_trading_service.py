@@ -1,5 +1,6 @@
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -55,11 +56,28 @@ class PaperTradingService:
         "DELETED": "CANCELED",
     }
 
-    def __init__(self, db: Session, settings: Settings) -> None:
+    @dataclass
+    class RuntimeTradingSnapshot:
+        """同一サイクル内で共有する取引用スナップショット。"""
+
+        price_by_symbol: dict[str, float] | None = None
+        available_cash: float | None = None
+
+    def __init__(
+        self,
+        db: Session,
+        settings: Settings,
+        broker: BrokerService | None = None,
+        risk_service: RiskService | None = None,
+        runtime_snapshot: RuntimeTradingSnapshot | None = None,
+    ) -> None:
         """
         Args:
             db: SQLAlchemy セッション。
             settings: アプリケーション設定。
+            broker: 共有利用する BrokerService。未指定時は新規生成。
+            risk_service: 共有利用する RiskService。未指定時は新規生成。
+            runtime_snapshot: 同一サイクル内で共有する broker データ。
         """
         self.db = db
         self.settings = settings
@@ -69,10 +87,11 @@ class PaperTradingService:
         self.order_repo = OrderRepository(db)
         self.position_repo = PaperPositionRepository(db, trading_mode=self.trading_mode)
         self.validator = OrderValidationService()
-        self.broker = BrokerService(settings, trading_mode=self.trading_mode)
-        self.risk_service = RiskService(db, settings)
+        self.broker = broker or BrokerService(settings, trading_mode=self.trading_mode)
+        self.risk_service = risk_service or RiskService(db, settings, broker=self.broker)
         self.audit = AuditService(db)
         self.notification = NotificationService()
+        self.runtime_snapshot = runtime_snapshot
 
     def place_order(self, request: PaperOrderRequest) -> PaperOrderResponse:
         """注文を受け付け、バリデーション → リスクチェック → 約定シミュレーションまで一括実行する。
@@ -166,6 +185,7 @@ class PaperTradingService:
             order_type=request.order_type,
             qty=request.qty,
             price=limit_price,
+            session=request.session,
         )
 
         if result["status"] != "ok":
@@ -306,8 +326,24 @@ class PaperTradingService:
         pending = self.order_repo.get_open_orders()
         results: list[PaperOrderResponse] = []
 
+        if not pending:
+            return results
+
+        # 1回の order_list_query で当日注文をまとめて取得し、未決済注文の同期負荷を削減する。
+        broker_rows = self.broker.sync_order_status()
+        row_map: dict[str, dict] = {}
+        if broker_rows and broker_rows[0].get("status") != "error":
+            row_map = {str(row.get("order_id", "")): row for row in broker_rows if row.get("order_id")}
+
         for order in pending:
-            if order.broker_order_id:
+            if order.broker_order_id and row_map:
+                row = row_map.get(order.broker_order_id)
+                if row is not None:
+                    self._apply_broker_row_to_order(order, row)
+                else:
+                    # 一括取得に見つからない場合のみ個別同期へフォールバックする。
+                    self._sync_order_with_broker(order)
+            elif order.broker_order_id:
                 self._sync_order_with_broker(order)
             results.append(self._build_response(order))
 
@@ -551,10 +587,15 @@ class PaperTradingService:
 
         moomoo の history_order_list_query を正とし、全注文を moomoo の実データで上書きする。
         約定価格（dealt_avg_price）は moomoo の実際の約定価格を使用する。
+        古いREJECTED注文は自動クリーンアップする。
 
         Returns:
             差分サマリを含む OrderSyncResponse。
         """
+        # 古いREJECTED注文を削除（1日以上前のもの）
+        cutoff = datetime.now(timezone.utc) - timedelta(days=1)
+        self.order_repo.delete_old_rejected(cutoff)
+
         broker_resp = self.broker.get_orders(history=True)
         return self._sync_orders_from_broker(broker_resp)
 
@@ -571,11 +612,6 @@ class PaperTradingService:
 
     def _sync_orders_from_broker(self, broker_resp) -> OrderSyncResponse:
         """moomoo の注文レスポンスをローカル orders テーブルに同期する内部メソッド。"""
-        if broker_resp.status != "ok":
-            return OrderSyncResponse(
-                status="error",
-                message=f"Broker order fetch failed: {broker_resp.message}",
-            )
         if broker_resp.status != "ok":
             return OrderSyncResponse(
                 status="error",
@@ -613,7 +649,7 @@ class PaperTradingService:
             local = self.order_repo.find_by_broker_order_id(broker_order_id)
             if local is None:
                 session = str(bo.get("session", ""))
-                session_label = {"RTH": "立会", "ETH": "時間外"}.get(session, session)
+                session_label = self._session_label(session, create_time_str)
                 # moomoo の実約定価格を price に設定（BUY=買付原価、SELL=決済時の原価は後で補完）
                 order_price = Decimal(str(dealt_avg)) if dealt_avg > 0 and side == "BUY" else None
                 order = Order(
@@ -836,11 +872,12 @@ class PaperTradingService:
             except ValueError:
                 order_time = datetime.now(timezone.utc)
 
-            # broker_order_id から React key 用の一意な UUID を生成
-            order_uuid = uuid.uuid5(uuid.NAMESPACE_OID, broker_order_id)
+            # ローカルDBに存在すればそのUUIDを、なければbroker_order_idから生成
+            local = self.order_repo.find_by_broker_order_id(broker_order_id)
+            order_uuid = local.id if local else uuid.uuid5(uuid.NAMESPACE_OID, broker_order_id)
 
             session = str(bo.get("session", ""))
-            session_label = {"RTH": "立会", "ETH": "時間外"}.get(session, session)
+            session_label = self._session_label(session, create_time_str)
             results.append(PaperOrderResponse(
                 id=order_uuid,
                 symbol=symbol,
@@ -864,6 +901,23 @@ class PaperTradingService:
     # existing private helpers (continued)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _session_label(session: str, create_time_str: str | None = None) -> str:
+        """注文セッションを表示ラベルへ変換する。
+
+        moomoo 表示に合わせ、ETH は「立会+市場前•後」として扱う。
+        """
+        normalized = (session or "").upper()
+        if normalized == "RTH":
+            return "立会"
+        if normalized == "ALL":
+            return "全セッション"
+        if normalized == "ETH":
+            return "立会+市場前•後"
+        if normalized == "NONE":
+            return "指定なし"
+        return session
+
     def _sync_order_with_broker(self, order: Order) -> None:
         """moomoo から注文ステータスを同期し、約定していればポジションを更新する。
 
@@ -877,7 +931,15 @@ class PaperTradingService:
         if not rows or rows[0].get("status") == "error":
             return
 
-        row = rows[0]
+        self._apply_broker_row_to_order(order, rows[0])
+
+    def _apply_broker_row_to_order(self, order: Order, row: dict) -> None:
+        """ブローカー注文行の内容を Order に反映し、必要ならポジションを更新する。
+
+        Args:
+            order: 更新対象のローカル注文。
+            row: moomoo から返却された注文行。
+        """
         moomoo_status = str(row.get("order_status", ""))
         internal_status = self._STATUS_MAP.get(moomoo_status, "PENDING")
 
@@ -936,6 +998,10 @@ class PaperTradingService:
             (current_price, bid_price, ask_price) のタプル。
             取得失敗時は (0.0, None, None)。
         """
+        if self.runtime_snapshot and self.runtime_snapshot.price_by_symbol:
+            snapshot_price = self.runtime_snapshot.price_by_symbol.get(symbol, 0.0)
+            if snapshot_price > 0:
+                return snapshot_price, None, None
         prices = self.broker.get_current_prices([symbol])
         current = prices.get(symbol, 0.0)
         return current, None, None
@@ -946,6 +1012,8 @@ class PaperTradingService:
         Returns:
             利用可能資金。取得失敗時は 0.0。
         """
+        if self.runtime_snapshot and self.runtime_snapshot.available_cash is not None:
+            return self.runtime_snapshot.available_cash
         account = self.broker.get_account_information()
         if account.status == "ok" and account.funds:
             funds = account.funds[0]
@@ -968,28 +1036,29 @@ class PaperTradingService:
             return self._safe_decimal(funds.get("market_val") or funds.get("market_value", 0) or 0) or Decimal("0")
         return Decimal("0")
 
-    @staticmethod
-    def _build_rejected(request: PaperOrderRequest, message: str) -> Order:
-        """リジェクト結果を表す未保存の Order オブジェクトを生成する。
+    def _build_rejected(self, request: PaperOrderRequest, message: str) -> Order:
+        """リジェクト結果の Order をDB保存して返す。
 
-        DBには保存せず、APIレスポンス用のインメモリオブジェクトのみ返す。
-        リジェクトはログ出力のみで、DB蓄積は不要。
+        キャンセルAPIがIDで検索できるようDB保存は必要。
+        過去のリジェクトは sync_orders_full で moomoo 履歴と同期時に自動クリーンされる。
 
         Args:
             request: 元の注文リクエスト。
             message: リジェクト理由。
 
         Returns:
-            未保存の REJECTED 状態の Order（APIレスポンス用）。
+            保存された REJECTED 状態の Order。
         """
-        return Order(
+        order = Order(
             symbol=request.symbol, side=request.side, order_type=request.order_type,
             qty=request.qty, limit_price=request.limit_price,
             idempotency_key=request.idempotency_key,
             strategy_name=request.strategy_name,
-            trading_mode="paper",
+            trading_mode=self.trading_mode,
             status="REJECTED", message=message,
         )
+        self.order_repo.create(order)
+        return order
 
     @staticmethod
     def _build_response(order: Order) -> PaperOrderResponse:

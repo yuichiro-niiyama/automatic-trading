@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import ClassVar
 
 from sqlalchemy.orm import Session
@@ -80,5 +81,21 @@ class OrderRepository(BaseRepository):
         order.status = "CANCELED"
         order.message = "Order canceled by user."
         self.db.commit()
+
+    def delete_old_rejected(self, cutoff: datetime) -> int:
+        """指定日時より古いREJECTED注文を削除する。
+
+        Args:
+            cutoff: この日時より古いREJECTED注文を削除。
+
+        Returns:
+            削除した件数。
+        """
+        count = self.db.query(Order).filter(
+            Order.status == "REJECTED",
+            Order.created_at < cutoff,
+        ).delete()
+        self.db.commit()
+        return count
         self.db.refresh(order)
         return order
