@@ -254,6 +254,6 @@ class BotService:
 
         pl = Decimal("0")
         for o in filled_orders:
-            if o.filled_price is not None and o.price is not None:
+            if o.filled_price is not None and o.price is not None and o.price > 0:
                 pl += (o.filled_price - o.price) * o.filled_qty
         return pl

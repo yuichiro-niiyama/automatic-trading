@@ -6,12 +6,12 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.models.order import Order
-from app.models.paper_position import PaperPosition
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.order_repository import OrderRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
@@ -66,6 +66,38 @@ class RiskService:
         self.notification = NotificationService()
 
     # ------------------------------------------------------------------
+    # moomoo 直参照ヘルパー
+    # ------------------------------------------------------------------
+
+    def _fetch_broker_positions(self) -> list[SimpleNamespace]:
+        """moomoo から最新ポジションを取得し、SimpleNamespace のリストで返す。
+
+        moomoo の position_list_query（refresh_cache=True）を正とし、
+        ローカルDBの paper_positions は参照しない。
+
+        Returns:
+            ポジション情報オブジェクトのリスト。各要素は symbol, qty, avg_cost_price,
+            nominal_price, position_id 属性を持つ。
+        """
+        resp = self.broker.get_positions()
+        if resp.status != "ok":
+            return []
+        result: list[SimpleNamespace] = []
+        for bp in resp.positions:
+            qty = int(bp.get("qty", 0) or 0)
+            if qty == 0:
+                continue
+            nominal = float(bp.get("nominal_price", 0) or 0)
+            result.append(SimpleNamespace(
+                symbol=str(bp.get("code", "")),
+                qty=qty,
+                avg_cost_price=Decimal(str(bp.get("cost_price", 0) or 0)),
+                nominal_price=nominal if nominal > 0 else 0.0,
+                position_id=str(bp.get("position_id", bp.get("code", ""))),
+            ))
+        return result
+
+    # ------------------------------------------------------------------
     # 緊急停止
     # ------------------------------------------------------------------
 
@@ -94,15 +126,11 @@ class RiskService:
             {"reason": reason},
         )
 
-        # 全ポジションを成行でクローズ
+        # 全ポジションを成行でクローズ（moomoo 直参照、nominal_price 使用）
         closed: list[str] = []
-        positions = self.position_repo.get_all()
-        symbols = list({p.symbol for p in positions})
-        price_map: dict[str, float] = {}
-        if symbols:
-            price_map = self.broker.get_current_prices(symbols)
+        positions = self._fetch_broker_positions()
         for pos in positions:
-            current_price = price_map.get(pos.symbol, 0.0)
+            current_price = pos.nominal_price
             if current_price <= 0:
                 continue
             order = self._create_close_order(pos, current_price)
@@ -218,20 +246,14 @@ class RiskService:
         tp_short = float(bot_setting.take_profit_pct_short) if bot_setting else 0.0
         sl_short = float(bot_setting.stop_loss_pct_short) if bot_setting else 0.0
 
-        positions = self.position_repo.get_all()
+        positions = self._fetch_broker_positions()  # moomoo 直参照（nominal_price 含む）
         stop_loss_hits: list[dict[str, object]] = []
         take_profit_hits: list[dict[str, object]] = []
 
-        # 全銘柄の現在価格を一括取得（ポジションごとに OpenD 接続を開閉しない）
-        active_positions = [p for p in positions if p.qty != 0]
-        symbols = list({p.symbol for p in active_positions})
-        price_map: dict[str, float] = {}
-        if symbols:
-            price_map = self.broker.get_current_prices(symbols)
+        for pos in positions:
 
-        for pos in active_positions:
-
-            current_price = price_map.get(pos.symbol, 0.0)
+            # moomoo の nominal_price を現在価格として使用
+            current_price = pos.nominal_price
             if current_price <= 0:
                 continue
 
@@ -257,7 +279,7 @@ class RiskService:
                     "cost": float(pos.avg_cost_price), "current": current_price,
                     "change_pct": round(change_pct, 2), "threshold_pct": sl_pct,
                 })
-                self.audit.log("STOP_LOSS_TRIGGERED", "position", str(pos.id), {
+                self.audit.log("STOP_LOSS_TRIGGERED", "position", pos.position_id, {
                     "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
                     "price": current_price, "change_pct": round(change_pct, 2),
                 })
@@ -273,7 +295,7 @@ class RiskService:
                     "cost": float(pos.avg_cost_price), "current": current_price,
                     "change_pct": round(change_pct, 2), "threshold_pct": tp_pct,
                 })
-                self.audit.log("TAKE_PROFIT_TRIGGERED", "position", str(pos.id), {
+                self.audit.log("TAKE_PROFIT_TRIGGERED", "position", pos.position_id, {
                     "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
                     "price": current_price, "change_pct": round(change_pct, 2),
                 })
@@ -324,11 +346,12 @@ class RiskService:
         if max_positions <= 0:
             return None
 
-        existing = self.position_repo.get_by_symbol(symbol)
-        if existing and existing.qty != 0:
+        broker_positions = self._fetch_broker_positions()  # moomoo 直参照
+        existing = next((p for p in broker_positions if p.symbol == symbol), None)
+        if existing is not None:
             return None  # 既存ポジション（買い・空売りとも）への追加は制限しない
 
-        current_count = sum(1 for p in self.position_repo.get_all() if p.qty != 0)
+        current_count = len(broker_positions)
         if current_count >= max_positions:
             return RiskCheckResult(
                 passed=False,
@@ -373,31 +396,21 @@ class RiskService:
         return None
 
     def _estimate_total_asset(self) -> Decimal:
-        """現在の推定総資産（現金 + 保有ポジション時価総額）を計算する。
+        """moomoo 口座情報の total_assets をそのまま返す。
+
+        moomoo の accinfo_query（refresh_cache=True）を正とし、
+        手動計算（現金＋時価総額）は行わない。
 
         Returns:
-            推定総資産額。
+            moomoo が算出した総資産額。
         """
-        cash = Decimal("0")
         try:
             account = self.broker.get_account_information()
             if account.status == "ok" and account.funds:
-                cash = Decimal(str(account.funds[0].get("available_cash", 0)))
+                return Decimal(str(account.funds[0].get("total_assets", 0)))
         except Exception:
             pass
-
-        positions = self.position_repo.get_all()
-        holdings_value = Decimal("0")
-        active_long = [p for p in positions if p.qty > 0]
-        symbols = list({p.symbol for p in active_long})
-        price_map: dict[str, float] = {}
-        if symbols:
-            price_map = self.broker.get_current_prices(symbols)
-        for p in active_long:
-            price = price_map.get(p.symbol, 0.0)
-            if price > 0:
-                holdings_value += Decimal(str(price)) * p.qty
-        return cash + holdings_value
+        return Decimal("0")
 
     # 米国市場は季節問わず UTC 21:00 までに終了するため、これを取引日の区切りとする
     MARKET_DAY_CUTOFF_UTC = 21
@@ -431,17 +444,17 @@ class RiskService:
 
         pl = Decimal("0")
         for o in filled_orders:
-            if o.filled_price is not None and o.price is not None:
+            if o.filled_price is not None and o.price is not None and o.price > 0:
                 pl += (o.filled_price - o.price) * o.filled_qty
         return pl
 
-    def _create_close_order(self, pos: PaperPosition, current_price: float, label: str = "Risk Close") -> Order:
+    def _create_close_order(self, pos: SimpleNamespace, current_price: float, label: str = "Risk Close") -> Order:
         """ポジション決済の成行注文を moomoo 経由で発行する。
 
         買いポジション（qty>0）は SELL、空売り（qty<0）は BUY で決済する。
 
         Args:
-            pos: 決済する PaperPosition。
+            pos: 決済するポジション（SimpleNamespace）。
             current_price: 現在価格。
             label: 注文の戦略名として記録されるラベル。
 

@@ -10,9 +10,13 @@ class DailyPnlResponse(BaseModel):
     """日次損益サマリのレスポンス。"""
 
     date: datetime.date = Field(description="集計日。")
-    realized_pl: Decimal = Field(description="実現損益。")
-    unrealized_pl: Decimal = Field(description="含み損益。")
+    realized_pl: Decimal = Field(description="実現損益（約定注文から算出）。")
+    unrealized_pl: Decimal = Field(description="含み損益（moomooポジション現在値から算出）。")
     total_pl: Decimal = Field(description="合計損益（実現＋含み）。")
+    total_assets: Decimal | None = Field(default=None, description="moomoo口座の資産総額（accinfo_query.total_assets）。", examples=["[MASKED_PHONE]"])
+    account_growth: Decimal | None = Field(default=None, description="損益合計（資産総額 - 基準元本）。moomooベース。", examples=["88.14"])
+    prev_day_assets: Decimal | None = Field(default=None, description="前営業日の資産総額。前日比計算用。", examples=["[MASKED_PHONE]"])
+    day_change: Decimal | None = Field(default=None, description="前日比（本日資産総額 - 前日資産総額）。", examples=["151.39"])
 
 
 class SymbolPerformance(BaseModel):
@@ -31,9 +35,11 @@ class PnlSummaryResponse(BaseModel):
     """期間損益サマリのレスポンス。"""
 
     period: str = Field(description="集計期間。week / month / all。", examples=["month"])
-    realized_pl: Decimal = Field(description="実現損益。")
-    unrealized_pl: Decimal = Field(description="含み損益。")
-    total_pl: Decimal = Field(description="合計損益。")
+    realized_pl: Decimal = Field(description="実現損益（約定注文から算出）。")
+    unrealized_pl: Decimal = Field(description="含み損益（moomooポジション現在値から算出）。")
+    total_pl: Decimal = Field(description="合計損益（実現＋含み）。")
     total_trades: int = Field(description="総取引数。")
+    total_assets: Decimal | None = Field(default=None, description="moomoo口座の資産総額（accinfo_query.total_assets）。", examples=["[MASKED_PHONE]"])
+    account_growth: Decimal | None = Field(default=None, description="損益合計（資産総額 - 基準元本）。moomooベース。", examples=["88.14"])
     by_symbol: list[SymbolPerformance] = Field(description="銘柄別パフォーマンス。")
     by_strategy: list[dict] = Field(description="戦略別パフォーマンス。")

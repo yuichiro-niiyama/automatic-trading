@@ -31,6 +31,7 @@ class BotSetting(Base):
     auto_end_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
     auto_close_before_end: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     auto_close_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    base_capital: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("1000000.00"), comment="基準元本。損益計算の起点となる総資産額。入金時に更新する。")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
     )

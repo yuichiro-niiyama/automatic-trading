@@ -6,25 +6,32 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class PaperPositionResponse(BaseModel):
-    """模擬ポジションレスポンス。"""
+    """moomoo直参照のポジションレスポンス。"""
 
-    id: uuid.UUID = Field(description="ポジションの一意識別子。")
+    id: uuid.UUID = Field(description="ポジションの一意識別子（moomoo position_id から生成したUUID）。")
     symbol: str = Field(description="銘柄コード。例: US.AAPL", examples=["US.AAPL"])
-    qty: int = Field(description="保有数量（株）。正の整数。", examples=[10])
-    avg_cost_price: Decimal = Field(description="平均取得単価。", examples=["250.00"])
-    current_price: Decimal | None = Field(default=None, description="現在価格。取得失敗時は null。", examples=["255.50"])
-    market_value: Decimal | None = Field(default=None, description="当該ポジションの時価評価額。", examples=["2555.00"])
+    qty: int = Field(description="保有数量（株）。正は買い、負は空売り。", examples=[10])
+    avg_cost_price: Decimal = Field(description="平均取得単価（moomoo cost_price）。", examples=["250.00"])
+    current_price: Decimal | None = Field(default=None, description="現在値（moomoo nominal_price）。取得失敗時は null。", examples=["255.50"])
+    market_value: Decimal | None = Field(default=None, description="時価評価額（moomoo market_val を正とする）。", examples=["[MASKED_PHONE]"])
+    unrealized_pl: Decimal | None = Field(default=None, description="評価損益（moomoo unrealized_pl）。", examples=["50.00"])
+    pl_ratio: Decimal | None = Field(default=None, description="評価損益率（moomoo pl_ratio、小数表現）。", examples=["0.02"])
+    today_pl_val: Decimal | None = Field(default=None, description="本日損益（moomoo today_pl_val）。", examples=["10.00"])
+    pending_qty: int = Field(default=0, description="未約定の注文数量（買い注文は正、売り注文は負）。", examples=[10])
     updated_at: datetime = Field(description="最終更新日時（UTC）。")
 
     model_config = ConfigDict(from_attributes=True)
 
 
 class PaperPositionSummaryResponse(BaseModel):
-    """模擬ポジション一覧＋資金サマリ。"""
+    """moomoo直参照のポジション一覧＋資金サマリ。"""
 
-    positions: list[PaperPositionResponse] = Field(description="保有ポジション一覧。")
-    total_market_value: Decimal = Field(description="保有ポジションの時価総額。")
-    available_cash: Decimal = Field(description="利用可能資金（概算）。")
+    positions: list[PaperPositionResponse] = Field(description="保有ポジション一覧（moomoo position_list_query ベース）。")
+    total_market_value: Decimal = Field(description="保有ポジションの時価評価額（moomoo market_val 合計）。")
+    available_cash: Decimal = Field(description="預り金（moomoo accinfo_query.available_cash）。")
+    total_assets: Decimal | None = Field(default=None, description="資産総額（moomoo accinfo_query.total_assets）。", examples=["[MASKED_PHONE]"])
+    account_market_val: Decimal | None = Field(default=None, description="口座時価評価額（moomoo accinfo_query.market_val）。", examples=["[MASKED_PHONE]"])
+    account_unrealized_pl: Decimal | None = Field(default=None, description="口座評価損益（moomoo accinfo_query.unrealized_pl）。", examples=["37.35"])
     message: str = Field(default="ok")
 
 

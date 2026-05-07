@@ -78,12 +78,12 @@ def evaluate_pending_orders(
     summary="模擬ポジション一覧を取得",
     description=(
         "保有中の全ポジションと資金サマリを返します。"
-        "デフォルトはローカルDBから取得し、現在価格のみ moomoo からリアルタイム取得します。"
-        "source=broker でポジション情報も moomoo から直接取得します（デバッグ用）。"
+        "デフォルトは moomoo から直接取得し、moomooアプリと同一の値を表示します。"
+        "source=local でローカルDBから取得します（デバッグ用）。"
     ),
 )
 def list_paper_positions(
-    source: Annotated[str, Query(description="データソース。local（デフォルト、DB+現在価格）または broker（moomoo直接取得）。")] = "local",
+    source: Annotated[str, Query(description="データソース。broker（デフォルト、moomoo直接取得）または local（DB+現在価格）。")] = "broker",
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> PaperPositionSummaryResponse:

@@ -11,14 +11,14 @@ class BotStatusResponse(BaseModel):
     trading_mode: str = Field(description="現在の取引モード。paper または live。", examples=["paper"])
     emergency_stop_active: bool = Field(description="緊急停止が有効か。", examples=[False])
     emergency_stop_reason: str | None = Field(description="緊急停止の理由。", examples=[None])
-    daily_realized_pl: Decimal = Field(description="本日の実現損益。", examples=["[MASKED_PHONE]"])
-    max_daily_loss: Decimal = Field(description="日次最大損失上限。", examples=["[MASKED_PHONE]"])
+    daily_realized_pl: Decimal = Field(description="本日の実現損益。", examples=["123.45"])
+    max_daily_loss: Decimal = Field(description="日次最大損失上限。", examples=["1000000"])
     stop_loss_pct: Decimal = Field(default=Decimal("0"), description="信用買いの損切ライン（%）。", examples=["5.00"])
     take_profit_pct: Decimal = Field(default=Decimal("0"), description="信用買いの利確ライン（%）。", examples=["10.00"])
     stop_loss_pct_short: Decimal = Field(default=Decimal("0"), description="信用売りの損切ライン（%）。", examples=["5.00"])
     take_profit_pct_short: Decimal = Field(default=Decimal("0"), description="信用売りの利確ライン（%）。", examples=["10.00"])
     max_positions: int = Field(default=0, description="同時保有ポジション数の上限。0 は無制限。", examples=[5])
-    max_capital_per_symbol_pct: Decimal = Field(default=Decimal("0"), description="1銘柄あたり資金配分上限（対総資産%）。0 は無制限。", examples=["20.00"])
+    max_capital_per_symbol_pct: Decimal = Field(default=Decimal("0"), description="1銘柄あたり資金配分上限（対資産総額%）。0 は無制限。", examples=["20.00"])
     bot_enabled: bool = Field(description="Bot の自動運転が有効か。", examples=[False])
     long_enabled: bool = Field(default=True, description="信用買い（ロング）が有効か。", examples=[True])
     short_enabled: bool = Field(default=True, description="信用売り（ショート）が有効か。", examples=[True])
@@ -28,18 +28,19 @@ class BotStatusResponse(BaseModel):
     auto_end_time: str | None = Field(default=None, description="自動終了時刻（JST, HH:MM形式）。", examples=["06:00"])
     auto_close_before_end: bool = Field(default=True, description="自動終了前に全ポジションを決済するか。", examples=[True])
     auto_close_minutes: int = Field(default=5, description="自動終了の何分前にポジション決済するか。", examples=[5])
+    base_capital: Decimal = Field(default=Decimal("1000000"), description="基準元本。損益計算の起点。入金時に更新する。", examples=["1000000"])
 
 
 class BotSettingsUpdateRequest(BaseModel):
     """Bot 設定の更新リクエスト。全フィールド省略可（指定された項目のみ更新）。"""
 
-    max_daily_loss: Decimal | None = Field(default=None, description="日次最大損失上限。", examples=["[MASKED_PHONE]"])
+    max_daily_loss: Decimal | None = Field(default=None, description="日次最大損失上限。", examples=["1000000"])
     stop_loss_pct: Decimal | None = Field(default=None, description="信用買いの損切ライン（%）。", examples=["5.00"])
     take_profit_pct: Decimal | None = Field(default=None, description="信用買いの利確ライン（%）。", examples=["10.00"])
     stop_loss_pct_short: Decimal | None = Field(default=None, description="信用売りの損切ライン（%）。", examples=["5.00"])
     take_profit_pct_short: Decimal | None = Field(default=None, description="信用売りの利確ライン（%）。", examples=["10.00"])
     max_positions: int | None = Field(default=None, description="同時保有ポジション数の上限。0 は無制限。", examples=[5])
-    max_capital_per_symbol_pct: Decimal | None = Field(default=None, description="1銘柄あたり資金配分上限（対総資産%）。0 は無制限。", examples=["20.00"])
+    max_capital_per_symbol_pct: Decimal | None = Field(default=None, description="1銘柄あたり資金配分上限（対資産総額%）。0 は無制限。", examples=["20.00"])
     enabled: bool | None = Field(default=None, description="Bot の自動運転を有効にするか。", examples=[True])
     long_enabled: bool | None = Field(default=None, description="信用買い（ロング）を許可するか。", examples=[True])
     short_enabled: bool | None = Field(default=None, description="信用売り（ショート）を許可するか。", examples=[True])
@@ -48,6 +49,7 @@ class BotSettingsUpdateRequest(BaseModel):
     auto_end_time: str | None = Field(default=None, description="自動終了時刻（JST, HH:MM形式）。", examples=["06:00"])
     auto_close_before_end: bool | None = Field(default=None, description="自動終了前に全ポジションを決済するか。", examples=[True])
     auto_close_minutes: int | None = Field(default=None, description="自動終了の何分前にポジション決済するか。", examples=[5])
+    base_capital: Decimal | None = Field(default=None, description="基準元本。損益計算の起点。入金時に更新する。", examples=["1000000"])
 
 
 class BotSettingsUpdateResponse(BaseModel):
@@ -69,6 +71,7 @@ class BotSettingsUpdateResponse(BaseModel):
     auto_end_time: str | None = Field(default=None, description="更新後の自動終了時刻。", examples=["06:00"])
     auto_close_before_end: bool = Field(default=True, description="更新後の終了前自動決済設定。", examples=[True])
     auto_close_minutes: int = Field(default=5, description="更新後の決済実行タイミング（終了N分前）。", examples=[5])
+    base_capital: Decimal = Field(default=Decimal("1000000"), description="更新後の基準元本。", examples=["1000000"])
 
 
 class BotModeUpdateRequest(BaseModel):

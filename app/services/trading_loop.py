@@ -3,15 +3,16 @@
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from app.core.config import Settings, get_settings
 from app.core.database import SessionLocal
 from app.repositories.bot_setting_repository import BotSettingRepository
-from app.repositories.paper_position_repository import PaperPositionRepository
 from app.repositories.risk_state_repository import RiskStateRepository
 from app.repositories.strategy_config_repository import StrategyConfigRepository
 from app.repositories.watchlist_repository import WatchlistRepository
 from app.schemas.order import PaperOrderRequest
+from app.services.broker_service import BrokerService
 from app.services.cache_service import setting_cache
 from app.services.paper_trading_service import PaperTradingService
 from app.services.risk_service import RiskService
@@ -171,13 +172,16 @@ class TradingLoop:
                                             setting.auto_start_time,
                                             setting.auto_end_time)
                                 await self.start()
+                            # end までの残り時間（分）
+                            if current_minutes < end_minutes:
+                                to_end = end_minutes - current_minutes
+                            else:
+                                to_end = (1440 - current_minutes) + end_minutes
+                            # セッション開始直後は自動決済フラグをリセット
+                            if self._auto_close_done and to_end > setting.auto_close_minutes:
+                                self._auto_close_done = False
                             # 終了前の自動決済
                             if setting.auto_close_before_end and not self._auto_close_done:
-                                # end までの残り時間（分）を計算
-                                if current_minutes < end_minutes:
-                                    to_end = end_minutes - current_minutes
-                                else:
-                                    to_end = (1440 - current_minutes) + end_minutes
                                 if to_end <= setting.auto_close_minutes:
                                     logger.info("Auto-close positions before session end (%d min left)", to_end)
                                     self._auto_close_positions(db)
@@ -301,8 +305,16 @@ class TradingLoop:
         if not enabled:
             return
 
-        position_repo = PaperPositionRepository(db, trading_mode=bot_setting.trading_mode)
-        positions_all = {p.symbol: p for p in position_repo.get_all()}
+        # moomoo から最新ポジションを直接取得（ローカルDB不使用）
+        broker = BrokerService(self.settings, trading_mode=bot_setting.trading_mode)
+        broker_resp = broker.get_positions()
+        positions_all: dict[str, SimpleNamespace] = {}
+        if broker_resp.status == "ok":
+            for bp in broker_resp.positions:
+                sym = str(bp.get("code", ""))
+                qty = int(bp.get("qty", 0) or 0)
+                if qty != 0 and sym:
+                    positions_all[sym] = SimpleNamespace(symbol=sym, qty=qty)
         trading_svc = PaperTradingService(db, self.settings)
         signal_svc = SignalService(self.settings)
         risk_svc = RiskService(db, self.settings)
@@ -383,7 +395,7 @@ class TradingLoop:
 
         Args:
             symbol: 対象銘柄コード。
-            pos: PaperPosition または None。
+            pos: ポジション情報（SimpleNamespace）または None。
             result: SignalResult（evaluate_batch の結果）。
             qty: 注文数量。
             has_long: 買いポジション保有中か。

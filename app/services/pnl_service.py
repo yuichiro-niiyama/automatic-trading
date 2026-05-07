@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.models.daily_pnl import DailyPnl
 from app.models.order import Order
-from app.models.paper_position import PaperPosition
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.daily_pnl_repository import DailyPnlRepository
 from app.schemas.pnl import DailyPnlResponse, PnlSummaryResponse, SymbolPerformance
@@ -25,6 +24,35 @@ class PnlService:
         self.trading_mode = bot_setting.trading_mode
         self.repo = DailyPnlRepository(db, trading_mode=self.trading_mode)
 
+    def _get_base_capital(self) -> Decimal:
+        """Bot設定から基準元本を取得する。未設定の場合はデフォルト。"""
+        try:
+            setting = BotSettingRepository(self.db).get_latest()
+            if setting and setting.base_capital is not None and setting.base_capital > 0:
+                return setting.base_capital
+        except Exception:
+            pass
+        return Decimal("1000000.00")
+    def _fetch_account_data(self) -> tuple[Decimal | None, Decimal | None]:
+        """moomoo 口座情報から総資産と口座成長額を取得する。
+
+        Returns:
+            (total_assets, account_growth) のタプル。取得失敗時は (None, None)。
+        """
+        try:
+            broker = BrokerService(self.settings, trading_mode=self.trading_mode)
+            account = broker.get_account_information()
+            if account.status == "ok" and account.funds:
+                funds = account.funds[0]
+                raw = funds.get("total_assets")
+                if raw is not None:
+                    total_assets = Decimal(str(raw))
+                    growth = total_assets - self._get_base_capital()
+                    return total_assets, growth
+        except Exception:
+            pass
+        return None, None
+
     def compute_today(self) -> DailyPnlResponse:
         """本日の実現損益＋含み損益を計算して返す。DailyPnl テーブルにも反映する。
 
@@ -38,19 +66,31 @@ class PnlService:
         unrealized = self._compute_unrealized_pl()
         total = realized + unrealized
 
+        total_assets, account_growth = self._fetch_account_data()
+
         pnl = DailyPnl(
             date=today,
             realized_pl=realized,
             unrealized_pl=unrealized,
             total_pl=total,
+            total_assets=total_assets,
         )
         self.repo.upsert(pnl)
+
+        # 前日比
+        prev = self.repo.get_by_date(today - timedelta(days=1))
+        prev_assets = prev.total_assets if prev else None
+        day_change = total_assets - prev_assets if (total_assets is not None and prev_assets is not None) else None
 
         return DailyPnlResponse(
             date=today,
             realized_pl=realized,
             unrealized_pl=unrealized,
             total_pl=total,
+            total_assets=total_assets,
+            account_growth=account_growth,
+            prev_day_assets=prev_assets,
+            day_change=day_change,
         )
 
     def compute_for_date(self, target: date) -> DailyPnlResponse:
@@ -135,12 +175,15 @@ class PnlService:
         realized_pl, trades = self._analyze_trades(filled)
         unrealized_pl = self._compute_unrealized_pl()
 
+        total_assets, account_growth = self._fetch_account_data()
         return PnlSummaryResponse(
             period=period,
             realized_pl=realized_pl,
             unrealized_pl=unrealized_pl,
             total_pl=realized_pl + unrealized_pl,
             total_trades=len(trades),
+            total_assets=total_assets,
+            account_growth=account_growth,
             by_symbol=self._group_by_symbol(trades),
             by_strategy=self._group_by_strategy(trades),
         )
@@ -310,28 +353,35 @@ class PnlService:
 
         pl = Decimal("0")
         for o in filled:
-            if o.filled_price is not None and o.price is not None:
+            if o.filled_price is not None and o.price is not None and o.price > 0:
                 pl += (o.filled_price - o.price) * o.filled_qty
         return pl
 
     def _compute_unrealized_pl(self) -> Decimal:
-        """保有ポジションから含み損益を計算する（現在価格ベース）。
+        """moomoo のポジション一覧から含み損益を計算する（現在価格ベース）。
+
+        moomoo の position_list_query を正とし、ローカルDBの paper_positions は参照しない。
 
         Returns:
             全保有ポジションの含み損益合計。
         """
-        positions = self.db.query(PaperPosition).filter(
-            PaperPosition.qty > 0, PaperPosition.trading_mode == self.trading_mode
-        ).all()
-        if not positions:
+        broker = BrokerService(self.settings, trading_mode=self.trading_mode)
+        broker_resp = broker.get_positions()
+        if broker_resp.status != "ok" or not broker_resp.positions:
             return Decimal("0")
 
-        symbols = [p.symbol for p in positions]
-        price_map = BrokerService(self.settings, trading_mode=self.trading_mode).get_current_prices(symbols)
+        pos_map: dict[str, dict] = {}
+        for bp in broker_resp.positions:
+            sym = str(bp.get("code", ""))
+            qty = int(bp.get("qty", 0) or 0)
+            nominal = float(bp.get("nominal_price", 0) or 0)
+            if qty != 0 and sym and nominal > 0:
+                pos_map[sym] = {"qty": qty, "cost": Decimal(str(bp.get("cost_price", 0) or 0)), "price": Decimal(str(nominal))}
+
+        if not pos_map:
+            return Decimal("0")
 
         pl = Decimal("0")
-        for pos in positions:
-            current = Decimal(str(price_map.get(pos.symbol, 0)))
-            if current > 0:
-                pl += (current - pos.avg_cost_price) * pos.qty
+        for sym, pos in pos_map.items():
+            pl += (pos["price"] - pos["cost"]) * pos["qty"]
         return pl

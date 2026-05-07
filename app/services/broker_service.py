@@ -171,26 +171,21 @@ class BrokerService:
         return MarketSnapshotResponse(status="ok", symbols=symbols, rows=rows, message="Market snapshot retrieved.")
 
     def get_current_prices(self, symbols: list[str]) -> dict[str, float]:
-        """全セッション（24時間）で現在価格を取得する。
+        """position_list_query の nominal_price を現在価格として返す。
 
-        subscribe(TICKER, extended_time=True) + get_rt_ticker を使い、
-        プレマーケット・通常取引・アフターマーケット・時間外のすべてで
-        最新の約定価格を返す。moomoo アプリと同等のデータソース。
-
-        moomoo SDK 仕様:
-        - get_market_snapshot の last_price は RTH のみ更新
-        - get_stock_quote の last_price も RTH のみ
-        - 時間外は TICKER 購読 + get_rt_ticker が必要（extended_time=True が有効）
+        moomoo の position_list_query が返す nominal_price は、
+        moomoo アプリで表示されるポジション評価用の現在価格と同一である。
+        市場セッション（プレマーケット・通常取引・アフターマーケット・時間外）に
+        応じて moomoo サーバー側で適切な価格が設定されるため、
+        セッションを問わず moomoo アプリと完全一致する。
 
         Args:
             symbols: 取得対象の銘柄コード一覧。
 
         Returns:
             銘柄コードをキーとする現在価格の辞書。取得失敗時は空辞書。
-        結果は5秒間キャッシュされ、同一サイクル内の重複リクエストを防止する。
+        結果は3秒間キャッシュされ、同一サイクル内の重複リクエストを防止する。
         """
-        import time
-
         from app.services.cache_service import market_data_cache
 
         if not symbols:
@@ -201,29 +196,17 @@ class BrokerService:
         if cached is not None:
             return cached
 
+        result: dict[str, float] = {}
         try:
-            sdk = self._load_sdk()
-            quote_ctx = sdk.OpenQuoteContext(
-                host=self.settings.moomoo_opend_host,
-                port=self.settings.moomoo_opend_port,
-            )
-            try:
-                # TICKER + extended_time=True で全セッションのリアルタイムデータを購読
-                quote_ctx.subscribe(symbols, [sdk.SubType.TICKER], extended_time=True)
-                time.sleep(0.3)
-
-                result: dict[str, float] = {}
-                for sym in symbols:
-                    try:
-                        ret, data = quote_ctx.get_rt_ticker(sym, num=1)
-                        if ret == 0 and data is not None and len(data) > 0:
-                            price = float(data.iloc[0].get("price", 0) or 0)
-                            if price > 0:
-                                result[sym] = price
-                    except Exception:
-                        continue
-            finally:
-                quote_ctx.close()
+            pos_resp = self.get_positions()
+            if pos_resp.status != "ok":
+                return {}
+            for bp in pos_resp.positions:
+                sym = str(bp.get("code", ""))
+                if sym and sym in set(symbols):
+                    price = float(bp.get("nominal_price", 0) or 0)
+                    if price > 0:
+                        result[sym] = price
         except Exception:
             return {}
 
@@ -252,7 +235,7 @@ class BrokerService:
                         message=str(account_data),
                     )
 
-                ret_funds, fund_data = trade_ctx.accinfo_query(trd_env=self._get_trade_env(sdk))
+                ret_funds, fund_data = trade_ctx.accinfo_query(trd_env=self._get_trade_env(sdk), refresh_cache=True)
                 if ret_funds != getattr(sdk, "RET_OK", 0):
                     return BrokerAccountResponse(
                         status="error",
@@ -297,6 +280,7 @@ class BrokerService:
                 ret, data = trade_ctx.position_list_query(
                     position_market=self._get_trade_market(sdk),
                     trd_env=self._get_trade_env(sdk),
+                    refresh_cache=True,
                 )
             finally:
                 trade_ctx.close()
@@ -346,6 +330,7 @@ class BrokerService:
                     ret, data = trade_ctx.order_list_query(
                         order_market=self._get_trade_market(sdk),
                         trd_env=self._get_trade_env(sdk),
+                        refresh_cache=True,
                     )
             finally:
                 trade_ctx.close()
@@ -398,6 +383,7 @@ class BrokerService:
                     ret, data = trade_ctx.deal_list_query(
                         deal_market=self._get_trade_market(sdk),
                         trd_env=self._get_trade_env(sdk),
+                        refresh_cache=True,
                     )
             finally:
                 trade_ctx.close()

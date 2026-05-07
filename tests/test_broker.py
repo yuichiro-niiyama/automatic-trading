@@ -128,31 +128,31 @@ class DummyTradeContext:
     def get_acc_list(self) -> tuple[int, list[dict[str, object]]]:
         return 0, [{"acc_id": 1, "trd_env": "SIMULATE", "trdmarket_auth": ["US"], "acc_type": "MARGIN"}]
 
-    def accinfo_query(self, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+    def accinfo_query(self, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
         assert trd_env == "SIMULATE"
         return 0, [{"power": 100000.0, "cash": 100000.0}]
 
-    def position_list_query(self, position_market: str, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+    def position_list_query(self, position_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
         assert position_market == "US"
         assert trd_env == "SIMULATE"
         return 0, [{"code": "US.AAPL", "qty": 10}]
 
-    def order_list_query(self, order_market: str, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+    def order_list_query(self, order_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
         assert order_market == "US"
         assert trd_env == "SIMULATE"
         return 0, [{"order_id": "1", "code": "US.AAPL", "order_status": "SUBMITTED"}]
 
-    def history_order_list_query(self, order_market: str, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+    def history_order_list_query(self, order_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
         assert order_market == "US"
         assert trd_env == "SIMULATE"
         return 0, [{"order_id": "2", "code": "US.MSFT", "order_status": "FILLED_ALL"}]
 
-    def deal_list_query(self, deal_market: str, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+    def deal_list_query(self, deal_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
         assert deal_market == "US"
         assert trd_env == "SIMULATE"
         return 0, [{"deal_id": "1", "order_id": "1", "code": "US.AAPL"}]
 
-    def history_deal_list_query(self, deal_market: str, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+    def history_deal_list_query(self, deal_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
         assert deal_market == "US"
         assert trd_env == "SIMULATE"
         return 0, [{"deal_id": "2", "order_id": "2", "code": "US.MSFT"}]
@@ -174,7 +174,7 @@ DummySdk.OpenSecTradeContext = DummyTradeContext
 
 
 class UnsupportedDealTradeContext(DummyTradeContext):
-    def deal_list_query(self, deal_market: str, trd_env: str) -> tuple[int, str]:
+    def deal_list_query(self, deal_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, str]:
         assert deal_market == "US"
         assert trd_env == "SIMULATE"
         return 1, "Paper trading does not support deal data."
@@ -194,7 +194,7 @@ class TimeoutSdk(DummySdk):
 
 
 class DisconnectedTradeContext(DummyTradeContext):
-    def position_list_query(self, position_market: str, trd_env: str) -> tuple[int, list[dict[str, object]]]:
+    def position_list_query(self, position_market: str, trd_env: str, refresh_cache: bool = False) -> tuple[int, list[dict[str, object]]]:
         raise ConnectionResetError(54, "connection reset by peer")
 
 

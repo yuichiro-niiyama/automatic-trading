@@ -1,8 +1,11 @@
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 from app.core.config import Settings
 from app.models.order import Order
@@ -114,20 +117,21 @@ class PaperTradingService:
         available_cash = self._fetch_available_cash()
         if current_price <= 0:
             return self._build_response(
-                self._create_rejected(request, "Failed to fetch current price."),
+                self._build_rejected(request, "Failed to fetch current price."),
             )
 
         # 3. リスクチェック（緊急停止・日次損失・ポジション数・資金配分）
         investment_amount = Decimal(str(current_price)) * request.qty
         risk = self.risk_service.check_before_order(request.symbol, investment_amount)
         if not risk.passed:
-            order = self._create_rejected(request, risk.message)
             self.notification.notify(
                 NotificationEvent.ORDER_REJECTED,
                 f"{request.symbol} {request.side} rejected: {risk.message}",
                 {"symbol": request.symbol, "side": request.side, "qty": request.qty, "reason": risk.message},
             )
-            return self._build_response(order)
+            return self._build_response(
+                self._build_rejected(request, risk.message),
+            )
 
         # 4. バリデーション
         pos = self.position_repo.get_by_symbol(request.symbol)
@@ -145,13 +149,14 @@ class PaperTradingService:
             existing_pending_qty=pending_qty,
         )
         if not validation.valid:
-            order = self._create_rejected(request, validation.message)
             self.notification.notify(
                 NotificationEvent.ORDER_REJECTED,
                 f"{request.symbol} {request.side} validation failed: {validation.message}",
                 {"symbol": request.symbol, "side": request.side, "qty": request.qty, "reason": validation.message},
             )
-            return self._build_response(order)
+            return self._build_response(
+                self._build_rejected(request, validation.message),
+            )
 
         # 5. moomoo に発注
         limit_price = float(request.limit_price) if request.limit_price else None
@@ -164,8 +169,9 @@ class PaperTradingService:
         )
 
         if result["status"] != "ok":
-            order = self._create_rejected(request, f"Broker rejected: {result['message']}")
-            return self._build_response(order)
+            return self._build_response(
+                self._build_rejected(request, f"Broker rejected: {result['message']}"),
+            )
 
         broker_order_id = result["broker_order_id"]
 
@@ -209,37 +215,69 @@ class PaperTradingService:
         if source != "local":
             return self._get_broker_positions()
 
-        # 既存のローカルDB取得ロジック
+        # 既存のローカルDB取得ロジック（デバッグ用）
         positions = self.position_repo.get_all()
+        position_by_symbol = {p.symbol: p for p in positions}
 
-        symbols = list({p.symbol for p in positions})
-        price_map = self.broker.get_current_prices(symbols) if symbols else {}
+        # PENDING注文も収集（未約定の注文数量を pending_qty に反映）
+        pending_orders = self.order_repo.get_open_orders()
+        pending_by_symbol: dict[str, int] = {}
+        for o in pending_orders:
+            delta = o.qty - o.filled_qty if o.side == "BUY" else -(o.qty - o.filled_qty)
+            pending_by_symbol[o.symbol] = pending_by_symbol.get(o.symbol, 0) + delta
+
+        all_symbols = list(set(list(position_by_symbol.keys()) + list(pending_by_symbol.keys())))
+        price_map = self.broker.get_current_prices(all_symbols) if all_symbols else {}
 
         total_market_value = Decimal("0")
         pos_responses: list[PaperPositionResponse] = []
+
         for p in positions:
-            current_price = Decimal(str(price_map[p.symbol])) if p.symbol in price_map else None
-            market_value = current_price * p.qty if current_price else None
-            if market_value:
+            sym = p.symbol
+            pending = pending_by_symbol.get(sym, 0)
+            current_price = Decimal(str(price_map[sym])) if sym in price_map else None
+
+            if current_price is not None and current_price > 0:
+                market_value = current_price * abs(p.qty)
+                unrealized_pl = (current_price - p.avg_cost_price) * p.qty
+                cost_abs = p.avg_cost_price * abs(p.qty)
+                pl_ratio = unrealized_pl / cost_abs if cost_abs > 0 else Decimal("0")
                 total_market_value += market_value
+            else:
+                market_value = None
+                unrealized_pl = None
+                pl_ratio = None
+
             pos_responses.append(PaperPositionResponse(
-                id=p.id, symbol=p.symbol, qty=p.qty,
+                id=p.id, symbol=sym, qty=p.qty,
                 avg_cost_price=p.avg_cost_price, updated_at=p.updated_at,
                 current_price=current_price,
                 market_value=market_value,
+                unrealized_pl=unrealized_pl,
+                pl_ratio=pl_ratio,
+                pending_qty=pending,
             ))
 
-        # 口座情報は1回だけ取得（cash + market_val 両方に使う）
+        # 口座情報（cash + 口座レベルの値を取得）
         available_cash = Decimal("0")
+        total_assets = None
+        account_market_val = None
+        account_unrealized_pl = None
         account = self.broker.get_account_information()
         if account.status == "ok" and account.funds:
             funds = account.funds[0]
-            available_cash = Decimal(str(funds.get("available_cash") or funds.get("cash", 0) or 0))
+            available_cash = self._safe_decimal(funds.get("available_cash") or funds.get("cash", 0) or 0) or Decimal("0")
+            total_assets = self._safe_decimal(funds.get("total_assets"))
+            account_market_val = self._safe_decimal(funds.get("market_val"))
+            account_unrealized_pl = self._safe_decimal(funds.get("unrealized_pl"))
 
         return PaperPositionSummaryResponse(
             positions=pos_responses,
             total_market_value=total_market_value,
             available_cash=available_cash,
+            total_assets=total_assets,
+            account_market_val=account_market_val,
+            account_unrealized_pl=account_unrealized_pl,
             message="ok",
         )
 
@@ -330,6 +368,7 @@ class PaperTradingService:
         """全保有ポジションを成行決済する。
 
         買いポジション（qty>0）は売却、空売りポジション（qty<0）は買戻しで決済する。
+        すべて moomoo 経由で実注文を発行し、DB だけを先に更新することはしない。
 
         Args:
             reason: 決済理由。
@@ -337,53 +376,64 @@ class PaperTradingService:
         Returns:
             決済結果のサマリ（closed_count, failed_count, closed_symbols）。
         """
-        positions = self.position_repo.get_all()
+        # moomoo から最新ポジションを直接取得（ローカルDB不使用）
+        broker_resp = self.broker.get_positions()
+        if broker_resp.status != "ok":
+            return {"closed_count": 0, "failed_count": 0, "closed_symbols": [],
+                    "message": f"Broker position fetch failed: {broker_resp.message}"}
+
         closed: list[str] = []
         failed: list[str] = []
 
-        for pos in positions:
-            if pos.qty == 0:
+        for bp in broker_resp.positions:
+            symbol = str(bp.get("code", ""))
+            qty = int(bp.get("qty", 0) or 0)
+            cost = Decimal(str(bp.get("cost_price", 0) or 0))
+            if qty == 0 or not symbol:
                 continue
 
-            if pos.qty > 0:
+            if qty > 0:
                 side = "SELL"
-                qty = pos.qty
+                order_qty = qty
             else:
                 side = "BUY"
-                qty = abs(pos.qty)
+                order_qty = abs(qty)
 
             result = self.broker.place_order(
-                symbol=pos.symbol,
+                symbol=symbol,
                 side=side,
                 order_type="MARKET",
-                qty=qty,
+                qty=order_qty,
             )
             if result["status"] != "ok":
-                failed.append(pos.symbol)
+                logger.error("Auto-close order REJECTED: %s %s qty=%s reason=%s",
+                             symbol, side, order_qty, result.get("message", "unknown"))
+                failed.append(symbol)
                 continue
 
             broker_order_id = result["broker_order_id"]
             order = Order(
-                symbol=pos.symbol,
+                symbol=symbol,
                 side=side,
                 order_type="MARKET",
-                qty=qty,
-                price=pos.avg_cost_price,
+                qty=order_qty,
+                price=cost,
                 broker_order_id=broker_order_id,
                 trading_mode=self.trading_mode,
+                strategy_name=f"Auto Close ({reason})",
                 status="PENDING",
                 message=f"Session close liquidation: {reason}.",
             )
             self.order_repo.create(order)
             self.audit.log("POSITION_CLOSED", "order", str(order.id), {
-                "symbol": pos.symbol, "qty": qty, "side": side, "reason": reason, "broker_order_id": broker_order_id,
+                "symbol": symbol, "qty": order_qty, "side": side, "reason": reason, "broker_order_id": broker_order_id,
             })
 
             self._sync_order_with_broker(order)
             if order.status in ("FILLED", "PARTIAL"):
-                closed.append(pos.symbol)
+                closed.append(symbol)
             else:
-                failed.append(pos.symbol)
+                failed.append(symbol)
 
         return {
             "closed_count": len(closed),
@@ -496,6 +546,18 @@ class PaperTradingService:
             message=f"Synced {len(added)} added, {len(updated)} updated, {len(removed)} removed.",
         )
 
+    def sync_orders_full(self) -> OrderSyncResponse:
+        """moomoo から全履歴注文を取得し、ローカルの orders テーブルを完全同期する。
+
+        moomoo の history_order_list_query を正とし、全注文を moomoo の実データで上書きする。
+        約定価格（dealt_avg_price）は moomoo の実際の約定価格を使用する。
+
+        Returns:
+            差分サマリを含む OrderSyncResponse。
+        """
+        broker_resp = self.broker.get_orders(history=True)
+        return self._sync_orders_from_broker(broker_resp)
+
     def sync_orders(self) -> OrderSyncResponse:
         """moomoo から当日注文を取得し、ローカルの orders テーブルと同期する。
 
@@ -505,6 +567,15 @@ class PaperTradingService:
             差分サマリを含む OrderSyncResponse。
         """
         broker_resp = self.broker.get_orders(history=False)
+        return self._sync_orders_from_broker(broker_resp)
+
+    def _sync_orders_from_broker(self, broker_resp) -> OrderSyncResponse:
+        """moomoo の注文レスポンスをローカル orders テーブルに同期する内部メソッド。"""
+        if broker_resp.status != "ok":
+            return OrderSyncResponse(
+                status="error",
+                message=f"Broker order fetch failed: {broker_resp.message}",
+            )
         if broker_resp.status != "ok":
             return OrderSyncResponse(
                 status="error",
@@ -543,12 +614,15 @@ class PaperTradingService:
             if local is None:
                 session = str(bo.get("session", ""))
                 session_label = {"RTH": "立会", "ETH": "時間外"}.get(session, session)
+                # moomoo の実約定価格を price に設定（BUY=買付原価、SELL=決済時の原価は後で補完）
+                order_price = Decimal(str(dealt_avg)) if dealt_avg > 0 and side == "BUY" else None
                 order = Order(
                     broker_order_id=broker_order_id,
                     symbol=symbol,
                     side=side,
                     order_type=order_type,
                     qty=qty,
+                    price=order_price,
                     limit_price=Decimal(str(price)) if price > 0 else None,
                     filled_qty=dealt_qty,
                     filled_price=Decimal(str(dealt_avg)) if dealt_avg > 0 else None,
@@ -565,12 +639,14 @@ class PaperTradingService:
                     action="created", new_status=internal_status,
                 ))
             else:
-                if local.status != internal_status or local.filled_qty != dealt_qty:
+                if local.status != internal_status or local.filled_qty != dealt_qty or (local.price is None and side == "BUY" and dealt_avg > 0):
                     prev = local.status
                     local.status = internal_status
                     local.filled_qty = dealt_qty
                     if dealt_avg > 0:
                         local.filled_price = Decimal(str(dealt_avg))
+                        if side == "BUY" and local.price is None:
+                            local.price = Decimal(str(dealt_avg))
                     local.message = f"Synced from broker: {moomoo_status}"
                     self.order_repo.update(local)
                     updated.append(OrderSyncItem(
@@ -594,11 +670,37 @@ class PaperTradingService:
     # private helpers
     # ------------------------------------------------------------------
 
-    def _get_broker_positions(self) -> PaperPositionSummaryResponse:
-        """moomoo から直接ポジションを取得する（ローカルDB不使用）。
+    @staticmethod
+    def _safe_decimal(value: object) -> Decimal | None:
+        """moomoo の戻り値を安全に Decimal へ変換する。
 
-        ポジションの数量・取得単価は moomoo の position_list_query を正とし、
-        現在価格・時価評価額は get_stock_quote で全セッション対応でリアルタイム取得する。
+        NaN, Inf, 空文字, 変換不能な文字列は None を返す。
+
+        Args:
+            value: 変換元の値（float, str, int, None 等）。
+
+        Returns:
+            Decimal 値、または変換不能時は None。
+        """
+        if value is None:
+            return None
+        try:
+            d = Decimal(str(value))
+            if not d.is_finite():
+                return None
+            return d
+        except Exception:
+            return None
+
+    def _get_broker_positions(self) -> PaperPositionSummaryResponse:
+        """moomoo から直接ポジションと口座情報を取得し、moomooアプリと完全一致させる。
+
+        - ポジション数量・取得単価: moomoo position_list_query（refresh_cache=True）
+        - 現在価格: QUOTE 購読 + get_stock_quote（セッション別価格で24h対応）
+        - 時価評価額・評価損益: 現在価格 × 数量 で計算（moomooアプリと同方式）
+        - 本日損益: moomoo position_list_query の today_pl_val をそのまま使用
+        - 口座情報: moomoo accinfo_query（refresh_cache=True）の total_assets,
+          market_val, unrealized_pl, available_cash をそのまま使用
 
         Returns:
             ブローカーソースの PaperPositionSummaryResponse。
@@ -614,81 +716,86 @@ class PaperTradingService:
 
         from datetime import datetime, timezone
 
-        # まずポジション一覧を構築
+        # ポジション一覧を構築（moomoo の nominal_price, market_val を正とする）
         pos_list: list[dict] = []
-        symbols: list[str] = []
         for bp in broker_resp.positions:
             symbol = str(bp.get("code", ""))
             qty = int(bp.get("qty", 0) or 0)
             if qty == 0 or not symbol:
                 continue
+            nominal_price = self._safe_decimal(bp.get("nominal_price", 0) or 0)
+            market_val_raw = self._safe_decimal(bp.get("market_val", 0) or 0)
             pos_list.append({
                 "symbol": symbol,
                 "qty": qty,
                 "cost_price": Decimal(str(bp.get("cost_price", 0) or 0)),
+                "nominal_price": nominal_price,
+                "market_val": market_val_raw,
+                "today_pl_val": self._safe_decimal(bp.get("today_pl_val", 0) or 0),
+                "position_id": str(bp.get("position_id", symbol)),
             })
-            symbols.append(symbol)
-
-        # 現在価格を get_stock_quote から取得（全セッション対応）
-        price_map = self.broker.get_current_prices(symbols) if symbols else {}
 
         pos_responses: list[PaperPositionResponse] = []
-        total_market_value_snapshot = Decimal("0")
-        priced_count = 0
+        total_market_value = Decimal("0")
         for p in pos_list:
             sym = p["symbol"]
-            realtime_price = price_map.get(sym)
-            current_price = Decimal(str(realtime_price)) if realtime_price else None
-            market_value = current_price * p["qty"] if current_price else None
-            if market_value:
-                total_market_value_snapshot += market_value
-                priced_count += 1
+            qty = p["qty"]
+            cost = p["cost_price"]
+
+            # 現在価格 = moomoo の nominal_price（moomooアプリと完全一致）
+            current_price = p["nominal_price"]
+
+            # 時価評価額 = moomoo の market_val を正とする
+            market_value = p["market_val"]
+
+            if current_price is not None and current_price > 0:
+                if market_value is None or market_value == 0:
+                    market_value = current_price * abs(qty)
+                unrealized_pl = (current_price - cost) * qty
+                pl_ratio = unrealized_pl / (cost * abs(qty)) if cost > 0 and qty != 0 else Decimal("0")
+                total_market_value += market_value
+            else:
+                market_value = None
+                unrealized_pl = None
+                pl_ratio = None
+
+            today_pl = p["today_pl_val"] if p["today_pl_val"] and p["today_pl_val"] != 0 else None
+
             pos_uuid = uuid.uuid5(uuid.NAMESPACE_OID, sym)
             pos_responses.append(PaperPositionResponse(
                 id=pos_uuid,
                 symbol=sym,
-                qty=p["qty"],
-                avg_cost_price=p["cost_price"],
+                qty=qty,
+                avg_cost_price=cost,
                 current_price=current_price,
                 market_value=market_value,
+                unrealized_pl=unrealized_pl,
+                pl_ratio=pl_ratio,
+                today_pl_val=today_pl,
                 updated_at=datetime.now(timezone.utc),
             ))
 
-        # 口座情報は1回だけ取得
+        # 口座情報（moomoo accinfo_query の値をそのまま使用）
         available_cash = Decimal("0")
+        total_assets = None
+        account_market_val = None
+        account_unrealized_pl = None
         account = self.broker.get_account_information()
         if account.status == "ok" and account.funds:
             funds = account.funds[0]
-            available_cash = Decimal(str(funds.get("available_cash") or funds.get("cash", 0) or 0))
-            if total_market_value_snapshot == 0 and pos_responses:
-                total_market_value_snapshot = Decimal(str(funds.get("market_val") or funds.get("market_value", 0) or 0))
+            available_cash = self._safe_decimal(funds.get("available_cash") or funds.get("cash", 0) or 0) or Decimal("0")
+            total_assets = self._safe_decimal(funds.get("total_assets"))
+            account_market_val = self._safe_decimal(funds.get("market_val"))
+            account_unrealized_pl = self._safe_decimal(funds.get("unrealized_pl"))
 
-        # 市場セッション判定
-        try:
-            from zoneinfo import ZoneInfo
-            et = datetime.now(ZoneInfo("America/New_York"))
-            hour_min = et.hour * 60 + et.minute
-            if et.weekday() >= 5:
-                session = "休場"
-            elif hour_min < 4 * 60:
-                session = "時間外"
-            elif hour_min < 9 * 60 + 30:
-                session = "プレマーケット"
-            elif hour_min < 16 * 60:
-                session = "通常取引"
-            elif hour_min < 20 * 60:
-                session = "アフターマーケット"
-            else:
-                session = "時間外"
-        except Exception:
-            session = "不明"
-
-        now_utc = datetime.now(timezone.utc).strftime("%H:%M:%S")
         return PaperPositionSummaryResponse(
             positions=pos_responses,
-            total_market_value=total_market_value_snapshot,
+            total_market_value=total_market_value,
             available_cash=available_cash,
-            message=f"[{session}] [DIAG {now_utc} UTC] broker_pos={len(broker_resp.positions)} pos={len(pos_list)} priced={priced_count}/{len(pos_list)} mktval={total_market_value_snapshot} cash={available_cash}",
+            total_assets=total_assets,
+            account_market_val=account_market_val,
+            account_unrealized_pl=account_unrealized_pl,
+            message="ok",
         )
 
     # ------------------------------------------------------------------
@@ -791,9 +898,9 @@ class PaperTradingService:
             order.filled_price = Decimal(str(dealt_avg)) if dealt_avg > 0 else order.filled_price
 
             # 注文の原価をポジションから設定（SELL=買い決済, BUY=空売り買戻し）
-            if order.price is None:
+            if order.price is None or order.price == 0:
                 pos = self.position_repo.get_by_symbol(order.symbol)
-                if pos is not None:
+                if pos is not None and pos.avg_cost_price is not None and pos.avg_cost_price > 0:
                     order.price = pos.avg_cost_price
 
             qty_delta = new_filled if order.side == "BUY" else -new_filled
@@ -842,7 +949,11 @@ class PaperTradingService:
         account = self.broker.get_account_information()
         if account.status == "ok" and account.funds:
             funds = account.funds[0]
-            return float(funds.get("available_cash") or funds.get("cash", 0) or 0)
+            raw = funds.get("available_cash") or funds.get("cash", 0) or 0
+            try:
+                return float(raw)
+            except (ValueError, TypeError):
+                return 0.0
         return 0.0
 
     def _fetch_market_value(self) -> Decimal:
@@ -854,32 +965,31 @@ class PaperTradingService:
         account = self.broker.get_account_information()
         if account.status == "ok" and account.funds:
             funds = account.funds[0]
-            return Decimal(str(funds.get("market_val") or funds.get("market_value", 0) or 0))
+            return self._safe_decimal(funds.get("market_val") or funds.get("market_value", 0) or 0) or Decimal("0")
         return Decimal("0")
 
-    def _create_rejected(self, request: PaperOrderRequest, message: str) -> Order:
-        """バリデーション失敗時のリジェクト注文レコードを作成し DB に保存する。
+    @staticmethod
+    def _build_rejected(request: PaperOrderRequest, message: str) -> Order:
+        """リジェクト結果を表す未保存の Order オブジェクトを生成する。
+
+        DBには保存せず、APIレスポンス用のインメモリオブジェクトのみ返す。
+        リジェクトはログ出力のみで、DB蓄積は不要。
 
         Args:
             request: 元の注文リクエスト。
             message: リジェクト理由。
 
         Returns:
-            作成された REJECTED 状態の Order。
+            未保存の REJECTED 状態の Order（APIレスポンス用）。
         """
-        order = Order(
+        return Order(
             symbol=request.symbol, side=request.side, order_type=request.order_type,
             qty=request.qty, limit_price=request.limit_price,
             idempotency_key=request.idempotency_key,
             strategy_name=request.strategy_name,
-            trading_mode=self.trading_mode,
+            trading_mode="paper",
             status="REJECTED", message=message,
         )
-        self.order_repo.create(order)
-        self.audit.log("ORDER_REJECTED", "order", str(order.id), {
-            "symbol": order.symbol, "side": order.side, "qty": order.qty, "reason": message,
-        })
-        return order
 
     @staticmethod
     def _build_response(order: Order) -> PaperOrderResponse:
