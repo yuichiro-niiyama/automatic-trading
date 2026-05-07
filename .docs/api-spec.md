@@ -106,7 +106,7 @@ GET /api/market/candles
 GET /api/bot/status
 
 - Bot の現在状態を返す。
-- レスポンス: `trading_mode`（paper/live）, `emergency_stop_active`, `emergency_stop_reason`, `daily_realized_pl`, `max_daily_loss`, `stop_loss_pct`（信用買い損切ライン%）, `take_profit_pct`（信用買い利確ライン%）, `stop_loss_pct_short`（信用売り損切ライン%）, `take_profit_pct_short`（信用売り利確ライン%）, `max_positions`（同時保有ポジション上限, 0=無制限）, `max_capital_per_symbol_pct`（1銘柄あたり資金配分上限%, 0=無制限）, `bot_enabled`, `long_enabled`（信用買い許可）, `short_enabled`（信用売り許可）, `loop_running`（取引ループがバックグラウンドで実行中か）, `auto_start_enabled`（自動開始/終了の有効状態）, `auto_start_time`（自動開始時刻 JST HH:MM形式）, `auto_end_time`（自動終了時刻 JST HH:MM形式）, `auto_close_before_end`（終了前自動決済の有効状態）, `auto_close_minutes`（終了何分前に決済するか）.
+- レスポンス: `trading_mode`（paper/live）, `emergency_stop_active`, `emergency_stop_reason`, `daily_realized_pl`, `max_daily_loss`, `stop_loss_pct`（信用買い損切ライン%）, `take_profit_pct`（信用買い利確ライン%）, `stop_loss_pct_short`（信用売り損切ライン%）, `take_profit_pct_short`（信用売り利確ライン%）, `max_positions`（同時保有ポジション上限, 0=無制限）, `max_capital_per_symbol_pct`（1銘柄あたり資金配分上限%, 0=無制限）, `bot_enabled`, `long_enabled`（信用買い許可）, `short_enabled`（信用売り許可）, `loop_running`（取引ループがバックグラウンドで実行中か）, `auto_start_enabled`（自動開始/終了の有効状態）, `auto_start_time`（自動開始時刻 JST HH:MM形式）, `auto_end_time`（自動終了時刻 JST HH:MM形式）, `auto_close_before_end`（終了前自動決済の有効状態）, `auto_close_minutes`（終了何分前に決済するか）, `base_capital`（基準元本。損益計算の起点。入金時に更新）。
 
 PATCH /api/bot/mode
 
@@ -130,7 +130,7 @@ POST /api/bot/stop
 PATCH /api/bot/settings
 
 - Bot のリスク上限や自動運転フラグを更新する。指定された項目のみ部分更新。
-- Body（すべて省略可）: `max_daily_loss`, `stop_loss_pct`（信用買い損切%）, `take_profit_pct`（信用買い利確%）, `stop_loss_pct_short`（信用売り損切%）, `take_profit_pct_short`（信用売り利確%）, `max_positions`, `max_capital_per_symbol_pct`, `enabled`, `long_enabled`（信用買い許可）, `short_enabled`（信用売り許可）, `auto_start_enabled`（自動開始/終了のON/OFF）, `auto_start_time`（開始時刻 JST HH:MM）, `auto_end_time`（終了時刻 JST HH:MM）, `auto_close_before_end`（終了前自動決済のON/OFF）, `auto_close_minutes`（終了何分前に決済か, デフォルト5）。
+- Body（すべて省略可）: `max_daily_loss`, `stop_loss_pct`（信用買い損切%）, `take_profit_pct`（信用買い利確%）, `stop_loss_pct_short`（信用売り損切%）, `take_profit_pct_short`（信用売り利確%）, `max_positions`, `max_capital_per_symbol_pct`, `enabled`, `long_enabled`（信用買い許可）, `short_enabled`（信用売り許可）, `auto_start_enabled`（自動開始/終了のON/OFF）, `auto_start_time`（開始時刻 JST HH:MM）, `auto_end_time`（終了時刻 JST HH:MM）, `auto_close_before_end`（終了前自動決済のON/OFF）, `auto_close_minutes`（終了何分前に決済か, デフォルト5）, `base_capital`（基準元本）。
 - 信用買い・信用売り（空売り）で異なる損切・利確ラインを個別設定可能。
 - 自動開始/終了がONの時、指定時刻に取引ループが自動開始・終了する。手動開始/終了は常に可能。
 - 終了前自動決済がONの場合、`auto_end_time` の `auto_close_minutes` 分前に全ポジション（買い・空売りとも）が成行決済される。
@@ -222,11 +222,11 @@ POST /api/paper/orders/evaluate
 
 GET /api/paper/positions
 
-- 保有中の全ポジションと資金サマリ（時価総額、利用可能資金）を返す。
-- **デフォルトはローカルDBから取得し、現在価格のみ moomoo からリアルタイム取得する。**
-- クエリ: `source`（`local`=デフォルト、DB+現在価格。`broker`=moomooから直接取得）。
-- 各ポジションに `current_price`（現在価格）、`market_value`（時価評価額）を付与する。
-- レスポンス: `positions[]`, `total_market_value`, `available_cash`, `message`。
+- 保有中の全ポジションと資金サマリを返す。
+- **デフォルトは moomoo から直接取得し、moomooアプリと同一の値を表示する。**
+- クエリ: `source`（`broker`=デフォルト、moomoo直接取得。`local`=DB+現在価格）。
+- 各ポジション: `id`, `symbol`, `qty`（正=買い/負=空売り）, `avg_cost_price`, `current_price`（moomoo nominal_price）, `market_value`（時価評価額）, `unrealized_pl`（評価損益）, `pl_ratio`（評価損益率）, `today_pl_val`（本日損益）, `pending_qty`（未約定数量）, `updated_at`。
+- レスポンス: `positions[]`, `total_market_value`, `available_cash`（預り金）, `total_assets`（資産総額）, `account_market_val`（口座時価評価額）, `account_unrealized_pl`（口座評価損益）, `message`。
 
 POST /api/paper/sync-positions
 
@@ -260,23 +260,21 @@ POST /api/paper/close-all-positions
 
 GET /api/pnl/today
 
-- 本日または指定日の実現損益、含み損益、合計損益を返す。
-- クエリ: `date`（YYYY-MM-DD形式。省略時は本日）。
-- **取引日は UTC 21:00 を区切りとする**（日本時間で翌朝6:00までの取引が同じ日扱い）。
-- レスポンス: `date`, `realized_pl`, `unrealized_pl`, `total_pl`。
+- 本日の実現損益、評価損益、損益合計、資産総額、取引数、勝率を返す。
+- **取引日は ET 4:00（プレマーケット開始）を区切りとする**（サマータイム自動判定）。
+- レスポンス: `date`, `realized_pl`（注文ベース）, `unrealized_pl`（評価損益）, `total_pl`, `total_trades`, `winning_trades`, `total_assets`, `account_growth`（損益合計=資産総額-基準元本）, `realized_pl_account`（実現損益=損益合計-評価損益）, `prev_day_assets`, `day_change`（前日比）。
 
 GET /api/pnl/history
 
 - 直近 n 日分の日次損益サマリを返す（デフォルト 30 日）。
 - クエリ: `days`（1-365）。
+- レスポンス: 上記 DailyPnl の配列。
 
 GET /api/pnl/summary
 
-- 指定期間の損益サマリと銘柄別・戦略別パフォーマンスを返す。
+- 指定期間の損益サマリを返す。
 - クエリ: `period`（week / month / all）。
-- レスポンス: `realized_pl`, `unrealized_pl`, `total_pl`, `total_trades`, `by_symbol[]`, `by_strategy[]`。
-- `by_symbol`: `symbol`, `total_trades`, `winning_trades`, `losing_trades`, `win_rate`, `total_realized_pl`, `avg_profit_per_trade`。
-- `by_strategy`: `strategy_name`, `total_trades`, `winning_trades`, `win_rate`, `total_realized_pl`。
+- レスポンス: `realized_pl`, `unrealized_pl`, `total_pl`, `total_trades`, `total_wins`, `win_rate`, `total_assets`, `account_growth`, `realized_pl_account`, `by_symbol[]`, `by_strategy[]`。
 
 GET /api/pnl/by-symbol
 
