@@ -82,26 +82,22 @@ class PnlService:
             DailyPnlResponse。
         """
         today = self._market_today()
-        realized = self._compute_realized_pl()
-        total_assets, account_growth, account_unrealized = self._fetch_account_snapshot()
-        unrealized = account_unrealized if account_unrealized is not None else self._compute_unrealized_pl()
-        total = realized + unrealized
+        total_assets, account_growth, _account_unrealized = self._fetch_account_snapshot()
 
-        # moomoo の today_pl_val が取得できる場合は、日次損益の定義をそちらに合わせる。
-        today_total_from_broker, unrealized_from_broker = self._compute_today_total_from_positions()
-        if today_total_from_broker is not None:
-            total = today_total_from_broker
-            if unrealized_from_broker is not None:
-                unrealized = unrealized_from_broker
-            realized = total - unrealized
+        # moomoo 整合の定義に揃える。
+        #   評価損益(unrealized_pl) = sum(positions.today_pl_val)  ← moomoo アプリ「評価損益」
+        #   実現損益(realized_pl)   = 本日の決済損益（moomoo 履歴から再構築）
+        #   本日損益(total_pl)     = realized + unrealized       ← moomoo アプリ「前日比 / 本日損益」
+        # pl_val（保有開始からの累計含み損益）はここでは使用しない。
+        today_pl_change_from_holdings, _cumulative_unrealized = self._compute_today_total_from_positions()
+        unrealized = today_pl_change_from_holdings if today_pl_change_from_holdings is not None else Decimal("0")
 
-        # 本日の取引数・勝敗は moomoo 正式履歴から再構築する。
+        # 本日の取引数・勝敗・実現損益は moomoo 正式履歴から再構築する。
         day_closed_trades = self._collect_closed_trades_from_broker_orders(start_date=today)
         day_trades = len(day_closed_trades)
         day_wins = sum(1 for t in day_closed_trades if Decimal(str(t["realized_pl"])) > 0)
-        if today_total_from_broker is None:
-            realized = sum((Decimal(str(t["realized_pl"])) for t in day_closed_trades), Decimal("0"))
-            total = realized + unrealized
+        realized = sum((Decimal(str(t["realized_pl"])) for t in day_closed_trades), Decimal("0"))
+        total = realized + unrealized
 
         # 前日比表示に必要な前日資産は、persist=False でも参照する。
         prev = self.repo.get_latest_with_assets_before_date(today)
