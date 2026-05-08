@@ -145,6 +145,9 @@ class TradingLoop:
                     setting = setting_cache.get("bot_setting")
                     if setting is None:
                         setting = BotSettingRepository(db).get_latest()
+                        # キャッシュ越しに別セッションへ持ち越すため、現セッションから切り離す。
+                        # 後続の commit による属性 expire と close 後の DetachedInstanceError を防ぐ。
+                        db.expunge(setting)
                         setting_cache.put("bot_setting", setting)
                     if setting.auto_start_enabled and setting.auto_start_time and setting.auto_end_time:
                         now_jst = datetime.now(JST)
@@ -302,9 +305,13 @@ class TradingLoop:
         Raises:
             内部例外はすべて捕捉しログ出力する（サイクルは継続）。
         """
+        # キャッシュ越しに別セッションへ持ち越すため、ORM オブジェクトはロード直後に
+        # 現セッションから切り離す（expunge）。これにより、後続の commit による属性 expire と
+        # close 後の DetachedInstanceError を防ぐ。
         bot_setting = setting_cache.get("bot_setting")
         if bot_setting is None:
             bot_setting = BotSettingRepository(db).get_latest()
+            db.expunge(bot_setting)
             setting_cache.put("bot_setting", bot_setting)
         if not bot_setting.enabled:
             return
@@ -312,6 +319,7 @@ class TradingLoop:
         risk_state = setting_cache.get("risk_state")
         if risk_state is None:
             risk_state = RiskStateRepository(db).get_current()
+            db.expunge(risk_state)
             setting_cache.put("risk_state", risk_state)
         if risk_state.emergency_stop_active:
             return
@@ -319,6 +327,8 @@ class TradingLoop:
         watchlist = setting_cache.get("watchlist_enabled")
         if watchlist is None:
             watchlist = WatchlistRepository(db).get_enabled()
+            for w in watchlist:
+                db.expunge(w)
             setting_cache.put("watchlist_enabled", watchlist)
         if not watchlist:
             return
@@ -326,6 +336,8 @@ class TradingLoop:
         strategies = setting_cache.get("strategies_enabled")
         if strategies is None:
             strategies = StrategyConfigRepository(db).get_enabled()
+            for s in strategies:
+                db.expunge(s)
             setting_cache.put("strategies_enabled", strategies)
         enabled = [s for s in strategies if s.enabled]
         if not enabled:

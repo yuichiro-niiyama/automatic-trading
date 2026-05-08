@@ -35,8 +35,12 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     起動時に自動開始/終了スケジューラーを起動し、
     停止時に取引ループとスケジューラーを安全終了する。
     """
+    from app.core.database import ensure_session_factory
     from app.services.trading_loop import trading_loop
 
+    # スケジューラーは HTTP リクエストを介さずに SessionLocal を使うため、
+    # lifespan 起動時点で SessionLocal をエンジンにバインドしておく。
+    ensure_session_factory()
     await trading_loop.start_scheduler()
     yield
     await trading_loop.stop()

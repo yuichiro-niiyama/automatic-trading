@@ -17,6 +17,16 @@ def _configure_session_factory() -> None:
     _is_configured = True
 
 
+def ensure_session_factory() -> None:
+    """SessionLocal が DB エンジンにバインド済みであることを保証する。
+
+    HTTP リクエスト経由でない呼び出し元（lifespan や background task）から
+    安全に SessionLocal() を生成できるようにする。
+    """
+    if not _is_configured:
+        _configure_session_factory()
+
+
 def get_db() -> Generator[Session, None, None]:
     """FastAPI の依存注入用データベースセッションジェネレータ。
 
