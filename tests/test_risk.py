@@ -152,6 +152,38 @@ class TestRiskService:
         assert len(result.stop_loss_hits) == 0
         assert len(result.take_profit_hits) == 0
 
+    def test_has_pending_close_ignores_non_risk_pending_orders(self, db_session: Session, settings: Settings) -> None:
+        """通常エントリーの PENDING 注文はリスク決済ガードに含めない。"""
+        db_session.add(Order(
+            symbol="US.AMD",
+            side="BUY",
+            order_type="NORMAL",
+            qty=10,
+            status="PENDING",
+            strategy_name="Signal Entry",
+            trading_mode="paper",
+        ))
+        db_session.commit()
+
+        svc = RiskService(db_session, settings)
+        assert svc._has_pending_close("US.AMD") is False
+
+    def test_has_pending_close_detects_risk_close_orders(self, db_session: Session, settings: Settings) -> None:
+        """リスク決済由来の PENDING 注文は重複抑止の対象になる。"""
+        db_session.add(Order(
+            symbol="US.AMD",
+            side="BUY",
+            order_type="NORMAL",
+            qty=10,
+            status="PENDING",
+            strategy_name="Stop Loss (-5.1%)",
+            trading_mode="paper",
+        ))
+        db_session.commit()
+
+        svc = RiskService(db_session, settings)
+        assert svc._has_pending_close("US.AMD") is True
+
 
 # ------------------------------------------------------------------
 # Phase 6-2: ポジション数上限 / 資金配分上限
@@ -274,6 +306,7 @@ class DummyBrokerServiceForRisk:
     def __init__(self) -> None:
         self.place_order_calls: list[dict] = []
         self.sync_calls: list[dict] = []
+        self.cancel_calls: list[dict] = []
 
     def get_current_prices(self, symbols: list[str]) -> dict[str, float]:
         return {s: 90.0 for s in symbols}  # 損切ラインを超える価格
@@ -287,6 +320,13 @@ class DummyBrokerServiceForRisk:
     def sync_order_status(self, broker_order_id: str) -> list[dict]:
         self.sync_calls.append({"broker_order_id": broker_order_id})
         return [{"order_status": "FILLED_ALL", "dealt_qty": 10, "dealt_avg_price": 90.0, "status": "ok"}]
+
+    def cancel_order(self, broker_order_id: str) -> dict:
+        self.cancel_calls.append({"broker_order_id": broker_order_id})
+        return {"status": "ok", "message": "Order canceled."}
+
+    def supports_us_margin_paper_eth(self) -> bool:
+        return True
 
 
 class TestCreateCloseOrder:
@@ -356,3 +396,35 @@ class TestCreateCloseOrder:
         assert svc.trading_mode == "live"
         # BrokerService にも trading_mode が伝播している
         assert svc.broker._trading_mode == "live"  # type: ignore[attr-defined]
+
+    def test_recycle_pending_close_order_on_session_change(
+        self,
+        db_session: Session,
+        settings: Settings,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """ETH向けの未約定リスク注文は RTH 切替時に取消される。"""
+        db_session.add(BotSetting(max_daily_loss=Decimal("0"), trading_mode="paper"))
+        db_session.add(Order(
+            symbol="US.AMD",
+            side="BUY",
+            order_type="NORMAL",
+            qty=10,
+            limit_price=Decimal("419.20"),
+            broker_order_id="risk-close-1",
+            status="PENDING",
+            strategy_name="Stop Loss (-6.0%)",
+            trading_mode="paper",
+        ))
+        db_session.commit()
+
+        svc = RiskService(db_session, settings)
+        dummy = DummyBrokerServiceForRisk()
+        svc.broker = dummy  # type: ignore[assignment]
+        monkeypatch.setattr(RiskService, "_is_eth_session_now", staticmethod(lambda: False))
+
+        svc._recycle_pending_close_order("US.AMD", current_price=418.5)
+
+        updated = db_session.query(Order).filter(Order.broker_order_id == "risk-close-1").one()
+        assert updated.status == "CANCELED"
+        assert len(dummy.cancel_calls) == 1

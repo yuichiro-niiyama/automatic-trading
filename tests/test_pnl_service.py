@@ -93,3 +93,104 @@ class TestPnlService:
         assert updated.total_trades == 1
         assert updated.winning_trades == 1
         assert updated.total_pl == Decimal("23")
+
+    def test_get_summary_counts_short_close_trades(self, db_session: Session, settings: Settings) -> None:
+        """ショート決済（BUY）も勝敗集計に含まれる。"""
+        _seed_bot_setting(db_session)
+        db_session.add(DailyPnl(
+            date=date(2026, 5, 8),
+            trading_mode="paper",
+            realized_pl=Decimal("0"),
+            unrealized_pl=Decimal("0"),
+            total_pl=Decimal("0"),
+            total_trades=0,
+            winning_trades=0,
+        ))
+        db_session.add_all([
+            Order(
+                symbol="US.AMD",
+                side="SELL",
+                order_type="MARKET",
+                qty=10,
+                filled_qty=10,
+                filled_price=Decimal("100"),
+                status="FILLED",
+                strategy_name="Signal Entry",
+                trading_mode="paper",
+                updated_at=datetime(2026, 5, 8, 10, 0, 0, tzinfo=timezone.utc),
+            ),
+            Order(
+                symbol="US.AMD",
+                side="BUY",
+                order_type="MARKET",
+                qty=10,
+                filled_qty=10,
+                filled_price=Decimal("90"),
+                status="FILLED",
+                strategy_name="Stop Loss (-5.0%)",
+                trading_mode="paper",
+                updated_at=datetime(2026, 5, 8, 10, 5, 0, tzinfo=timezone.utc),
+            ),
+            Order(
+                symbol="US.AMD",
+                side="SELL",
+                order_type="MARKET",
+                qty=10,
+                filled_qty=10,
+                filled_price=Decimal("100"),
+                status="FILLED",
+                strategy_name="Signal Entry",
+                trading_mode="paper",
+                updated_at=datetime(2026, 5, 8, 10, 10, 0, tzinfo=timezone.utc),
+            ),
+            Order(
+                symbol="US.AMD",
+                side="BUY",
+                order_type="MARKET",
+                qty=10,
+                filled_qty=10,
+                filled_price=Decimal("110"),
+                status="FILLED",
+                strategy_name="Stop Loss (-5.0%)",
+                trading_mode="paper",
+                updated_at=datetime(2026, 5, 8, 10, 15, 0, tzinfo=timezone.utc),
+            ),
+        ])
+        db_session.commit()
+
+        svc = PnlService(db_session, settings)
+        svc._collect_closed_trades_from_broker_orders = lambda start_date=None: [  # type: ignore[method-assign]
+            {"symbol": "US.AMD", "strategy_name": "unknown", "realized_pl": Decimal("100")},
+            {"symbol": "US.AMD", "strategy_name": "unknown", "realized_pl": Decimal("-100")},
+        ]
+        summary = svc.get_summary(period="all")
+
+        assert summary.total_trades == 2
+        assert summary.total_wins == 1
+        assert summary.win_rate == Decimal("0.5")
+        assert summary.realized_pl == Decimal("0")
+
+    def test_compute_today_reads_prev_assets_without_persist(self, db_session: Session, settings: Settings) -> None:
+        """persist=False でも前日資産を参照して前日比を返す。"""
+        _seed_bot_setting(db_session)
+        db_session.add(DailyPnl(
+            date=date(2026, 5, 7),
+            trading_mode="paper",
+            realized_pl=Decimal("0"),
+            unrealized_pl=Decimal("0"),
+            total_pl=Decimal("0"),
+            total_assets=Decimal("1000"),
+            total_trades=0,
+            winning_trades=0,
+        ))
+        db_session.commit()
+
+        svc = PnlService(db_session, settings)
+        svc._market_today = lambda: date(2026, 5, 8)  # type: ignore[method-assign]
+        svc._fetch_account_snapshot = lambda: (Decimal("1100"), Decimal("100"), Decimal("0"))  # type: ignore[method-assign]
+        svc._compute_today_total_from_positions = lambda: (Decimal("50"), Decimal("10"))  # type: ignore[method-assign]
+        svc._collect_closed_trades_from_broker_orders = lambda start_date=None, end_date=None: []  # type: ignore[method-assign]
+
+        res = svc.compute_today(persist=False)
+        assert res.prev_day_assets == Decimal("1000")
+        assert res.day_change == Decimal("100")

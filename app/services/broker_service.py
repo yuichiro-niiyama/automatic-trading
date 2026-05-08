@@ -43,6 +43,8 @@ class BrokerService:
         self._account_cache_ttl_sec = 2.0
         self._positions_non_empty_fallback_ttl_sec = 8.0
         self._account_id_cache_ttl_sec = 300.0
+        self._orders_today_cache_ttl_sec = 1.0
+        self._orders_history_cache_ttl_sec = 10.0
 
     @property
     def effective_trading_env(self) -> str:
@@ -366,6 +368,14 @@ class BrokerService:
         注文の作成・変更・キャンセルは行いません。
         """
 
+        from app.services.cache_service import market_data_cache
+
+        cache_key = f"broker:orders:{self.effective_trading_env}:{self.settings.moomoo_market.upper()}:{'history' if history else 'today'}"
+        ttl = self._orders_history_cache_ttl_sec if history else self._orders_today_cache_ttl_sec
+        cached = market_data_cache.get(cache_key, ttl=ttl)
+        if cached is not None:
+            return cached
+
         try:
             sdk = self._load_sdk()
             trade_ctx = self._create_security_trade_context(sdk)
@@ -404,7 +414,7 @@ class BrokerService:
                 message=str(data),
             )
 
-        return BrokerOrdersResponse(
+        resp = BrokerOrdersResponse(
             status="ok",
             trading_env=self.effective_trading_env,
             market=self.settings.moomoo_market,
@@ -412,6 +422,8 @@ class BrokerService:
             orders=self._dataframe_to_rows(data),
             message="Broker orders retrieved.",
         )
+        market_data_cache.put(cache_key, resp)
+        return resp
 
     def get_executions(self, history: bool = False) -> BrokerExecutionsResponse:
         """約定一覧を取得する。

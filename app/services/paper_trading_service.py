@@ -136,9 +136,7 @@ class PaperTradingService:
         current_price, _, _ = self._fetch_prices(request.symbol)
         available_cash = self._fetch_available_cash()
         if current_price <= 0:
-            return self._build_response(
-                self._build_rejected(request, "Failed to fetch current price."),
-            )
+            return self._build_rejected_response(request, "Failed to fetch current price.")
 
         # 3. リスクチェック（緊急停止・日次損失・ポジション数・資金配分）
         investment_amount = Decimal(str(current_price)) * request.qty
@@ -149,9 +147,7 @@ class PaperTradingService:
                 f"{request.symbol} {request.side} rejected: {risk.message}",
                 {"symbol": request.symbol, "side": request.side, "qty": request.qty, "reason": risk.message},
             )
-            return self._build_response(
-                self._build_rejected(request, risk.message),
-            )
+            return self._build_rejected_response(request, risk.message)
 
         # 4. バリデーション
         pos = self.position_repo.get_by_symbol(request.symbol)
@@ -174,9 +170,7 @@ class PaperTradingService:
                 f"{request.symbol} {request.side} validation failed: {validation.message}",
                 {"symbol": request.symbol, "side": request.side, "qty": request.qty, "reason": validation.message},
             )
-            return self._build_response(
-                self._build_rejected(request, validation.message),
-            )
+            return self._build_rejected_response(request, validation.message)
 
         # 5. moomoo に発注
         limit_price = float(request.limit_price) if request.limit_price else None
@@ -190,9 +184,7 @@ class PaperTradingService:
         )
 
         if result["status"] != "ok":
-            return self._build_response(
-                self._build_rejected(request, f"Broker rejected: {result['message']}"),
-            )
+            return self._build_rejected_response(request, f"Broker rejected: {result['message']}")
 
         broker_order_id = result["broker_order_id"]
 
@@ -351,6 +343,8 @@ class PaperTradingService:
                 self._sync_order_with_broker(order)
             results.append(self._build_response(order))
 
+        # ローカル注文は短期キャッシュとして扱い、終端状態の古い行を間引く。
+        self.order_repo.prune_local_cache()
         return results
 
     def cancel_order(self, order_id: uuid.UUID) -> CancelOrderResponse:
@@ -716,13 +710,16 @@ class PaperTradingService:
                 else:
                     unchanged += 1
 
-        return OrderSyncResponse(
+        summary = OrderSyncResponse(
             status="ok",
             created=created,
             updated=updated,
             unchanged_count=unchanged,
             message=f"Synced {len(created)} created, {len(updated)} updated, {unchanged} unchanged.",
         )
+        # 同期後に終端状態のローカルキャッシュを整理し、テーブル肥大化を防ぐ。
+        self.order_repo.prune_local_cache()
+        return summary
 
     # ------------------------------------------------------------------
     # private helpers
@@ -1068,29 +1065,35 @@ class PaperTradingService:
             return self._safe_decimal(funds.get("market_val") or funds.get("market_value", 0) or 0) or Decimal("0")
         return Decimal("0")
 
-    def _build_rejected(self, request: PaperOrderRequest, message: str) -> Order:
-        """リジェクト結果の Order をDB保存して返す。
-
-        キャンセルAPIがIDで検索できるようDB保存は必要。
-        過去のリジェクトは sync_orders_full で moomoo 履歴と同期時に自動クリーンされる。
+    @staticmethod
+    def _build_rejected_response(request: PaperOrderRequest, message: str) -> PaperOrderResponse:
+        """DB保存せずに REJECTED 応答を返す。
 
         Args:
             request: 元の注文リクエスト。
             message: リジェクト理由。
 
         Returns:
-            保存された REJECTED 状態の Order。
+            REJECTED 状態の PaperOrderResponse。
         """
-        order = Order(
-            symbol=request.symbol, side=request.side, order_type=request.order_type,
-            qty=request.qty, limit_price=request.limit_price,
+        return PaperOrderResponse(
+            id=uuid.uuid4(),
+            symbol=request.symbol,
+            side=request.side,
+            order_type=request.order_type,
+            qty=request.qty,
+            limit_price=request.limit_price,
+            broker_order_id=None,
             idempotency_key=request.idempotency_key,
             strategy_name=request.strategy_name,
-            trading_mode=self.trading_mode,
-            status="REJECTED", message=message,
+            filled_qty=0,
+            filled_price=None,
+            status="REJECTED",
+            message=message,
+            confirmation_required=False,
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
         )
-        self.order_repo.create(order)
-        return order
 
     @staticmethod
     def _build_response(order: Order) -> PaperOrderResponse:

@@ -207,6 +207,20 @@ class TestConfirmationFlow:
         assert resp.status != "CONFIRMATION_REQUIRED"
         assert resp.confirmation_required is False
 
+    def test_rejected_order_is_not_persisted(self, db_session: Session, settings: Settings) -> None:
+        """アプリ内判定で REJECTED の場合、orders テーブルに保存しない。"""
+        _seed_defaults(db_session)
+        svc = PaperTradingService(db_session, settings)
+        svc._fetch_prices = lambda _symbol: (0.0, None, None)  # type: ignore[method-assign]
+        before_count = db_session.query(Order).count()
+
+        req = PaperOrderRequest(symbol="US.AAPL", side="BUY", order_type="MARKET", qty=10)
+        resp = svc.place_order(req)
+
+        after_count = db_session.query(Order).count()
+        assert resp.status == "REJECTED"
+        assert after_count == before_count
+
 
 class TestIdempotency:
     """idempotency_key による重複発注防止のテスト。"""

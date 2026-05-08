@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -302,6 +303,7 @@ class RiskService:
                 pos_type = "short"
 
             if sl_pct > 0 and change_pct <= -sl_pct:
+                self._recycle_pending_close_order(pos.symbol, current_price)
                 if self._has_pending_close(pos.symbol) or self._has_recent_rejected_close(pos.symbol):
                     continue
                 close_order = self._create_close_order(pos, current_price, f"Stop Loss ({round(change_pct, 1)}%)")
@@ -321,6 +323,7 @@ class RiskService:
                         {"symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type, "price": current_price},
                     )
             elif tp_pct > 0 and change_pct >= tp_pct:
+                self._recycle_pending_close_order(pos.symbol, current_price)
                 if self._has_pending_close(pos.symbol) or self._has_recent_rejected_close(pos.symbol):
                     continue
                 close_order = self._create_close_order(pos, current_price, f"Take Profit (+{round(change_pct, 1)}%)")
@@ -475,29 +478,34 @@ class RiskService:
         return (today_start_et + timedelta(hours=offset)).replace(tzinfo=timezone.utc)
 
     def _has_pending_close(self, symbol: str) -> bool:
-        """指定銘柄に未決済の決済注文（PENDING SELL/BUY）が既に存在するか。
+        """指定銘柄に未決済のリスク決済注文が既に存在するか。
 
         Args:
             symbol: 確認する銘柄コード。
 
         Returns:
-            既存のPENDING決済注文があれば True。
+            既存のリスク決済注文（PENDING/PARTIAL）があれば True。
         """
         return self.db.query(Order).filter(
             Order.symbol == symbol,
-            Order.status == "PENDING",
+            Order.status.in_(("PENDING", "PARTIAL")),
             Order.trading_mode == self.trading_mode,
+            or_(
+                Order.strategy_name.like("Stop Loss%"),
+                Order.strategy_name.like("Take Profit%"),
+                Order.strategy_name == "Risk Close",
+            ),
         ).count() > 0
 
     def _has_recent_rejected_close(self, symbol: str, cooldown_seconds: int = 120) -> bool:
-        """直近で同銘柄の REJECTED 決済注文があるかを返す（通知スパム抑止）。
+        """直近で同銘柄の REJECTED リスク決済注文があるかを返す。
 
         Args:
             symbol: 確認する銘柄コード。
             cooldown_seconds: REJECTED 判定のクールダウン秒数。
 
         Returns:
-            クールダウン期間内の REJECTED 決済注文があれば True。
+            クールダウン期間内の REJECTED リスク決済注文があれば True。
         """
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=cooldown_seconds)
         return self.db.query(Order).filter(
@@ -505,6 +513,11 @@ class RiskService:
             Order.status == "REJECTED",
             Order.trading_mode == self.trading_mode,
             Order.updated_at >= cutoff,
+            or_(
+                Order.strategy_name.like("Stop Loss%"),
+                Order.strategy_name.like("Take Profit%"),
+                Order.strategy_name == "Risk Close",
+            ),
         ).count() > 0
 
     def _compute_daily_realized_pl(self) -> Decimal:
@@ -549,28 +562,21 @@ class RiskService:
             qty = abs(pos.qty)
             qty_delta_sign = 1  # 空売り決済は数量を増やす（マイナスを減らす）
 
-        order_type = "MARKET"
-        limit_price: float | None = None
-        session: str | None = None
-        if self.trading_mode == "paper" and self._is_eth_session_now():
-            if self.broker.supports_us_margin_paper_eth():
-                order_type = "NORMAL"
-                limit_price = current_price if current_price > 0 else None
-                session = "ETH"
-            else:
-                order = Order(
-                    symbol=pos.symbol,
-                    side=side,
-                    order_type="MARKET",
-                    qty=qty,
-                    price=pos.avg_cost_price,
-                    trading_mode=self.trading_mode,
-                    strategy_name=label,
-                    status="REJECTED",
-                    message="Broker rejected: paper account does not support ETH stop-loss/take-profit close.",
-                )
-                self.order_repo.create(order)
-                return order
+        order_type, limit_price, session, unsupported_eth = self._resolve_close_order_params(current_price)
+        if unsupported_eth:
+            order = Order(
+                symbol=pos.symbol,
+                side=side,
+                order_type="MARKET",
+                qty=qty,
+                price=pos.avg_cost_price,
+                trading_mode=self.trading_mode,
+                strategy_name=label,
+                status="REJECTED",
+                message="Broker rejected: paper account does not support ETH stop-loss/take-profit close.",
+            )
+            self.order_repo.create(order)
+            return order
 
         result = self.broker.place_order(
             symbol=pos.symbol,
@@ -631,6 +637,67 @@ class RiskService:
 
         self.order_repo.update(order)
         return order
+
+    def _resolve_close_order_params(self, current_price: float) -> tuple[str, float | None, str | None, bool]:
+        """現在セッションに応じた決済注文パラメータを返す。
+
+        Args:
+            current_price: 現在価格。
+
+        Returns:
+            (order_type, limit_price, session, unsupported_eth)。
+            unsupported_eth=True の場合は ETH 決済非対応を表す。
+        """
+        if self.trading_mode == "paper" and self._is_eth_session_now():
+            if self.broker.supports_us_margin_paper_eth():
+                return "NORMAL", (current_price if current_price > 0 else None), "ETH", False
+            return "MARKET", None, None, True
+        return "MARKET", None, None, False
+
+    def _recycle_pending_close_order(self, symbol: str, current_price: float) -> None:
+        """セッション不整合や価格乖離のある未約定リスク決済注文を取消する。
+
+        Args:
+            symbol: 対象銘柄コード。
+            current_price: 現在価格。
+        """
+        order = self.db.query(Order).filter(
+            Order.symbol == symbol,
+            Order.status.in_(("PENDING", "PARTIAL")),
+            Order.trading_mode == self.trading_mode,
+            or_(
+                Order.strategy_name.like("Stop Loss%"),
+                Order.strategy_name.like("Take Profit%"),
+                Order.strategy_name == "Risk Close",
+            ),
+        ).order_by(Order.updated_at.desc()).first()
+        if order is None:
+            return
+
+        desired_order_type, desired_limit_price, _session, unsupported_eth = self._resolve_close_order_params(current_price)
+        if unsupported_eth:
+            return
+
+        should_replace = desired_order_type != order.order_type
+        if not should_replace and desired_order_type == "NORMAL" and current_price > 0:
+            existing_limit = float(order.limit_price) if order.limit_price is not None else 0.0
+            if existing_limit <= 0:
+                should_replace = True
+            else:
+                diff_ratio = abs(existing_limit - current_price) / current_price
+                should_replace = diff_ratio >= 0.002
+
+        if not should_replace:
+            return
+
+        if order.broker_order_id:
+            cancel = self.broker.cancel_order(order.broker_order_id)
+            if cancel.get("status") != "ok":
+                return
+
+        order.status = "CANCELED"
+        order.message = "Canceled stale risk close order for session/price refresh."
+        self.order_repo.update(order)
 
     @staticmethod
     def _is_eth_session_now() -> bool:

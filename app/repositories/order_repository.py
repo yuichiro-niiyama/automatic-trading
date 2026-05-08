@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import ClassVar
 
 from sqlalchemy.orm import Session
@@ -97,5 +97,23 @@ class OrderRepository(BaseRepository):
         ).delete()
         self.db.commit()
         return count
-        self.db.refresh(order)
-        return order
+
+    def prune_local_cache(self, retain_days: int = 2) -> int:
+        """ローカル注文キャッシュを間引き、テーブル肥大化を防ぐ。
+
+        Args:
+            retain_days: broker_order_id を持つ終端注文を保持する日数。
+
+        Returns:
+            削除件数。
+        """
+        cutoff = datetime.utcnow() - timedelta(days=max(retain_days, 0))
+        count = self.db.query(Order).filter(
+            Order.status.in_(("FILLED", "CANCELED", "REJECTED")),
+            (
+                (Order.broker_order_id.is_(None))
+                | (Order.updated_at < cutoff)
+            ),
+        ).delete(synchronize_session=False)
+        self.db.commit()
+        return count

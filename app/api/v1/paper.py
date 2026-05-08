@@ -52,12 +52,11 @@ def place_paper_order(
     ),
 )
 def list_paper_orders(
-    source: Annotated[str, Query(description="データソース。broker（デフォルト、moomoo直接取得）または local。")] = "broker",
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> list[PaperOrderResponse]:
-    """模擬注文の一覧を取得する。"""
-    return PaperTradingService(db, settings).get_orders(source=source)
+    """模擬注文の一覧を moomoo からリアルタイム取得する。"""
+    return PaperTradingService(db, settings).get_orders(source="broker")
 
 
 @router.post(
@@ -85,12 +84,11 @@ def evaluate_pending_orders(
     ),
 )
 def list_paper_positions(
-    source: Annotated[str, Query(description="データソース。broker（デフォルト、moomoo直接取得）または local（DB+現在価格）。")] = "broker",
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> PaperPositionSummaryResponse:
-    """模擬ポジション一覧と資金サマリを取得する。"""
-    return PaperTradingService(db, settings).get_positions(source=source)
+    """模擬ポジション一覧と資金サマリを moomoo からリアルタイム取得する。"""
+    return PaperTradingService(db, settings).get_positions(source="broker")
 
 
 @router.patch(
