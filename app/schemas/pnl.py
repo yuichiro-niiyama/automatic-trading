@@ -49,3 +49,12 @@ class PnlSummaryResponse(BaseModel):
     realized_pl_account: Decimal | None = Field(default=None, description="実現損益（損益合計 - 評価損益）。moomoo口座ベース。", examples=["71.89"])
     by_symbol: list[SymbolPerformance] = Field(description="銘柄別パフォーマンス。")
     by_strategy: list[dict] = Field(description="戦略別パフォーマンス。")
+
+
+class PnlRebuildResponse(BaseModel):
+    """日次損益再集計の結果。"""
+
+    updated_days: int = Field(description="再集計して更新した日数。", examples=[14])
+    from_date: datetime.date | None = Field(default=None, description="再集計対象の開始日。", examples=["2026-05-01"])
+    to_date: datetime.date | None = Field(default=None, description="再集計対象の終了日。", examples=["2026-05-14"])
+    message: str = Field(description="実行結果メッセージ。", examples=["Daily pnl history rebuilt."])

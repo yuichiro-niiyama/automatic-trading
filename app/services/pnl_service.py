@@ -10,7 +10,7 @@ from app.models.daily_pnl import DailyPnl
 from app.models.order import Order
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.daily_pnl_repository import DailyPnlRepository
-from app.schemas.pnl import DailyPnlResponse, PnlSummaryResponse, SymbolPerformance
+from app.schemas.pnl import DailyPnlResponse, PnlRebuildResponse, PnlSummaryResponse, SymbolPerformance
 from app.services.broker_service import BrokerService
 
 
@@ -33,11 +33,12 @@ class PnlService:
         except Exception:
             pass
         return Decimal("1000000.00")
-    def _fetch_account_data(self) -> tuple[Decimal | None, Decimal | None]:
-        """moomoo 口座情報から総資産と口座成長額を取得する。
+    def _fetch_account_snapshot(self) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
+        """moomoo 口座情報から総資産・口座成長額・評価損益を同時取得する。
 
         Returns:
-            (total_assets, account_growth) のタプル。取得失敗時は (None, None)。
+            (total_assets, account_growth, account_unrealized_pl) のタプル。
+            取得失敗時は (None, None, None)。
         """
         try:
             broker = BrokerService(self.settings, trading_mode=self.trading_mode)
@@ -45,13 +46,29 @@ class PnlService:
             if account.status == "ok" and account.funds:
                 funds = account.funds[0]
                 raw = funds.get("total_assets")
+                total_assets: Decimal | None = None
                 if raw is not None:
-                    total_assets = Decimal(str(raw))
-                    growth = total_assets - self._get_base_capital()
-                    return total_assets, growth
+                    try:
+                        total_assets = Decimal(str(raw))
+                    except Exception:
+                        total_assets = None
+                if total_assets is None:
+                    try:
+                        cash = Decimal(str(funds.get("available_cash") or funds.get("cash") or 0))
+                        market_val = Decimal(str(funds.get("market_val") or 0))
+                        total_assets = cash + market_val
+                    except Exception:
+                        total_assets = None
+                growth = (total_assets - self._get_base_capital()) if total_assets is not None else None
+                raw_unrealized = funds.get("unrealized_pl")
+                try:
+                    unrealized = Decimal(str(raw_unrealized)) if raw_unrealized is not None else None
+                except Exception:
+                    unrealized = None
+                return total_assets, growth, unrealized
         except Exception:
             pass
-        return None, None
+        return None, None, None
 
     def compute_today(self) -> DailyPnlResponse:
         """本日の実現損益＋含み損益を計算して返す。DailyPnl テーブルにも反映する。
@@ -63,16 +80,24 @@ class PnlService:
         """
         today = self._market_today()
         realized = self._compute_realized_pl()
-        unrealized = self._compute_unrealized_pl()
+        total_assets, account_growth, account_unrealized = self._fetch_account_snapshot()
+        unrealized = account_unrealized if account_unrealized is not None else self._compute_unrealized_pl()
         total = realized + unrealized
+
+        # moomoo の today_pl_val が取得できる場合は、日次損益の定義をそちらに合わせる。
+        today_total_from_broker, unrealized_from_broker = self._compute_today_total_from_positions()
+        if today_total_from_broker is not None:
+            total = today_total_from_broker
+            if unrealized_from_broker is not None:
+                unrealized = unrealized_from_broker
+            realized = total - unrealized
 
         # 本日の取引数・勝敗
         day_start = self._market_day_start()
         day_orders = self._get_filled_sell_orders(day_start)
-        day_trades = len(day_orders)
-        day_wins = sum(1 for o in day_orders if o.filled_price and o.price and o.filled_price > o.price)
-
-        total_assets, account_growth = self._fetch_account_data()
+        _, day_valid_orders = self._analyze_trades(day_orders)
+        day_trades = len(day_valid_orders)
+        day_wins = sum(1 for o in day_valid_orders if o.filled_price and o.price and o.filled_price > o.price)
 
         pnl = DailyPnl(
             date=today,
@@ -86,7 +111,7 @@ class PnlService:
         self.repo.upsert(pnl)
 
         # 前日比
-        prev = self.repo.get_by_date(today - timedelta(days=1))
+        prev = self.repo.get_latest_with_assets_before_date(today)
         prev_assets = prev.total_assets if prev else None
         day_change = total_assets - prev_assets if (total_assets is not None and prev_assets is not None) else None
 
@@ -118,12 +143,7 @@ class PnlService:
         Returns:
             DailyPnlResponse。
         """
-        from datetime import datetime
-
-        # 指定日の取引: target 4:00 ET 〜 target+1 4:00 ET
-        offset = self._et_offset_hours()
-        day_start = datetime(target.year, target.month, target.day, 4 + offset, tzinfo=timezone.utc)
-        day_end = day_start + timedelta(days=1)
+        day_start, day_end = self._market_day_bounds(target)
 
         filled = self.db.query(Order).filter(
             Order.status == "FILLED",
@@ -164,19 +184,28 @@ class PnlService:
         Returns:
             DailyPnlResponse のリスト（日付降順）。
         """
-        records = self.repo.get_all()[:days]
-        return [
-            DailyPnlResponse(
+        records_desc = self.repo.get_all()[:days]
+        if not records_desc:
+            return []
+
+        # 履歴表示では total_assets 欠損日を直近既知値で補間し、表示の連続性を保つ。
+        records_asc = list(reversed(records_desc))
+        last_assets: Decimal | None = None
+        normalized: list[DailyPnlResponse] = []
+        for r in records_asc:
+            assets = r.total_assets if r.total_assets is not None else last_assets
+            if assets is not None:
+                last_assets = assets
+            normalized.append(DailyPnlResponse(
                 date=r.date,
                 realized_pl=r.realized_pl,
                 unrealized_pl=r.unrealized_pl,
                 total_pl=r.total_pl,
                 total_trades=r.total_trades if r.total_trades else 0,
                 winning_trades=r.winning_trades if r.winning_trades else 0,
-                total_assets=r.total_assets,
-            )
-            for r in records
-        ]
+                total_assets=assets,
+            ))
+        return list(reversed(normalized))
 
     def get_summary(self, period: str = "all") -> PnlSummaryResponse:
         """指定期間の損益サマリと銘柄別・戦略別パフォーマンスを返す。
@@ -188,15 +217,19 @@ class PnlService:
             PnlSummaryResponse。
         """
         start = self._period_start(period)
-        filled = self._get_filled_sell_orders(start)
-        realized_pl, trades = self._analyze_trades(filled)
-        unrealized_pl = self._compute_unrealized_pl()
-
-        total_assets, account_growth = self._fetch_account_data()
+        start_date = self._period_start_date(period)
+        records = [r for r in self.repo.get_all() if r.date >= start_date]
+        realized_pl = sum((r.realized_pl for r in records), Decimal("0"))
+        total_trades_count = sum((r.total_trades or 0) for r in records)
+        total_wins = sum((r.winning_trades or 0) for r in records)
+        latest = records[0] if records else None
+        unrealized_pl = latest.unrealized_pl if latest is not None else Decimal("0")
+        total_assets = latest.total_assets if latest is not None else None
+        account_growth = (total_assets - self._get_base_capital()) if total_assets is not None else None
         realized_account = (account_growth - unrealized_pl) if account_growth is not None else None
+        filled = self._get_filled_sell_orders(start)
+        _, trades = self._analyze_trades(filled)
         by_sym = self._group_by_symbol(trades)
-        total_wins = sum(s.winning_trades for s in by_sym)
-        total_trades_count = sum(s.total_trades for s in by_sym)
         overall_win_rate = Decimal(str(round(total_wins / total_trades_count, 4))) if total_trades_count > 0 else Decimal("0")
         return PnlSummaryResponse(
             period=period,
@@ -211,6 +244,65 @@ class PnlService:
             realized_pl_account=realized_account,
             by_symbol=by_sym,
             by_strategy=self._group_by_strategy(trades),
+        )
+
+    def rebuild_history(self, days: int = 30) -> PnlRebuildResponse:
+        """moomoo 履歴注文を基準に日次損益履歴を再集計する。
+
+        Args:
+            days: 直近から再集計する日数。
+
+        Returns:
+            再集計結果。
+        """
+        broker = BrokerService(self.settings, trading_mode=self.trading_mode)
+        resp = broker.get_orders(history=True)
+        if resp.status != "ok":
+            return PnlRebuildResponse(updated_days=0, message=f"Broker history fetch failed: {resp.message}")
+
+        daily_stats = self._build_daily_realized_from_broker_orders(resp.orders)
+        if not daily_stats:
+            return PnlRebuildResponse(updated_days=0, message="No filled broker orders to rebuild.")
+
+        target_days = sorted(daily_stats.keys(), reverse=True)[:days]
+        target_day_set = set(target_days)
+
+        updated = 0
+        from_date = min(target_days) if target_days else None
+        to_date = max(target_days) if target_days else None
+        for day in target_days:
+            stats = daily_stats.get(day, {})
+            realized = stats.get("realized", Decimal("0"))
+            trades = int(stats.get("total_trades", 0))
+            wins = int(stats.get("winning_trades", 0))
+
+            record = self.repo.get_by_date(day)
+            if record is None:
+                record = DailyPnl(
+                    date=day,
+                    trading_mode=self.trading_mode,
+                    realized_pl=realized,
+                    unrealized_pl=Decimal("0"),
+                    total_pl=realized,
+                    total_trades=trades,
+                    winning_trades=wins,
+                )
+                self.db.add(record)
+            else:
+                record.realized_pl = realized
+                record.total_trades = trades
+                record.winning_trades = wins
+                record.total_pl = realized + (record.unrealized_pl or Decimal("0"))
+            updated += 1
+
+        # 指定範囲外は触らない（過去の手動補正を破壊しない）
+        _ = target_day_set
+        self.db.commit()
+        return PnlRebuildResponse(
+            updated_days=updated,
+            from_date=from_date,
+            to_date=to_date,
+            message="Daily pnl history rebuilt from broker order history.",
         )
 
     # ------------------------------------------------------------------
@@ -229,19 +321,13 @@ class PnlService:
         return datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
 
     @classmethod
-    def _et_offset_hours(cls) -> int:
-        """米国東部時間のUTCオフセット時間を返す（EDT=4, EST=5）。"""
-        return cls._et_now().utcoffset().total_seconds() // 3600
-
-    @classmethod
     def _market_day_start(cls) -> datetime:
         """直近の取引日開始（ET 4:00）をUTCで返す。"""
         et = cls._et_now()
-        offset = cls._et_offset_hours()
         today_start_et = et.replace(hour=4, minute=0, second=0, microsecond=0)
         if et < today_start_et:
             today_start_et -= timedelta(days=1)
-        return (today_start_et + timedelta(hours=offset)).replace(tzinfo=timezone.utc)
+        return today_start_et.astimezone(timezone.utc)
 
     @classmethod
     def _market_today(cls) -> date:
@@ -273,6 +359,40 @@ class PnlService:
         if period == "month":
             return today_cutoff - timedelta(days=30)
         return datetime(2000, 1, 1, tzinfo=timezone.utc)
+
+    @classmethod
+    def _period_start_date(cls, period: str) -> date:
+        """期間に応じた開始日付（ET取引日）を返す。"""
+        today = cls._market_today()
+        if period == "week":
+            return today - timedelta(days=6)
+        if period == "month":
+            return today - timedelta(days=29)
+        return date(2000, 1, 1)
+
+    @classmethod
+    def _market_day_bounds(cls, target: date) -> tuple[datetime, datetime]:
+        """指定取引日のET 4:00開始・翌日4:00終了をUTCで返す。
+
+        Args:
+            target: 取引日（ET基準）。
+
+        Returns:
+            (開始UTC, 終了UTC)。
+        """
+        from zoneinfo import ZoneInfo
+
+        start_et = datetime(
+            target.year,
+            target.month,
+            target.day,
+            4,
+            0,
+            0,
+            tzinfo=ZoneInfo("America/New_York"),
+        )
+        end_et = start_et + timedelta(days=1)
+        return start_et.astimezone(timezone.utc), end_et.astimezone(timezone.utc)
 
     def _get_filled_sell_orders(self, start: datetime) -> list[Order]:
         """指定日時以降の FILLED 売り注文を取得する。
@@ -408,18 +528,166 @@ class PnlService:
         if broker_resp.status != "ok" or not broker_resp.positions:
             return Decimal("0")
 
-        pos_map: dict[str, dict] = {}
-        for bp in broker_resp.positions:
-            sym = str(bp.get("code", ""))
-            qty = int(bp.get("qty", 0) or 0)
-            nominal = float(bp.get("nominal_price", 0) or 0)
-            if qty != 0 and sym and nominal > 0:
-                pos_map[sym] = {"qty": qty, "cost": Decimal(str(bp.get("cost_price", 0) or 0)), "price": Decimal(str(nominal))}
-
-        if not pos_map:
-            return Decimal("0")
-
         pl = Decimal("0")
-        for sym, pos in pos_map.items():
-            pl += (pos["price"] - pos["cost"]) * pos["qty"]
+        for bp in broker_resp.positions:
+            qty = int(bp.get("qty", 0) or 0)
+            if qty == 0:
+                continue
+            raw_unrealized = bp.get("unrealized_pl")
+            if raw_unrealized is not None:
+                try:
+                    pl += Decimal(str(raw_unrealized))
+                    continue
+                except Exception:
+                    # ブローカー値が "--" など数値変換不可の場合は再計算へフォールバック
+                    pass
+            nominal = float(bp.get("nominal_price", 0) or 0)
+            if nominal <= 0:
+                continue
+            cost = Decimal(str(bp.get("cost_price", 0) or 0))
+            pl += (Decimal(str(nominal)) - cost) * qty
         return pl
+
+    def _compute_today_total_from_positions(self) -> tuple[Decimal | None, Decimal | None]:
+        """ポジション一覧から moomoo 日次損益合計と評価損益合計を返す。
+
+        Returns:
+            (today_pl_val 合計, pl_val 合計)。どちらも取得不可時は None。
+        """
+        broker = BrokerService(self.settings, trading_mode=self.trading_mode)
+        broker_resp = broker.get_positions()
+        if broker_resp.status != "ok" or not broker_resp.positions:
+            return None, None
+
+        today_total = Decimal("0")
+        unrealized_total = Decimal("0")
+        has_today = False
+        has_unrealized = False
+        for bp in broker_resp.positions:
+            today_raw = bp.get("today_pl_val")
+            if today_raw is not None:
+                try:
+                    today_total += Decimal(str(today_raw))
+                    has_today = True
+                except Exception:
+                    pass
+
+            pl_raw = bp.get("pl_val")
+            if pl_raw is not None:
+                try:
+                    unrealized_total += Decimal(str(pl_raw))
+                    has_unrealized = True
+                    continue
+                except Exception:
+                    pass
+
+        return (today_total if has_today else None, unrealized_total if has_unrealized else None)
+
+    @classmethod
+    def _parse_broker_et_time_to_utc(cls, value: str) -> datetime | None:
+        """moomoo の ET 文字列時刻を UTC datetime に変換する。"""
+        if not value:
+            return None
+        try:
+            from zoneinfo import ZoneInfo
+
+            et = datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ZoneInfo("America/New_York"))
+            return et.astimezone(timezone.utc)
+        except Exception:
+            return None
+
+    @classmethod
+    def _market_date_from_utc(cls, dt_utc: datetime) -> date:
+        """UTC 時刻から ET 4:00 区切りの取引日を返す。"""
+        from zoneinfo import ZoneInfo
+
+        et = dt_utc.astimezone(ZoneInfo("America/New_York"))
+        if et.hour < 4:
+            return (et - timedelta(days=1)).date()
+        return et.date()
+
+    @classmethod
+    def _build_daily_realized_from_broker_orders(cls, rows: list[dict]) -> dict[date, dict[str, Decimal | int]]:
+        """履歴注文行から日次の実現損益・勝敗を集計する。"""
+        filtered: list[dict] = []
+        for row in rows:
+            status = str(row.get("order_status", ""))
+            dealt_qty = int(float(row.get("dealt_qty", 0) or 0))
+            dealt_price = Decimal(str(row.get("dealt_avg_price", 0) or 0))
+            if "FILLED" not in status or dealt_qty <= 0 or dealt_price <= 0:
+                continue
+            updated_at = cls._parse_broker_et_time_to_utc(str(row.get("updated_time", "")))
+            if updated_at is None:
+                continue
+            filtered.append({
+                "symbol": str(row.get("code", "")),
+                "side": str(row.get("trd_side", "")).upper(),
+                "qty": dealt_qty,
+                "price": dealt_price,
+                "updated_at": updated_at,
+            })
+        filtered.sort(key=lambda x: (x["updated_at"], x["symbol"]))
+
+        position_qty: dict[str, int] = {}
+        position_avg: dict[str, Decimal] = {}
+        daily: dict[date, dict[str, Decimal | int]] = {}
+
+        def day_bucket(d: date) -> dict[str, Decimal | int]:
+            if d not in daily:
+                daily[d] = {"realized": Decimal("0"), "total_trades": 0, "winning_trades": 0}
+            return daily[d]
+
+        for row in filtered:
+            symbol = str(row["symbol"])
+            side = str(row["side"])
+            qty = int(row["qty"])
+            price = Decimal(str(row["price"]))
+            trade_date = cls._market_date_from_utc(row["updated_at"])
+
+            current_qty = int(position_qty.get(symbol, 0))
+            current_avg = position_avg.get(symbol, Decimal("0"))
+            close_qty = 0
+            realized = Decimal("0")
+
+            if side == "BUY":
+                if current_qty < 0:
+                    close_qty = min(abs(current_qty), qty)
+                    realized += (current_avg - price) * close_qty
+                    current_qty += close_qty
+                    qty -= close_qty
+                if qty > 0:
+                    if current_qty > 0:
+                        total_cost = current_avg * current_qty + price * qty
+                        current_qty += qty
+                        current_avg = total_cost / current_qty
+                    else:
+                        current_qty = qty
+                        current_avg = price
+            elif side == "SELL":
+                if current_qty > 0:
+                    close_qty = min(current_qty, qty)
+                    realized += (price - current_avg) * close_qty
+                    current_qty -= close_qty
+                    qty -= close_qty
+                if qty > 0:
+                    if current_qty < 0:
+                        total_cost = current_avg * abs(current_qty) + price * qty
+                        current_qty -= qty
+                        current_avg = total_cost / abs(current_qty)
+                    else:
+                        current_qty = -qty
+                        current_avg = price
+
+            if current_qty == 0:
+                current_avg = Decimal("0")
+            position_qty[symbol] = current_qty
+            position_avg[symbol] = current_avg
+
+            if close_qty > 0:
+                bucket = day_bucket(trade_date)
+                bucket["realized"] = Decimal(str(bucket["realized"])) + realized
+                bucket["total_trades"] = int(bucket["total_trades"]) + 1
+                if realized > 0:
+                    bucket["winning_trades"] = int(bucket["winning_trades"]) + 1
+
+        return daily

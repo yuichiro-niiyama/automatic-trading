@@ -147,3 +147,59 @@ class TestTradingLoopSkipConditions:
         # watchlist は空
         loop = TradingLoop(settings)
         loop._execute_cycle(db_session)
+
+
+class _DummyResult:
+    def __init__(self, signal: str) -> None:
+        self.signal = signal
+        self.latest_price = 100.0
+        self.strategy_name = "test"
+
+
+class _DummyTradingService:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def place_order(self, _request) -> object:
+        self.calls += 1
+        return type("Resp", (), {"status": "PENDING", "message": "ok"})()
+
+
+class TestTradingLoopBuyBlock:
+    """終了前自動決済後の買い注文抑止テスト。"""
+
+    def test_execute_signal_blocks_buy_when_guard_enabled(self) -> None:
+        """block_auto_buy=True の場合、BUY シグナルでは発注しない。"""
+        svc = _DummyTradingService()
+        TradingLoop._execute_signal(
+            symbol="US.AAPL",
+            pos=None,
+            result=_DummyResult("BUY"),
+            qty=10,
+            has_long=False,
+            has_short=False,
+            long_ok=True,
+            short_ok=True,
+            trading_svc=svc,
+            paper_eth_mode=False,
+            block_auto_entry=True,
+        )
+        assert svc.calls == 0
+
+    def test_execute_signal_blocks_sell_when_guard_enabled(self) -> None:
+        """block_auto_entry=True の場合、SELL シグナルでも発注しない。"""
+        svc = _DummyTradingService()
+        TradingLoop._execute_signal(
+            symbol="US.AMD",
+            pos=None,
+            result=_DummyResult("SELL"),
+            qty=10,
+            has_long=False,
+            has_short=False,
+            long_ok=True,
+            short_ok=True,
+            trading_svc=svc,
+            paper_eth_mode=False,
+            block_auto_entry=True,
+        )
+        assert svc.calls == 0

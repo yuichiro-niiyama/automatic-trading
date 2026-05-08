@@ -134,6 +134,7 @@ PATCH /api/bot/settings
 - 信用買い・信用売り（空売り）で異なる損切・利確ラインを個別設定可能。
 - 自動開始/終了がONの時、指定時刻に取引ループが自動開始・終了する。手動開始/終了は常に可能。
 - 終了前自動決済がONの場合、`auto_end_time` の `auto_close_minutes` 分前に全ポジション（買い・空売りとも）が成行決済される。
+- 終了前自動決済が一度実行されると、同一セッション中はシグナル由来の新規エントリー（BUY/SELL）を停止する。次回 `start` または次セッション開始で再開される。
 - 23:30〜06:00のような日またぎセッションにも対応。
 - レスポンス: `message`, `max_daily_loss`, `stop_loss_pct`, `take_profit_pct`, `stop_loss_pct_short`, `take_profit_pct_short`, `max_positions`, `max_capital_per_symbol_pct`, `enabled`, `long_enabled`, `short_enabled`。
 
@@ -273,13 +274,23 @@ GET /api/pnl/today
 
 - 本日の実現損益、評価損益、損益合計、資産総額、取引数、勝率を返す。
 - **取引日は ET 4:00（プレマーケット開始）を区切りとする**（サマータイム自動判定）。
-- レスポンス: `date`, `realized_pl`（注文ベース）, `unrealized_pl`（評価損益）, `total_pl`, `total_trades`, `winning_trades`, `total_assets`, `account_growth`（損益合計=資産総額-基準元本）, `realized_pl_account`（実現損益=損益合計-評価損益）, `prev_day_assets`, `day_change`（前日比）。
+- レスポンス: `date`, `realized_pl`, `unrealized_pl`, `total_pl`, `total_trades`, `winning_trades`, `total_assets`, `account_growth`（損益合計=資産総額-基準元本）, `realized_pl_account`（損益合計-評価損益）, `prev_day_assets`, `day_change`（資産総額の前日差）。
+- moomoo優先ルール:
+  - `total_pl`: ポジション一覧の `today_pl_val` 合計（`qty=0` 行も含む）
+  - `unrealized_pl`: ポジション一覧の `pl_val` 合計（`qty=0` 行も含む）
+  - `realized_pl`: `total_pl - unrealized_pl`（推定実現損益）
 
 GET /api/pnl/history
 
 - 直近 n 日分の日次損益サマリを返す（デフォルト 30 日）。
 - クエリ: `days`（1-365）。
 - レスポンス: 上記 DailyPnl の配列。
+
+POST /api/pnl/rebuild-history
+
+- 保存済みの日次損益履歴を **moomoo 履歴注文（history_order_list）** を正として再集計し、`realized_pl`・`total_trades`・`winning_trades`・`total_pl` を更新する。
+- クエリ: `days`（1-3650, デフォルト30。直近から再集計する日数）。
+- レスポンス: `updated_days`, `from_date`, `to_date`, `message`。
 
 GET /api/pnl/summary
 

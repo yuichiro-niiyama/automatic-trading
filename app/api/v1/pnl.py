@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
-from app.schemas.pnl import DailyPnlResponse, PnlSummaryResponse, SymbolPerformance
+from app.schemas.pnl import DailyPnlResponse, PnlRebuildResponse, PnlSummaryResponse, SymbolPerformance
 from app.services.pnl_service import PnlService
 
 router = APIRouter(prefix="/pnl")
@@ -21,7 +21,7 @@ router = APIRouter(prefix="/pnl")
     summary="指定日または本日の損益を取得",
     description=(
         "指定日または本日の実現損益、含み損益、合計損益を返します。"
-        "取引日は UTC 21:00 を区切りとします（日本時間 翌6:00 までが同じ取引日）。"
+        "取引日は ET 4:00（プレマーケット開始）を区切りとします。"
     ),
 )
 def get_today_pnl(
@@ -79,3 +79,18 @@ def get_pnl_by_symbol(
 ) -> list[SymbolPerformance]:
     """銘柄別パフォーマンスを返す。"""
     return PnlService(db, settings).get_summary("all").by_symbol
+
+
+@router.post(
+    "/rebuild-history",
+    response_model=PnlRebuildResponse,
+    summary="日次損益履歴を再集計",
+    description="保存済みの日次損益履歴を再集計し、実現損益・勝敗件数を更新します。",
+)
+def rebuild_pnl_history(
+    days: Annotated[int, Query(description="直近から再集計する日数。", ge=1, le=3650)] = 30,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> PnlRebuildResponse:
+    """日次損益履歴を再集計する。"""
+    return PnlService(db, settings).rebuild_history(days=days)

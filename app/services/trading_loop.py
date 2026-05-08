@@ -396,6 +396,7 @@ class TradingLoop:
             runtime_snapshot=trading_snapshot,
         )
         signal_svc = SignalService(self.settings)
+        block_auto_entry = bool(bot_setting.auto_close_before_end and self._auto_close_done)
 
         # 全銘柄×全戦略のシグナル評価リクエストを収集し、一括でローソク足取得
         eval_requests: list[dict] = []
@@ -446,6 +447,7 @@ class TradingLoop:
                         tgt["long_ok"], tgt["short_ok"],
                         trading_svc,
                         paper_eth_mode,
+                        block_auto_entry,
                     )
                 except Exception:
                     logger.exception("Error processing signal for %s", tgt.get("symbol", "?"))
@@ -474,6 +476,7 @@ class TradingLoop:
         short_ok: bool,
         trading_svc,
         paper_eth_mode: bool = False,
+        block_auto_entry: bool = False,
     ) -> None:
         """シグナル評価結果に基づいて売買注文を実行する。
 
@@ -488,6 +491,7 @@ class TradingLoop:
             short_ok: 信用売りが許可されているか。
             trading_svc: PaperTradingService インスタンス。
             paper_eth_mode: paper かつ ETH 取引許可モードか。
+            block_auto_entry: True の場合、シグナル由来の新規注文を抑止する。
         """
         now = datetime.now(timezone.utc)
         minute_key = now.strftime("%Y%m%d%H%M")
@@ -496,6 +500,10 @@ class TradingLoop:
         limit_price = float(result.latest_price) if (paper_eth_mode and result.latest_price and result.latest_price > 0) else None
         if paper_eth_mode and (limit_price is None or limit_price <= 0):
             logger.info("Skip ETH order due to missing latest_price: %s", symbol)
+            return
+
+        if block_auto_entry and result.signal in {"BUY", "SELL"}:
+            logger.info("Skip auto %s due to post-auto-close guard: %s", result.signal, symbol)
             return
 
         if result.signal == "BUY" and long_ok:

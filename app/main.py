@@ -21,8 +21,11 @@ logger = logging.getLogger(__name__)
 
 CORS_ORIGINS = os.getenv(
     "CORS_ORIGINS",
-    "http://localhost:3000,http://127.0.0.1:3000",
+    "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001,null",
 ).split(",")
+
+# Cursor プレビュー等の別オリジン開発環境でも API を参照できるようにする。
+LOCAL_AND_CURSOR_ORIGIN_REGEX = r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$|^https://.*\.cursor\.sh$"
 
 
 @asynccontextmanager
@@ -52,6 +55,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
+    allow_origin_regex=LOCAL_AND_CURSOR_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
