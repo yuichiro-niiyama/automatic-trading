@@ -292,10 +292,14 @@ class PnlService:
                 )
                 self.db.add(record)
             else:
+                # moomoo は過去日の「評価損益のみ」を提供しない。
+                # rebuild は moomoo 履歴注文（実現損益・取引数・勝敗）を信頼源とし、
+                # 過去日の評価損益は 0 に統一する（不確実なスナップショットを残さない）。
                 record.realized_pl = realized
+                record.unrealized_pl = Decimal("0")
+                record.total_pl = realized
                 record.total_trades = trades
                 record.winning_trades = wins
-                record.total_pl = realized + (record.unrealized_pl or Decimal("0"))
             updated += 1
 
         # 指定範囲外は触らない（過去の手動補正を破壊しない）
