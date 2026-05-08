@@ -84,19 +84,27 @@ class PnlService:
         today = self._market_today()
         total_assets, account_growth, _account_unrealized = self._fetch_account_snapshot()
 
-        # moomoo 整合の定義に揃える。
-        #   評価損益(unrealized_pl) = sum(positions.today_pl_val)  ← moomoo アプリ「評価損益」
-        #   実現損益(realized_pl)   = 本日の決済損益（moomoo 履歴から再構築）
-        #   本日損益(total_pl)     = realized + unrealized       ← moomoo アプリ「前日比 / 本日損益」
-        # pl_val（保有開始からの累計含み損益）はここでは使用しない。
-        today_pl_change_from_holdings, _cumulative_unrealized = self._compute_today_total_from_positions()
-        unrealized = today_pl_change_from_holdings if today_pl_change_from_holdings is not None else Decimal("0")
-
-        # 本日の取引数・勝敗・実現損益は moomoo 正式履歴から再構築する。
+        # moomoo paper の制約：
+        #   - history_deal_list_query は paper では使えない（"Paper trading does not support deal data."）。
+        #   - position_list_query は当日関わった全銘柄を返さず、一部しか含まれない場合がある。
+        #   - accinfo_query の today_pl_val / unrealized_pl は paper では N/A を返す。
+        # よって本日損益は moomoo 正式注文履歴を信頼源として WAC（加重平均原価）で再構築する。
+        #
+        # moomoo 整合の定義：
+        #   実現損益(realized_pl)   = 履歴 WAC ベースの本日決済の実現損益（今日決済された全銘柄）
+        #   評価損益(unrealized_pl) = 保有中ポジション(qty!=0) の today_pl_val 合計（保有中の今日の評価変動）
+        #   本日損益(total_pl)     = realized + unrealized
+        #     ↑ moomoo アプリ「評価損益 / 本日損益 / 前日比」と整合（今日決済済みの TSLA/NVDA 等も含まれる）
+        # ダブルカウント防止のため、positions の qty==0（当日決済分）は加算しない。
+        # こちらは履歴 WAC で既に算出されている。
         day_closed_trades = self._collect_closed_trades_from_broker_orders(start_date=today)
         day_trades = len(day_closed_trades)
         day_wins = sum(1 for t in day_closed_trades if Decimal(str(t["realized_pl"])) > 0)
         realized = sum((Decimal(str(t["realized_pl"])) for t in day_closed_trades), Decimal("0"))
+
+        breakdown = self._compute_today_pl_breakdown_from_positions()
+        # breakdown = (today_total, holdings_today_pl, closed_today_pl)
+        unrealized = breakdown[1] if breakdown is not None else Decimal("0")
         total = realized + unrealized
 
         # 前日比表示に必要な前日資産は、persist=False でも参照する。
@@ -711,6 +719,48 @@ class PnlService:
                     pass
 
         return (today_total if has_today else None, unrealized_total if has_unrealized else None)
+
+    def _compute_today_pl_breakdown_from_positions(self) -> tuple[Decimal, Decimal, Decimal] | None:
+        """moomoo positions の today_pl_val を qty 別に集計して返す。
+
+        moomoo の `position_list_query` は当日関わったすべての銘柄を返す。
+        - qty != 0: 保有中ポジション。today_pl_val = 当日の評価変動。
+        - qty == 0: 当日に建てて当日に決済済みのポジション。today_pl_val = 当日の実現損益。
+        合計（保有中 + 決済済み）が moomoo アプリ「前日比 / 本日損益」と一致する。
+
+        Returns:
+            (today_total, holdings_today_pl_val, closed_today_pl_val) の3タプル。
+            - today_total: 全 today_pl_val 合計（moomoo「前日比」相当）
+            - holdings_today_pl_val: qty != 0 のみの today_pl_val 合計（moomoo「評価損益」相当）
+            - closed_today_pl_val: qty == 0 のみの today_pl_val 合計（moomoo「実現損益」相当）
+            positions が空・取得失敗時は None。
+        """
+        broker = BrokerService(self.settings, trading_mode=self.trading_mode)
+        broker_resp = broker.get_positions()
+        if broker_resp.status != "ok" or not broker_resp.positions:
+            return None
+
+        today_total = Decimal("0")
+        holdings_today = Decimal("0")
+        closed_today = Decimal("0")
+        for bp in broker_resp.positions:
+            today_raw = bp.get("today_pl_val")
+            if today_raw is None:
+                continue
+            try:
+                v = Decimal(str(today_raw))
+            except Exception:
+                continue
+            today_total += v
+            try:
+                qty = int(float(bp.get("qty", 0) or 0))
+            except Exception:
+                qty = 0
+            if qty == 0:
+                closed_today += v
+            else:
+                holdings_today += v
+        return today_total, holdings_today, closed_today
 
     @classmethod
     def _parse_broker_et_time_to_utc(cls, value: str) -> datetime | None:
