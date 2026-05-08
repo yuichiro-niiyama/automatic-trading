@@ -144,35 +144,3 @@ class TestSetPosition:
         """存在しないシンボルは None が返る。"""
         repo = PaperPositionRepository(db_session)
         assert repo.remove_position("US.NONE") is None
-
-
-class TestAutoTradeToggle:
-    """自動売買対象フラグのテスト。"""
-
-    def test_set_auto_trade_enabled_updates_existing_position(self, db_session: Session) -> None:
-        """既存ポジションの自動売買対象フラグを更新できる。"""
-        repo = PaperPositionRepository(db_session)
-        repo.set_position("US.AAPL", 10, Decimal("100"))
-
-        pos = repo.set_auto_trade_enabled("US.AAPL", False)
-        assert pos.auto_trade_enabled is False
-
-    def test_set_auto_trade_enabled_creates_placeholder_row(self, db_session: Session) -> None:
-        """未登録銘柄でも設定行を作成できる。"""
-        repo = PaperPositionRepository(db_session)
-
-        pos = repo.set_auto_trade_enabled("US.MSFT", False)
-        assert pos.symbol == "US.MSFT"
-        assert pos.qty == 0
-        assert pos.avg_cost_price == Decimal("0")
-        assert pos.auto_trade_enabled is False
-
-    def test_get_auto_trade_disabled_symbols_returns_only_disabled(self, db_session: Session) -> None:
-        """自動売買対象外銘柄のみ返す。"""
-        repo = PaperPositionRepository(db_session)
-        repo.set_position("US.AAPL", 10, Decimal("100"))
-        repo.set_position("US.MSFT", 5, Decimal("200"))
-        repo.set_auto_trade_enabled("US.MSFT", False)
-
-        disabled = repo.get_auto_trade_disabled_symbols()
-        assert disabled == {"US.MSFT"}

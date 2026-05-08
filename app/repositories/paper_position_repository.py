@@ -43,44 +43,6 @@ class PaperPositionRepository(BaseRepository):
             .first()
         )
 
-    def set_auto_trade_enabled(self, symbol: str, enabled: bool) -> PaperPosition:
-        """指定銘柄の自動売買対象フラグを更新する（未登録なら作成）。
-
-        Args:
-            symbol: 銘柄コード。
-            enabled: 自動売買対象に含める場合は True。
-
-        Returns:
-            更新された PaperPosition。
-        """
-        pos = self.get_by_symbol(symbol)
-        if pos is None:
-            pos = PaperPosition(
-                symbol=symbol,
-                trading_mode=self.trading_mode,
-                auto_trade_enabled=enabled,
-                qty=0,
-                avg_cost_price=Decimal("0"),
-            )
-            self.db.add(pos)
-        else:
-            pos.auto_trade_enabled = enabled
-        self.db.commit()
-        self.db.refresh(pos)
-        return pos
-
-    def get_auto_trade_disabled_symbols(self) -> set[str]:
-        """自動売買対象外に設定されている銘柄コード集合を返す。"""
-        rows = (
-            self.db.query(PaperPosition.symbol)
-            .filter(
-                PaperPosition.trading_mode == self.trading_mode,
-                PaperPosition.auto_trade_enabled.is_(False),
-            )
-            .all()
-        )
-        return {str(symbol) for symbol, in rows}
-
     def upsert(self, symbol: str, filled_qty: int, filled_price: Decimal) -> PaperPosition:
         """約定数量・価格でポジションを更新（存在しなければ新規作成）する。
 
