@@ -206,17 +206,38 @@ class BrokerService:
 
         result: dict[str, float] = {}
         target_symbols = set(symbols)
+
+        # ポジション保有銘柄は nominal_price（moomooアプリ表示価格）を優先使用する。
         try:
             pos_resp = self.get_positions()
-            if pos_resp.status != "ok":
-                return {}
-            for bp in pos_resp.positions:
-                sym = str(bp.get("code", ""))
-                if sym and sym in target_symbols:
-                    price = float(bp.get("nominal_price", 0) or 0)
-                    if price > 0:
-                        result[sym] = price
+            if pos_resp.status == "ok":
+                for bp in pos_resp.positions:
+                    sym = str(bp.get("code", ""))
+                    if sym and sym in target_symbols:
+                        price = float(bp.get("nominal_price", 0) or 0)
+                        if price > 0:
+                            result[sym] = price
         except Exception:
+            pass
+
+        # ポジションのない銘柄は market_snapshot でフォールバック取得する。
+        missing = [s for s in target_symbols if s not in result]
+        if missing:
+            try:
+                snap = self.get_market_snapshot(missing)
+                if snap.status == "ok":
+                    for row in snap.rows:
+                        sym = str(row.get("code", ""))
+                        # last_price → cur_price → nominal_price の順で取得する。
+                        price = float(
+                            row.get("last_price") or row.get("cur_price") or row.get("nominal_price") or 0
+                        )
+                        if sym and price > 0:
+                            result[sym] = price
+            except Exception:
+                pass
+
+        if not result:
             return {}
 
         market_data_cache.put(cache_key, result)
