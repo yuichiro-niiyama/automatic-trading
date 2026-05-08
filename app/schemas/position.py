@@ -18,6 +18,11 @@ class PaperPositionResponse(BaseModel):
     pl_ratio: Decimal | None = Field(default=None, description="評価損益率（moomoo pl_ratio、小数表現）。", examples=["0.02"])
     today_pl_val: Decimal | None = Field(default=None, description="本日損益（moomoo today_pl_val）。", examples=["10.00"])
     pending_qty: int = Field(default=0, description="未約定の注文数量（買い注文は正、売り注文は負）。", examples=[10])
+    auto_trade_enabled: bool = Field(
+        default=True,
+        description="自動売買対象フラグ。False のときこの保有ポジションは自動売買・自動損切/利確から除外される。",
+        examples=[True],
+    )
     updated_at: datetime = Field(description="最終更新日時（UTC）。")
 
     model_config = ConfigDict(from_attributes=True)
@@ -75,3 +80,23 @@ class OrderSyncResponse(BaseModel):
     updated: list[OrderSyncItem] = Field(default_factory=list)
     unchanged_count: int = Field(default=0)
     message: str = Field(default="ok")
+
+
+class PositionAutoTradeToggleRequest(BaseModel):
+    """保有ポジションの自動売買フラグ更新リクエスト。"""
+
+    auto_trade_enabled: bool = Field(
+        description="True で自動売買対象、False で除外する。",
+        examples=[False],
+    )
+
+
+class PositionAutoTradeToggleResponse(BaseModel):
+    """保有ポジションの自動売買フラグ更新結果。
+
+    特定の保有ポジションのみ自動売買から除外する機能の応答に使用する。
+    """
+
+    symbol: str = Field(description="対象銘柄コード。", examples=["US.AAPL"])
+    auto_trade_enabled: bool = Field(description="更新後の自動売買フラグ。True で自動売買対象。")
+    message: str = Field(description="補足メッセージ。", examples=["Position auto-trade setting updated."])

@@ -141,3 +141,52 @@ class PaperPositionRepository(BaseRepository):
         self.db.commit()
         self.db.refresh(pos)
         return pos
+
+    def set_auto_trade_enabled(self, symbol: str, enabled: bool) -> PaperPosition:
+        """指定銘柄ポジションの自動売買フラグを更新する。
+
+        該当ポジションが DB に未登録の場合は qty=0 のレコードを作成して
+        フラグだけ保持する。これにより moomoo 側に保有が無くても
+        除外設定だけ事前に登録できる。
+
+        Args:
+            symbol: 銘柄コード。
+            enabled: True で自動売買対象、False で除外する。
+
+        Returns:
+            更新された PaperPosition。
+        """
+        pos = self.get_by_symbol(symbol)
+        if pos is None:
+            pos = PaperPosition(
+                symbol=symbol,
+                trading_mode=self.trading_mode,
+                qty=0,
+                avg_cost_price=Decimal("0"),
+                auto_trade_enabled=enabled,
+            )
+            self.db.add(pos)
+        else:
+            pos.auto_trade_enabled = enabled
+        self.db.commit()
+        self.db.refresh(pos)
+        return pos
+
+    def get_auto_trade_disabled_symbols(self) -> set[str]:
+        """自動売買対象外（auto_trade_enabled=False）の銘柄集合を取得する。
+
+        取引ループ・リスク評価・ブローカー同期で「自動売買対象から除外する銘柄」
+        を判定するために使用する。trading_mode でフィルタする。
+
+        Returns:
+            自動売買対象外の銘柄コードを格納したセット。
+        """
+        rows = (
+            self.db.query(PaperPosition.symbol)
+            .filter(
+                PaperPosition.trading_mode == self.trading_mode,
+                PaperPosition.auto_trade_enabled.is_(False),
+            )
+            .all()
+        )
+        return {str(r[0]) for r in rows}
