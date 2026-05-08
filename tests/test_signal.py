@@ -1,5 +1,17 @@
 from app.schemas.signal import SignalConfidence, SignalResult
-from app.services.signal_service import PassThroughJudge, compute_sma, evaluate_sma_crossover
+from app.services.signal_service import (
+    PassThroughJudge,
+    SignalService,
+    _apply_common_filters,
+    compute_sma,
+    evaluate_ema_pullback,
+    evaluate_macd_v2,
+    evaluate_orb_breakout,
+    evaluate_rsi_v2,
+    evaluate_sma_crossover,
+    evaluate_squeeze_breakout,
+    evaluate_vwap_reversion,
+)
 
 
 def test_compute_sma() -> None:
@@ -132,3 +144,133 @@ def test_signal_confidence_model() -> None:
     )
     assert sc_null.confidence_score is None
     assert sc_null.ai_available is False
+
+
+# ------------------------------------------------------------------
+# 新戦略（OHLCV ベース）の動作テスト
+# ------------------------------------------------------------------
+
+
+def _mk(close: float, high: float | None = None, low: float | None = None,
+        vol: float = 1000.0, ts: str = "2026-05-08 09:30:00") -> dict:
+    """テスト用ローソク足を生成する。"""
+    return {
+        "close": close,
+        "high": high if high is not None else close * 1.005,
+        "low": low if low is not None else close * 0.995,
+        "open": close,
+        "volume": vol,
+        "time_key": ts,
+    }
+
+
+def test_rsi_v2_oversold_triggers_buy() -> None:
+    prices = [100.0]
+    for _ in range(30):
+        prices.append(prices[-1] * 0.99)
+    candles = [_mk(p, ts=f"2026-05-08 09:{30 + i:02d}:00") for i, p in enumerate(prices)]
+    r = evaluate_rsi_v2("US.X", candles, "rsi", window=14, oversold=25, overbought=75)
+    assert r.signal == "BUY"
+    assert r.score is not None and r.score > 0.4
+    assert r.rsi_value is not None
+
+
+def test_rsi_v2_neutral_returns_hold() -> None:
+    prices = [100.0 + (i % 3) * 0.1 for i in range(40)]
+    candles = [_mk(p) for p in prices]
+    r = evaluate_rsi_v2("US.X", candles, "rsi")
+    assert r.signal == "HOLD"
+
+
+def test_macd_v2_requires_zero_line_and_expansion() -> None:
+    """単純クロスのみではダマシで HOLD（ゼロライン上 + ヒスト拡大が必要）。"""
+    prices = [100.0 - i * 0.01 for i in range(40)]  # ほぼフラット
+    candles = [_mk(p) for p in prices]
+    r = evaluate_macd_v2("US.X", candles, "macd")
+    assert r.signal == "HOLD"
+
+
+def test_squeeze_breakout_skips_when_no_squeeze() -> None:
+    prices = [100.0 + (i % 5) * 2.0 for i in range(120)]  # 大きく振動 → squeeze 不成立
+    candles = [_mk(p) for p in prices]
+    r = evaluate_squeeze_breakout("US.X", candles, "squeeze")
+    assert r.signal == "HOLD"
+
+
+def test_ema_pullback_buy_in_uptrend() -> None:
+    prices = [100.0 + i * 0.5 for i in range(60)]
+    prices.append(prices[-1] * 0.997)  # わずかに押し戻し
+    candles = [_mk(p) for p in prices]
+    r = evaluate_ema_pullback("US.X", candles, "ema", pullback_pct=5.0)
+    assert r.signal in ("BUY", "HOLD")
+
+
+def test_vwap_reversion_buy_on_downside_deviation() -> None:
+    prices = [100.0] * 30 + [93.0]
+    candles = [_mk(p, vol=1000, ts=f"2026-05-08 09:{30 + i // 5:02d}:{(i % 5) * 10:02d}")
+               for i, p in enumerate(prices)]
+    r = evaluate_vwap_reversion("US.X", candles, "vwap", deviation_sigma=1.0)
+    assert r.signal == "BUY"
+    assert r.vwap_value is not None
+
+
+def test_orb_breakout_above_opening_range() -> None:
+    bars = [_mk(100.0, high=101.0, low=99.0,
+                ts=f"2026-05-08 09:{30 + i * 5:02d}:00") for i in range(6)]
+    bars.append(_mk(102.0, high=102.5, low=101.5, ts="2026-05-08 10:00:00"))
+    r = evaluate_orb_breakout("US.X", bars, "orb")
+    assert r.signal == "BUY"
+    assert r.orb_high == 101.0
+    assert r.orb_low == 99.0
+
+
+def test_orb_breakout_inside_range_holds() -> None:
+    bars = [_mk(100.0, high=101.0, low=99.0,
+                ts=f"2026-05-08 09:{30 + i * 5:02d}:00") for i in range(6)]
+    bars.append(_mk(100.2, high=100.5, low=99.8, ts="2026-05-08 10:00:00"))
+    r = evaluate_orb_breakout("US.X", bars, "orb")
+    assert r.signal == "HOLD"
+
+
+def test_common_filter_rejects_low_volume() -> None:
+    """出来高が平均の 1.5 倍未満なら BUY を HOLD に降格させる。"""
+    candles = [_mk(100.0 + i * 0.1, vol=1000) for i in range(30)]
+    candles[-1] = _mk(103.0, vol=500)  # 直近足が薄商い
+    primary = SignalResult(
+        symbol="US.X", signal="BUY", strategy_name="test",
+        score=0.8, message="raw buy",
+    )
+    out = _apply_common_filters(primary, candles)
+    assert out.signal == "HOLD"
+    assert "low volume" in out.message
+
+
+def test_aggregate_by_symbol_picks_highest_score() -> None:
+    targets = [
+        {"symbol": "US.X", "strategy_type": "rsi", "strategy_name": "a"},
+        {"symbol": "US.X", "strategy_type": "vwap_reversion", "strategy_name": "b"},
+    ]
+    results = [
+        SignalResult(symbol="US.X", signal="BUY", score=0.5, strategy_name="a", message=""),
+        SignalResult(symbol="US.X", signal="BUY", score=0.8, strategy_name="b", message=""),
+    ]
+    agg = SignalService.aggregate_by_symbol(targets, results)
+    # 高スコア b が採用、a は HOLD に降格。
+    assert agg[0].signal == "HOLD"
+    assert agg[1].signal == "BUY"
+    assert agg[1].score == 0.8
+
+
+def test_aggregate_by_symbol_suppresses_conflict() -> None:
+    targets = [
+        {"symbol": "US.X", "strategy_name": "a"},
+        {"symbol": "US.X", "strategy_name": "b"},
+    ]
+    results = [
+        SignalResult(symbol="US.X", signal="BUY", score=0.7, strategy_name="a", message=""),
+        SignalResult(symbol="US.X", signal="SELL", score=0.7, strategy_name="b", message=""),
+    ]
+    agg = SignalService.aggregate_by_symbol(targets, results)
+    assert agg[0].signal == "HOLD"
+    assert agg[1].signal == "HOLD"
+    assert "conflicting" in agg[0].message

@@ -17,7 +17,7 @@ app/
 | コンポーネント | ファイル | 役割 |
 |---|---|---|
 | BrokerService | services/broker_service.py | moomoo/OpenD 接続、口座、注文、約定、ポジション同期 |
-| SignalService | services/signal_service.py | SMAクロスオーバーによる一次判定 + SecondaryJudge 二次判定 |
+| SignalService | services/signal_service.py | 6戦略（RSI/MACD/Squeeze Breakout/EMA Pullback/VWAP Reversion/ORB）の一次判定＋共通フィルタ＋同銘柄の信頼度スコア集約。SecondaryJudge で AI 二次判定差し替え可 |
 | PaperTradingService | services/paper_trading_service.py | 模擬注文発行→バリデーション→約定シミュレーション |
 | RiskService | services/risk_service.py | 損切・利確・日次損失上限・緊急停止・ポジション数上限・資金配分 |
 | BotService | services/bot_service.py | 取引モード切替（paper/live）、Bot状態取得 |

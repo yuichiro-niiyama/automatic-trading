@@ -36,7 +36,9 @@
 
 ### 高度化
 - [ ] AI補助判定のAI本体組み込み
-- [ ] 追加戦略（SMAクロスオーバー以外）
+- [x] 追加戦略：RSI 改 / MACD 改 / Squeeze Breakout / EMA Pullback / VWAP Reversion / ORB（旧 SMA・旧 Bollinger 逆張りはリタイア）
+- [x] 共通フィルタ層：出来高 1.5 倍 / ATR% ≤ 3% / 同足 EMA50 トレンド一致
+- [x] 同銘柄の複数戦略シグナル衝突制御（信頼度スコア集約・対立は HOLD）
 - [ ] トレーリングストップ
 - [ ] 連敗時自動停止
 

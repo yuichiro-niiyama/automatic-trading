@@ -15,6 +15,14 @@ class SignalResult(BaseModel):
     macd_line: float | None = Field(default=None, description="MACD線（MACD戦略用）。")
     macd_signal: float | None = Field(default=None, description="MACDシグナル線（MACD戦略用）。")
     macd_histogram: float | None = Field(default=None, description="MACDヒストグラム（MACD戦略用）。")
+    vwap_value: float | None = Field(default=None, description="当日VWAP（VWAP戦略用）。")
+    orb_high: float | None = Field(default=None, description="寄付きレンジ高値（ORB戦略用）。")
+    orb_low: float | None = Field(default=None, description="寄付きレンジ安値（ORB戦略用）。")
+    ema_value: float | None = Field(default=None, description="EMA値（EMA Pullback戦略用）。")
+    score: float | None = Field(
+        default=None, ge=0.0, le=1.0,
+        description="一次判定の信頼度スコア（0.0-1.0）。同銘柄で複数シグナル発生時の優先度判定に使用。",
+    )
     latest_price: float | None = Field(default=None, description="最新価格。")
     strategy_name: str = Field(description="使用した戦略名。")
     message: str = Field(description="補足メッセージ。", examples=["Golden cross detected."])

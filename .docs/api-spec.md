@@ -182,10 +182,11 @@ DELETE /api/strategies/{config_id}
 
 GET /api/signals/evaluate
 
-- 指定銘柄に対して有効な戦略を適用し、一次判定（SMAクロスオーバー）と二次判定（AI信頼度スコア）の結果を返す。
-- 初版は `sma_crossover` 戦略のみ対応。
-- クエリ: `symbol`（必須）, `strategy_type`（デフォルト sma_crossover）, `ktype`（デフォルト K_DAY）。
-- レスポンス: `SignalConfidence` — `SignalResult` の全フィールドに加え、`confidence_score`（0.0-1.0, AI未実装時は null）, `ai_reasoning`（AI推論根拠, 未実装時は null）, `ai_available`（AI判定の利用可否）を含む。
+- 指定銘柄に対して有効な戦略を適用し、一次判定と二次判定（AI信頼度スコア）の結果を返す。
+- 対応戦略タイプ: `rsi`, `macd`, `squeeze_breakout`, `ema_pullback`, `vwap_reversion`, `orb_breakout`（後方互換のため `sma_crossover`, `bollinger` も維持）。
+- クエリ: `symbol`（必須）, `strategy_type`（既定 `sma_crossover`）, `ktype`（既定 `K_DAY`）。
+- レスポンス: `SignalConfidence` — `SignalResult` の全フィールド（`rsi_value`, `bb_*`, `macd_*`, `vwap_value`, `orb_high`, `orb_low`, `ema_value`, `score` など）に加え、`confidence_score`, `ai_reasoning`, `ai_available` を含む。
+- 全戦略の BUY/SELL 出力には共通フィルタ（出来高 1.5 倍、ATR%≤3%、同足 EMA50 トレンド一致）が自動適用される。同銘柄で複数戦略のシグナルが立った場合は信頼度スコアで 1 本に集約され、対立は HOLD に倒される。
 
 ## 紙取引（paper-trade）
 
