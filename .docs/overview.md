@@ -8,6 +8,7 @@ moomoo証券の API / OpenD を利用し、米国株のデイトレード自動�
 ## 現在の状況
 
 - Phase1-5 完了、Phase6 高度化を進行中
+- デイトレプロ設定（小額資金向け高ボラ銘柄＋VWAP/ORB戦略）が稼働中
 - 詳細な進捗は `.docs/roadmap.md` を参照
 
 ## 実装済み
@@ -21,12 +22,28 @@ moomoo証券の API / OpenD を利用し、米国株のデイトレード自動�
 - AI補助判定の枠組み（SecondaryJudge + SignalConfidence）
 - 管理UI（フロントエンド: `../automatic-trading-frontend`）
 - マルチエージェントチーム開発（`team-dev` スキル）
+- 共通フィルタのパラメータを戦略ごとに DB で設定可能（`volume_multiplier` / `max_atr_pct` / `trend_window`）
+- 出来高フィルタを当日イントラデイ足のみで算出するロジック（U字型出来高を考慮）
+- 診断・設定スクリプト（`scripts/verify_signals.py` / `scripts/adjust_filters.py`）
+
+## デイトレプロ設定（現在稼働中）
+
+| 項目 | 値 |
+|---|---|
+| 監視銘柄 | SOFI / MARA / NIO / RIOT / LCID / F |
+| 戦略1 | VWAPリバージョン（5分足）— trend_window=0 |
+| 戦略2 | ORBブレイクアウト（5分足）— trend_window=50 |
+| 出来高フィルタ | 無効（volume_multiplier=0）|
+| ATRフィルタ | 有効（max_atr_pct=3.0%）|
+| 資金規模 | 約$330（max_positions=1、qty=30） |
+| リスク上限 | stop_loss=1%、take_profit=2%、max_daily_loss=$7 |
 
 ## 未完了
 
 - AI補助判定のAI本体組み込み
 - クラウド運用（AWS/GCP デプロイ）
 - スケジューラ（市場時間自動起動・停止）
+- 出来高フィルタの時間帯考慮ロジック（開場ラッシュ期を除外した比較）
 
 ## 関連ドキュメント
 

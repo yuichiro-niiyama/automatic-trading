@@ -845,7 +845,8 @@ class BrokerService:
                         message=self._build_sdk_error_message("request_history_kline", exc),
                     )
 
-        return [r for r in results if r is not None]  # type: ignore[return-value]
+        # すべてのリクエストに対して結果（成功またはエラー）を返す。
+        return results
 
     def get_trading_info(self, symbol: str, order_type: str, price: float) -> BrokerTradingInfoResponse:
         """指定銘柄・注文種別の取引可能数量情報を取得する。

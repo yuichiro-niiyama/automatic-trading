@@ -73,7 +73,8 @@
 - [x] 監視銘柄管理 — DB テーブル、CRUD、銘柄マスタ連携
 - [x] 戦略パラメータ管理 — 戦略種別、閾値、期間、有効/無効フラグ
 - [x] 売買シグナル生成 — 価格/指標 → Entry/Exit 判定（デイトレ向け 6 戦略：RSI 改 / MACD 改 / Squeeze Breakout / EMA Pullback / VWAP Reversion / ORB）
-- [x] 共通フィルタ層 — 出来高 1.5 倍、ATR% ≤ 3%、同足 EMA50 トレンド一致
+- [x] 共通フィルタ層 — 出来高・ATR%・EMA トレンド。戦略パラメータで個別上書き可
+- [x] 出来高フィルタ改善 — 当日イントラデイ足のみで平均算出（開場ラッシュ高出来高の影響を排除）
 - [x] 信頼度スコアによる同銘柄シグナル集約（対立は HOLD に倒す）
 
 ### 3.2 模擬注文ライフサイクル（依存先: 3.1）
@@ -136,6 +137,16 @@
 - [x] 複数銘柄同時運用 — 並行ポジション管理（max_positions）、資金配分ロジック（max_capital_per_symbol_pct）
 - [x] 管理UI — ダッシュボード、手動操作パネル、設定画面
 
-### 6.3 インフラ拡張（依存先: 6.2）
+### 6.3 デイトレプロ最適化（依存先: 6.2）
+
+- [x] 高ボラ小型株への銘柄切替（SOFI/MARA/NIO/RIOT/LCID/F）
+- [x] VWAP Reversion + ORB Breakout の 5 分足特化設定
+- [x] 小額資金向けリスク設定（max_positions=1、stop_loss=1%、take_profit=2%）
+- [x] `get_market_candles_batch` のインデックスズレバグ修正（None フィルタ除去）
+- [x] 共通フィルタパラメータを evaluator 関数に誤渡しする TypeError 修正
+- [x] 診断スクリプト — `scripts/verify_signals.py` / `scripts/adjust_filters.py`
+- [ ] 出来高フィルタの時間帯考慮ロジック（開場ラッシュ期を除外）
+
+### 6.4 インフラ拡張（依存先: 6.2）
 
 - [ ] クラウド運用 — AWS/GCP へのデプロイ、監視、バックアップ

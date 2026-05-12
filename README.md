@@ -56,10 +56,22 @@ tests/           # テスト
 .docs/           # 設計ドキュメント・ロードマップ
 ```
 
+## 診断・設定スクリプト
+
+コンテナ内で実行する（`docker compose exec api python scripts/<name>.py`）。
+
+| スクリプト | 用途 |
+|---|---|
+| `scripts/verify_signals.py` | 全銘柄×全戦略のシグナル＋フィルタ判定を一覧表示。シグナルが出ない原因の診断に使う |
+| `scripts/adjust_filters.py` | 共通フィルタパラメータ（volume_multiplier / max_atr_pct / trend_window）を一括変更する |
+| `scripts/setup_daytrade_pro.py` | デイトレプロ設定（高ボラ銘柄＋VWAP/ORB戦略＋小額リスク設定）を初期化する |
+
 ## ドキュメント
 
+- `.docs/overview.md` — プロジェクト概要・現在稼働中の設定
 - `.docs/roadmap.md` — 開発フェーズと進捗
 - `.docs/requirements.md` — 要件定義
 - `.docs/api-spec.md` — API 仕様
-- `.docs/architecture.md` — アーキテクチャ
+- `.docs/architecture.md` — アーキテクチャ・フィルタ設計
+- `.docs/operations.md` — 実売買運用手順・デイトレプロ設定
 - `.claude/CLAUDE.md` — AI 実行ポリシー

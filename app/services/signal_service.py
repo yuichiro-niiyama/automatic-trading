@@ -9,12 +9,15 @@
 from __future__ import annotations
 
 import abc
+import logging
 from datetime import datetime
 from typing import Any, Callable
 
 from app.core.config import Settings
 from app.schemas.signal import SignalConfidence, SignalResult
 from app.services.broker_service import BrokerService
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # 二次判定インターフェース（AI 拡張ポイント）
@@ -290,25 +293,44 @@ def _today_intraday_candles(candles: list[dict], now_et: datetime | None = None)
 # 共通フィルタ
 # ---------------------------------------------------------------------------
 
+# 共通フィルタ専用のパラメータキー。evaluator 関数には渡さない。
+_COMMON_FILTER_PARAM_KEYS: frozenset[str] = frozenset(
+    {"volume_multiplier", "max_atr_pct", "trend_window"}
+)
 
-def _passes_volume_filter(candles: list[dict], multiplier: float = 1.5, lookback: int = 20) -> bool:
-    """直近足の出来高が直近 lookback 本の平均 × multiplier 以上か判定する。
+
+def _passes_volume_filter(candles: list[dict], multiplier: float = 1.0, lookback: int = 20) -> bool:
+    """当日イントラデイ足の出来高をもとに出来高フィルタを判定する。
+
+    過去20本に前日RTHの高出来高が混じると市場開始直後は永遠に通過できないため、
+    当日足のみを対象として比較する。当日足が lookback 本に満たない場合は全件を使う。
+
+    判定対象は「最新の完了済み足」(intraday[-2]) を使い、現在進行中の未完了足を除外する。
 
     Args:
-        candles: ローソク足データ。
-        multiplier: 平均出来高に対する倍率（既定 1.5 倍）。
-        lookback: 平均算出に使う本数。
+        candles: ローソク足データ（複数日含んでよい）。
+        multiplier: 平均出来高に対する倍率。
+        lookback: 平均算出に使う本数の上限。
 
     Returns:
         条件を満たす場合 True。データ不足の場合は False。
     """
-    volumes = _extract(candles, "volume")
-    if len(volumes) < lookback + 1:
+    intraday = _today_intraday_candles(candles)
+    # 当日足が少ない場合は全足にフォールバックする。
+    target = intraday if len(intraday) >= 3 else candles
+    volumes = _extract(target, "volume")
+    # 最低3本（平均用1本以上＋判定対象1本＋進行中1本）必要。
+    if len(volumes) < 3:
         return False
-    avg = sum(volumes[-(lookback + 1):-1]) / lookback
+    # volumes[-1] は現在進行中の足のため除外。volumes[-2] を判定対象とする。
+    history = volumes[:-2]
+    if not history:
+        return False
+    window = history[-lookback:] if len(history) > lookback else history
+    avg = sum(window) / len(window)
     if avg <= 0:
         return False
-    return volumes[-1] >= avg * multiplier
+    return volumes[-2] >= avg * multiplier
 
 
 def _passes_atr_filter(candles: list[dict], max_atr_pct: float = 3.0, window: int = 14) -> bool:
@@ -360,10 +382,7 @@ def _passes_trend_filter(candles: list[dict], signal: str, window: int = 50) -> 
 def _apply_common_filters(
     result: SignalResult,
     candles: list[dict],
-    *,
-    volume_multiplier: float = 1.5,
-    max_atr_pct: float = 3.0,
-    trend_window: int = 50,
+    params: dict | None = None,
 ) -> SignalResult:
     """BUY/SELL 結果に共通フィルタを適用する。
 
@@ -373,9 +392,7 @@ def _apply_common_filters(
     Args:
         result: evaluator 一次判定結果。
         candles: ローソク足データ（フィルタ評価に使用）。
-        volume_multiplier: 出来高フィルタ倍率。
-        max_atr_pct: ATR% の上限。
-        trend_window: トレンドフィルタの EMA 期間。
+        params: 戦略パラメータ（フィルタ設定の上書きに使用）。
 
     Returns:
         フィルタ済みの SignalResult。
@@ -383,25 +400,36 @@ def _apply_common_filters(
     if result.signal not in ("BUY", "SELL"):
         return result
 
-    if not _passes_volume_filter(candles, multiplier=volume_multiplier):
+    p = params or {}
+    volume_multiplier = float(p.get("volume_multiplier", 1.0))
+    max_atr_pct = float(p.get("max_atr_pct", 3.0))
+    trend_window = int(p.get("trend_window", 50))
+
+    if volume_multiplier > 0 and not _passes_volume_filter(candles, multiplier=volume_multiplier):
+        msg = f"{result.message} | Filtered: low volume."
+        logger.info("Signal for %s filtered: %s", result.symbol, msg)
         return result.model_copy(update={
             "signal": "HOLD",
             "score": 0.0,
-            "message": f"{result.message} | Filtered: low volume.",
+            "message": msg,
         })
 
-    if not _passes_atr_filter(candles, max_atr_pct=max_atr_pct):
+    if max_atr_pct > 0 and not _passes_atr_filter(candles, max_atr_pct=max_atr_pct):
+        msg = f"{result.message} | Filtered: ATR too high."
+        logger.info("Signal for %s filtered: %s", result.symbol, msg)
         return result.model_copy(update={
             "signal": "HOLD",
             "score": 0.0,
-            "message": f"{result.message} | Filtered: ATR too high.",
+            "message": msg,
         })
 
-    if not _passes_trend_filter(candles, result.signal, window=trend_window):
+    if trend_window > 0 and not _passes_trend_filter(candles, result.signal, window=trend_window):
+        msg = f"{result.message} | Filtered: trend mismatch."
+        logger.info("Signal for %s filtered: %s", result.symbol, msg)
         return result.model_copy(update={
             "signal": "HOLD",
             "score": 0.0,
-            "message": f"{result.message} | Filtered: trend mismatch.",
+            "message": msg,
         })
 
     return result
@@ -984,7 +1012,8 @@ def _estimate_candle_count(strategy_type: str, params: dict) -> int:
         必要なローソク足数。
     """
     if strategy_type == "sma_crossover":
-        return max(int(params.get("short_window", 5)), int(params.get("long_window", 20))) + 10
+        # トレンドフィルタ EMA50 に対応するため、最低 60 本（50 + 余裕）を確保する。
+        return max(int(params.get("short_window", 5)), int(params.get("long_window", 20)), 60)
     if strategy_type == "rsi":
         return int(params.get("window", 14)) + 60  # トレンドフィルタ EMA50 + 余裕
     if strategy_type == "macd":
@@ -1102,13 +1131,17 @@ class SignalService:
                     message=f"Unknown strategy type: {tgt['strategy_type']}",
                 ))
                 continue
-            params = {k: v for k, v in tgt["params"].items() if k != "qty"}
+            # フィルタ専用パラメータは evaluator の引数ではないため、ここで除外する。
+            evaluator_params = {
+                k: v for k, v in tgt["params"].items()
+                if k not in _COMMON_FILTER_PARAM_KEYS and k != "qty"
+            }
             try:
                 primary = evaluator(
                     symbol=cr.symbol,
                     candles=cr.rows,
                     strategy_name=tgt["strategy_name"],
-                    **params,
+                    **evaluator_params,
                 )
             except TypeError:
                 # 旧シグネチャ evaluator（prices）への自動フォールバック。
@@ -1117,9 +1150,9 @@ class SignalService:
                     symbol=cr.symbol,
                     prices=closes,
                     strategy_name=tgt["strategy_name"],
-                    **params,
+                    **evaluator_params,
                 )
-            primary = _apply_common_filters(primary, cr.rows)
+            primary = _apply_common_filters(primary, cr.rows, params=tgt["params"])
             per_strategy.append(primary)
 
         return self.aggregate_by_symbol(eval_targets, per_strategy)
@@ -1265,13 +1298,16 @@ class SignalService:
                 message=f"Candle fetch failed: {candle_result.message}",
             )
 
-        clean_params = {k: v for k, v in params.items() if k not in ("qty", "ktype")}
+        evaluator_params = {
+            k: v for k, v in params.items()
+            if k not in _COMMON_FILTER_PARAM_KEYS and k not in ("qty", "ktype")
+        }
         try:
             primary = evaluator(
                 symbol=symbol,
                 candles=candle_result.rows,
                 strategy_name=strategy_name,
-                **clean_params,
+                **evaluator_params,
             )
         except TypeError:
             closes = _extract(candle_result.rows, "close")
@@ -1279,6 +1315,6 @@ class SignalService:
                 symbol=symbol,
                 prices=closes,
                 strategy_name=strategy_name,
-                **clean_params,
+                **evaluator_params,
             )
-        return _apply_common_filters(primary, candle_result.rows)
+        return _apply_common_filters(primary, candle_result.rows, params=params)

@@ -95,14 +95,87 @@ POST /api/paper/emergency-stop?activate=false
 POST /api/positions/close-all
 ```
 
-## 5. 監視項目
+## 5. デイトレプロ設定（小額資金向け）
+
+### 概要
+
+約$330（5万円相当）の小額資金で日次+1,000円（約2%）を目指すデイトレ設定。
+高ボラ・高流動性の小型株を対象に VWAP Reversion と ORB Breakout を使用する。
+
+### 初期セットアップ
+
+```bash
+# コンテナ内でセットアップスクリプトを実行（初回のみ）
+docker compose exec api python scripts/setup_daytrade_pro.py
+```
+
+### 監視銘柄
+
+| 銘柄 | 特徴 |
+|---|---|
+| SOFI | フィンテック、中ボラ |
+| MARA | ビットコイン連動、高ボラ |
+| NIO | 中国EV、高ボラ |
+| RIOT | 仮想通貨マイニング、高ボラ |
+| LCID | 電気自動車、高ボラ |
+| F | フォード、大型・流動性高 |
+
+### 有効戦略
+
+| 戦略 | ktype | 特徴 | trend_window |
+|---|---|---|---|
+| VWAPリバージョン（5分足）| K_5M | VWAP±1.5σ 逆張り | 0（無効） |
+| ORBブレイクアウト（5分足）| K_5M | 開場30分ORBレンジ抜け | 50 |
+
+### フィルタ設定
+
+```bash
+# フィルタパラメータ変更時（コンテナ内で実行）
+docker compose exec api python scripts/adjust_filters.py
+```
+
+`scripts/adjust_filters.py` を編集して `FILTER_SETTINGS` を変更後に実行する。
+
+| パラメータ | 現在値 | 説明 |
+|---|---|---|
+| `volume_multiplier` | 0.0 | 出来高フィルタ無効（U字型出来高のため）|
+| `max_atr_pct` | 3.0 | ATR% 上限（ボラ過大を除外）|
+| `trend_window` | 0 or 50 | トレンドフィルタ EMA 期間（0で無効）|
+
+### シグナル診断
+
+シグナルが出ない・意図しない結果になる場合は診断スクリプトを実行する。
+
+```bash
+docker compose exec api python scripts/verify_signals.py
+```
+
+出力例（各銘柄ごとにシグナル段階と各フィルタの判定結果を表示）：
+```
+US.MARA: candles=200 BUY->BUY | vol[OK ...] | atr[OK ...] | trend[OK ...]
+```
+
+- `BUY->BUY`：一次シグナル、フィルタ後シグナルが一致 → 注文に進む
+- `BUY->HOLD`：フィルタで除外 → vol/atr/trend の `NG` 項目を確認
+
+### BotSetting（小額資金設定）
+
+| 設定 | 値 |
+|---|---|
+| max_positions | 1（1銘柄集中） |
+| stop_loss_pct | 1.0% |
+| take_profit_pct | 2.0% |
+| max_daily_loss | $7.00 |
+| qty（戦略パラメータ） | 30株 |
+
+## 6. 監視項目
 
 - Bot 状態: `GET /api/bot/status` で trading_mode, daily_realized_pl, emergency_stop を定期確認
 - 注文一覧: `GET /api/paper/orders` で未決済・約定状況を確認
 - ポジション: `GET /api/paper/positions` で保有状況と含み損益を確認
 - 損切・利確: `POST /api/paper/check-risk` で閾値判定を手動実行可能
 
-## 6. トラブルシューティング
+## 7. トラブルシューティング
 
 | 症状 | 確認項目 | 対処 |
 |------|----------|------|
