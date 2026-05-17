@@ -74,11 +74,16 @@ def create_strategy_set(body: StrategySetCreate, db: Session = Depends(get_db)) 
 
 
 @router.get("/{set_id}", response_model=StrategySetDetailResponse, summary="戦略セット詳細を取得")
-def get_strategy_set(set_id: uuid.UUID, db: Session = Depends(get_db)) -> StrategySet:
+def get_strategy_set(set_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
     s = StrategySetRepository(db).get_detail(set_id)
     if s is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-    return s
+    return {
+        "id": s.id, "name": s.name, "description": s.description,
+        "enabled": s.enabled, "created_at": s.created_at, "updated_at": s.updated_at,
+        "strategies": [_build_strategy_response(it) for it in (s.strategies or [])],
+        "symbols": [_build_symbol_response(it) for it in (s.symbols or [])],
+    }
 
 
 @router.patch("/{set_id}", response_model=StrategySetResponse, summary="戦略セットを更新")
