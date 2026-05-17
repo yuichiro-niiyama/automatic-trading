@@ -39,7 +39,6 @@
 | symbol | VARCHAR(20) | NOT NULL, UNIQUE |
 | name | VARCHAR(100) | NOT NULL |
 | market | VARCHAR(10) | NOT NULL, DEFAULT 'US' |
-| enabled | BOOLEAN | NOT NULL, DEFAULT true |
 | created_at | TIMESTAMPTZ | NOT NULL |
 
 ## strategy_configs
@@ -50,9 +49,39 @@
 | name | VARCHAR(100) | NOT NULL |
 | strategy_type | VARCHAR(50) | NOT NULL |
 | parameters | JSONB | NOT NULL, DEFAULT {} |
-| enabled | BOOLEAN | NOT NULL, DEFAULT false |
 | created_at | TIMESTAMPTZ | NOT NULL |
 | updated_at | TIMESTAMPTZ | NOT NULL |
+
+## strategy_sets
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | UUID | PK |
+| name | VARCHAR(100) | NOT NULL |
+| description | VARCHAR(500) | NULLABLE |
+| enabled | BOOLEAN | NOT NULL, DEFAULT false, 部分UNIQUE(enabled=true) |
+| created_at | TIMESTAMPTZ | NOT NULL |
+| updated_at | TIMESTAMPTZ | NOT NULL |
+
+## strategy_set_strategies
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | UUID | PK |
+| strategy_set_id | UUID | FK → strategy_sets.id CASCADE |
+| strategy_config_id | UUID | FK → strategy_configs.id CASCADE |
+| enabled | BOOLEAN | NOT NULL, DEFAULT true |
+| created_at | TIMESTAMPTZ | NOT NULL |
+| updated_at | TIMESTAMPTZ | NOT NULL |
+
+## strategy_set_symbols
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | UUID | PK |
+| strategy_set_id | UUID | FK → strategy_sets.id CASCADE |
+| watchlist_item_id | UUID | FK → watchlist_items.id CASCADE |
+| enabled | BOOLEAN | NOT NULL, DEFAULT true |
 
 ## orders
 
@@ -111,8 +140,10 @@
 ```
 bot_settings (1) ---< リスク評価
 risk_states  (1) --- 緊急停止状態
-watchlist_items ---< 監視対象
-strategy_configs ---< 戦略パラメータ
+watchlist_items ---< 監視銘柄マスタ（戦略セットから参照）
+strategy_configs ---< 戦略マスタ（戦略セットから参照）
+strategy_sets ---< strategy_set_strategies >--- strategy_configs
+strategy_sets ---< strategy_set_symbols >--- watchlist_items
 orders ---< 注文ライフサイクル (PENDING→FILLED/CANCELED/REJECTED)
 paper_positions ---< 模擬ポジション (1 symbol = 1 row)
 daily_pnls ---< 日次損益サマリ

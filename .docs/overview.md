@@ -25,11 +25,13 @@ moomoo証券の API / OpenD を利用し、米国株のデイトレード自動�
 - 共通フィルタのパラメータを戦略ごとに DB で設定可能（`volume_multiplier` / `max_atr_pct` / `trend_window`）
 - 出来高フィルタを当日イントラデイ足のみで算出するロジック（U字型出来高を考慮）
 - 診断・設定スクリプト（`scripts/verify_signals.py` / `scripts/adjust_filters.py`）
+- 戦略セット機能 — 登録済み戦略＋監視銘柄をセットに束ね、ワンクリックで運用切替。有効/無効はセット側で管理
 
-## デイトレプロ設定（現在稼働中）
+## デイトレプロ設定（戦略セットで管理）
 
 | 項目 | 値 |
 |---|---|
+| セット名 | デイトレプロ |
 | 監視銘柄 | SOFI / MARA / NIO / RIOT / LCID / F |
 | 戦略1 | VWAPリバージョン（5分足）— trend_window=0 |
 | 戦略2 | ORBブレイクアウト（5分足）— trend_window=50 |

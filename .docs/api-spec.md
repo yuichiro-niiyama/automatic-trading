@@ -143,17 +143,13 @@ PATCH /api/bot/settings
 GET /api/watchlist/
 
 - 登録されている監視銘柄の一覧を返す。
-- クエリ `enabled_only=true` で有効な銘柄のみに絞り込み。
+- 有効/無効の概念は戦略セット側で管理するため、このエンドポイントでは全件返す。
 
 POST /api/watchlist/
 
 - 新しい銘柄を監視リストに追加する。
-- Body: `symbol`（市場プレフィックス付き）, `name`, `market`（デフォルト US）, `enabled`（デフォルト true）。
+- Body: `symbol`（市場プレフィックス付き）, `name`, `market`（デフォルト US）。
 - 同一シンボルは重複登録不可（409）。
-
-PATCH /api/watchlist/{item_id}
-
-- 指定銘柄の `enabled` フラグを更新する。
 
 DELETE /api/watchlist/{item_id}
 
@@ -164,19 +160,86 @@ DELETE /api/watchlist/{item_id}
 GET /api/strategies/
 
 - 登録されている全戦略設定を返す。
+- 有効/無効の概念は戦略セット側で管理するため、このエンドポイントでは全件返す。
 
 POST /api/strategies/
 
 - 新しい戦略設定を登録する。
-- Body: `name`, `strategy_type`（例: sma_crossover）, `parameters`（JSONB）, `enabled`。
+- Body: `name`, `strategy_type`（例: sma_crossover）, `parameters`（JSONB）。
 
 PATCH /api/strategies/{config_id}
 
-- 指定戦略設定のパラメータ、名前、有効/無効を部分的に更新する。
+- 指定戦略設定のパラメータ、名前を部分的に更新する。
 
 DELETE /api/strategies/{config_id}
 
 - 指定戦略設定を削除する。
+
+## 戦略セット
+
+戦略セットは、登録済みの戦略設定と監視銘柄を束ねて運用単位とする機能。同時に1セットのみ有効化可能。有効セットがない場合は全戦略×全監視銘柄で動作（後方互換）。
+
+### セット本体
+
+GET /api/strategy-sets/
+
+- 全戦略セットの一覧を返す。戦略数・銘柄数を含む。
+
+POST /api/strategy-sets/
+
+- 新しい戦略セットを作成する。
+- Body: `name`, `description`（任意）, `enabled`（trueにすると他セット自動無効化）。
+
+GET /api/strategy-sets/{set_id}
+
+- 指定セットの詳細（基本情報＋紐づく戦略一覧＋監視銘柄一覧）を返す。
+
+PATCH /api/strategy-sets/{set_id}
+
+- 指定セットの名前、説明、有効フラグを更新。
+
+DELETE /api/strategy-sets/{set_id}
+
+- 指定セットと紐づく全戦略・銘柄を削除。
+
+POST /api/strategy-sets/{set_id}/activate
+
+- 指定セットを有効化し、他セットをすべて無効化。
+
+### セット内戦略
+
+GET /api/strategy-sets/{set_id}/strategies
+
+- セットに紐づく戦略一覧を返す。
+
+POST /api/strategy-sets/{set_id}/strategies
+
+- 登録済み StrategyConfig をID指定でセットに追加。
+- Body: `strategy_config_id`。
+
+PATCH /api/strategy-sets/{set_id}/strategies/{item_id}
+
+- セット内の戦略の有効/無効を更新。
+- Body: `enabled`。
+
+DELETE /api/strategy-sets/{set_id}/strategies/{item_id}
+
+- セットから戦略を外す（StrategyConfig自体は削除されない）。
+
+### セット内監視銘柄
+
+GET /api/strategy-sets/{set_id}/symbols
+
+- セットに紐づく監視銘柄一覧を返す。
+
+POST /api/strategy-sets/{set_id}/symbols
+
+- 登録済み WatchlistItem をID指定でセットに追加。
+- Body: `watchlist_item_id`。
+
+DELETE /api/strategy-sets/{set_id}/symbols/{item_id}
+
+- セットから監視銘柄を外す（WatchlistItem自体は削除されない）。
 
 ## シグナル
 
