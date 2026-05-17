@@ -4,6 +4,7 @@
       "Bash(python *)",
       "Bash(python3 *)",
       "Bash(docker *)",
+      "Bash(alembic upgrade *)",
       "Bash(git *)",
       "Bash(nc *)",
       "Bash(curl *localhost:8000/api/*)",
@@ -12,5 +13,10 @@
       "Bash(grep * ./*)",
       "Bash(ls *)"
     ]
-  }
+  },
+  "feedbackSurveyRate": 0,
+  "spinnerTipsEnabled": false,
+  "prefersReducedMotion": true,
+  "showTurnDuration": false,
+  "terminalProgressBarEnabled": false
 }
