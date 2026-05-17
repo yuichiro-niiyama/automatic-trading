@@ -18,7 +18,6 @@ class StrategyConfig(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     strategy_type: Mapped[str] = mapped_column(String(50), nullable=False)
     parameters: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
-    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
     )

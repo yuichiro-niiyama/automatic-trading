@@ -18,10 +18,6 @@ class StrategyConfigRepository(BaseRepository):
         """全戦略設定を名前順に取得する。"""
         return self.db.query(StrategyConfig).order_by(StrategyConfig.name).all()
 
-    def get_enabled(self) -> list[StrategyConfig]:
-        """有効な戦略設定のみを取得する。"""
-        return self.db.query(StrategyConfig).filter(StrategyConfig.enabled.is_(True)).order_by(StrategyConfig.name).all()
-
     def get_by_type(self, strategy_type: str) -> list[StrategyConfig]:
         """指定種別の戦略設定を取得する。
 

@@ -10,6 +10,7 @@ from app.api.v1.paper import router as paper_router
 from app.api.v1.pnl import router as pnl_router
 from app.api.v1.signal import router as signal_router
 from app.api.v1.strategy import router as strategy_router
+from app.api.v1.strategy_set import router as strategy_set_router
 from app.api.v1.watchlist import router as watchlist_router
 
 api_router = APIRouter()
@@ -23,4 +24,5 @@ api_router.include_router(paper_router, tags=["paper"])
 api_router.include_router(pnl_router, tags=["pnl"])
 api_router.include_router(signal_router, tags=["signals"])
 api_router.include_router(strategy_router, tags=["strategies"])
+api_router.include_router(strategy_set_router, tags=["strategy-sets"])
 api_router.include_router(watchlist_router, tags=["watchlist"])

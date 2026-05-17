@@ -70,7 +70,7 @@ def _seed_risk_state(db: Session, **kwargs: object) -> RiskState:
 
 def _seed_watchlist(db: Session, symbols: list[str] | None = None) -> None:
     for sym in (symbols or ["US.AAPL"]):
-        db.add(WatchlistItem(symbol=sym, name=sym, market="US", enabled=True))
+        db.add(WatchlistItem(symbol=sym, name=sym, market="US"))
     db.commit()
 
 

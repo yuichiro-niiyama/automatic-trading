@@ -39,10 +39,9 @@ def create_strategy(
         name=body.name,
         strategy_type=body.strategy_type,
         parameters=body.parameters,
-        enabled=body.enabled,
     )
     config = StrategyConfigRepository(db).create(config)
-    setting_cache.invalidate("strategies_sma")
+    setting_cache.invalidate("strategies_all")
     return config
 
 
@@ -66,10 +65,8 @@ def update_strategy(
         config.name = body.name
     if body.parameters is not None:
         config.parameters = body.parameters
-    if body.enabled is not None:
-        config.enabled = body.enabled
     config = repo.update(config)
-    setting_cache.invalidate("strategies_sma")
+    setting_cache.invalidate("strategies_all")
     return config
 
 
@@ -89,4 +86,4 @@ def delete_strategy(
     if config is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     repo.delete(config)
-    setting_cache.invalidate("strategies_sma")
+    setting_cache.invalidate("strategies_all")

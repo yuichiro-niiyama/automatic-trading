@@ -14,7 +14,6 @@ class StrategyConfigCreate(BaseModel):
         description="戦略パラメータ。例: {\"short_window\": 5, \"long_window\": 20}",
         examples=[{"short_window": 5, "long_window": 20}],
     )
-    enabled: bool = Field(default=False, description="有効フラグ。")
 
 
 class StrategyConfigUpdate(BaseModel):
@@ -22,7 +21,6 @@ class StrategyConfigUpdate(BaseModel):
 
     name: str | None = Field(default=None, max_length=100)
     parameters: dict[str, Any] | None = None
-    enabled: bool | None = None
 
 
 class StrategyConfigResponse(BaseModel):
@@ -32,7 +30,6 @@ class StrategyConfigResponse(BaseModel):
     name: str
     strategy_type: str
     parameters: dict[str, Any]
-    enabled: bool
     created_at: datetime
     updated_at: datetime
 

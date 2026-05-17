@@ -47,11 +47,10 @@ def evaluate_signal(
         )
 
     configs = StrategyConfigRepository(db).get_by_type(strategy_type)
-    enabled = [c for c in configs if c.enabled]
-    if not enabled:
+    if not configs:
         return SignalService.no_strategy_result(symbol)
 
-    cfg = enabled[0]
+    cfg = configs[0]
     short_window = cfg.parameters.get("short_window", 5)
     long_window = cfg.parameters.get("long_window", 20)
 

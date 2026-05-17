@@ -113,13 +113,13 @@ def test_repository_get_enabled() -> None:
     db = next(override_get_db())
     try:
         repo = WatchlistRepository(db)
-        item1 = WatchlistItem(symbol="US.AMD", name="AMD", market="US", enabled=True)
-        item2 = WatchlistItem(symbol="US.INTC", name="Intel", market="US", enabled=False)
+        item1 = WatchlistItem(symbol="US.AMD", name="AMD", market="US")
+        item2 = WatchlistItem(symbol="US.INTC", name="Intel", market="US")
         db.add_all([item1, item2])
         db.commit()
 
-        enabled = repo.get_enabled()
-        assert len(enabled) == 1
+        all_items = repo.get_all()
+        assert len(all_items) == 2
         assert enabled[0].symbol == "US.AMD"
     finally:
         db.close()

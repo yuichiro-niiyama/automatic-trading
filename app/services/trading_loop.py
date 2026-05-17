@@ -12,6 +12,11 @@ from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
 from app.repositories.risk_state_repository import RiskStateRepository
 from app.repositories.strategy_config_repository import StrategyConfigRepository
+from app.repositories.strategy_set_repository import (
+    StrategySetRepository,
+    StrategySetStrategyRepository,
+    StrategySetSymbolRepository,
+)
 from app.repositories.watchlist_repository import WatchlistRepository
 from app.schemas.order import PaperOrderRequest
 from app.services.broker_service import BrokerService
@@ -324,23 +329,39 @@ class TradingLoop:
         if risk_state.emergency_stop_active:
             return
 
-        watchlist = setting_cache.get("watchlist_enabled")
-        if watchlist is None:
-            watchlist = WatchlistRepository(db).get_enabled()
-            for w in watchlist:
-                db.expunge(w)
-            setting_cache.put("watchlist_enabled", watchlist)
-        if not watchlist:
-            return
+        # アクティブな戦略セットがあればそれを参照、なければグローバル設定
+        active_set = setting_cache.get("active_strategy_set")
+        if active_set is None:
+            active_set = StrategySetRepository(db).get_active()
+            if active_set is not None:
+                db.expunge(active_set)
+            setting_cache.put("active_strategy_set", active_set)
 
-        strategies = setting_cache.get("strategies_enabled")
-        if strategies is None:
-            strategies = StrategyConfigRepository(db).get_enabled()
-            for s in strategies:
-                db.expunge(s)
-            setting_cache.put("strategies_enabled", strategies)
-        enabled = [s for s in strategies if s.enabled]
-        if not enabled:
+        if active_set is not None:
+            # 戦略セット使用: セットの銘柄リストと戦略リストを構築
+            watchlist = TradingLoop._build_watchlist_from_set(active_set)
+            strategies = TradingLoop._build_strategies_from_set(active_set)
+            if not watchlist:
+                return
+        else:
+            # 後方互換: 全グローバル設定を使用（有効/無効はセット側で管理）
+            watchlist = setting_cache.get("watchlist_all")
+            if watchlist is None:
+                watchlist = WatchlistRepository(db).get_all()
+                for w in watchlist:
+                    db.expunge(w)
+                setting_cache.put("watchlist_all", watchlist)
+            if not watchlist:
+                return
+
+            strategies = setting_cache.get("strategies_all")
+            if strategies is None:
+                strategies = StrategyConfigRepository(db).get_all()
+                for s in strategies:
+                    db.expunge(s)
+                setting_cache.put("strategies_all", strategies)
+
+        if not strategies:
             return
 
         # moomoo から最新ポジションを直接取得（ローカルDB不使用）
@@ -475,6 +496,46 @@ class TradingLoop:
             trading_svc.evaluate_pending_orders()
         except Exception:
             logger.exception("Pending order sync failed")
+
+    @staticmethod
+    def _build_watchlist_from_set(active_set) -> list:
+        """アクティブセットの有効銘柄から watchlist 互換のリストを構築する。
+
+        セット内の enabled フラグでフィルタ済み。WatchlistItem の値をそのまま使用。
+        """
+        items = [s for s in active_set.symbols if s.enabled]
+        result: list = []
+        for it in items:
+            w = it.watchlist_item
+            if w is None:
+                continue
+            result.append(SimpleNamespace(
+                symbol=w.symbol,
+                name=w.name,
+                market=w.market,
+                enabled=True,
+            ))
+        return result
+
+    @staticmethod
+    def _build_strategies_from_set(active_set) -> list:
+        """アクティブセットの有効戦略から StrategyConfig 互換のリストを構築する。
+
+        セット内の enabled フラグでフィルタ済み。マスタのパラメータをそのまま使用。
+        """
+        items = [s for s in active_set.strategies if s.enabled]
+        result: list = []
+        for it in items:
+            cfg = it.strategy_config
+            if cfg is None:
+                continue
+            result.append(SimpleNamespace(
+                name=cfg.name,
+                strategy_type=cfg.strategy_type,
+                parameters=cfg.parameters,
+                enabled=True,
+            ))
+        return result
 
     @staticmethod
     def _execute_signal(

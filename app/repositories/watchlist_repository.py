@@ -18,10 +18,6 @@ class WatchlistRepository(BaseRepository):
         """全監視銘柄をシンボル順に取得する。"""
         return self.db.query(WatchlistItem).order_by(WatchlistItem.symbol).all()
 
-    def get_enabled(self) -> list[WatchlistItem]:
-        """有効な監視銘柄のみを取得する。"""
-        return self.db.query(WatchlistItem).filter(WatchlistItem.enabled.is_(True)).order_by(WatchlistItem.symbol).all()
-
     def get_by_symbol(self, symbol: str) -> WatchlistItem | None:
         """指定シンボルの監視銘柄を取得する。
 
