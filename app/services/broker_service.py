@@ -1,5 +1,6 @@
 import math
 import socket
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from app.schemas.broker import (
@@ -412,16 +413,22 @@ class BrokerService:
 
         return resp
 
-    def get_orders(self, history: bool = False) -> BrokerOrdersResponse:
+    def get_orders(self, history: bool = False, start_date: str | None = None, end_date: str | None = None) -> BrokerOrdersResponse:
         """注文一覧を取得する。
 
         `history=False` は当日注文、`history=True` は履歴注文を取得します。どちらも読み取り専用で、
         注文の作成・変更・キャンセルは行いません。
+
+        Args:
+            history: True で履歴注文を取得。
+            start_date: 履歴取得の開始日（YYYY-MM-DD形式）。未指定時は30日前。
+            end_date: 履歴取得の終了日（YYYY-MM-DD形式）。未指定時は本日。
         """
 
         from app.services.cache_service import market_data_cache
 
-        cache_key = f"broker:orders:{self.profile.trading_mode}:{self.profile.market_str.upper()}:{'history' if history else 'today'}"
+        date_suffix = f":{start_date or 'default'}:{end_date or 'default'}" if history else ""
+        cache_key = f"broker:orders:{self.profile.trading_mode}:{self.profile.market_str.upper()}:{'history' if history else 'today'}{date_suffix}"
         ttl = self._orders_history_cache_ttl_sec if history else self._orders_today_cache_ttl_sec
         cached = market_data_cache.get(cache_key, ttl=ttl)
         if cached is not None:
@@ -432,10 +439,15 @@ class BrokerService:
             with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
                 query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
                 if history:
-                    ret, data = trade_ctx.history_order_list_query(
-                        order_market=self.profile.market,
+                    kwargs: dict[str, Any] = {
+                        "order_market": self.profile.market,
                         **query_kwargs,
-                    )
+                    }
+                    if start_date:
+                        kwargs["start"] = self._ensure_time_format(start_date, is_end=False)
+                    if end_date:
+                        kwargs["end"] = self._ensure_time_format(end_date, is_end=True)
+                    ret, data = trade_ctx.history_order_list_query(**kwargs)
                 else:
                     ret, data = trade_ctx.order_list_query(
                         order_market=self.profile.market,
@@ -474,11 +486,16 @@ class BrokerService:
         market_data_cache.put(cache_key, resp)
         return resp
 
-    def get_executions(self, history: bool = False) -> BrokerExecutionsResponse:
+    def get_executions(self, history: bool = False, start_date: str | None = None, end_date: str | None = None) -> BrokerExecutionsResponse:
         """約定一覧を取得する。
 
         `history=False` は当日約定、`history=True` は履歴約定を取得します。約定確認は
         自動売買のログ整合性に関わるため、Phase2 の読み取り確認として先に実装します。
+
+        Args:
+            history: True で履歴約定を取得。
+            start_date: 履歴取得の開始日（YYYY-MM-DD形式）。未指定時は30日前。
+            end_date: 履歴取得の終了日（YYYY-MM-DD形式）。未指定時は本日。
         """
 
         try:
@@ -486,10 +503,15 @@ class BrokerService:
             with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
                 query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
                 if history:
-                    ret, data = trade_ctx.history_deal_list_query(
-                        deal_market=self.profile.market,
+                    kwargs: dict[str, Any] = {
+                        "deal_market": self.profile.market,
                         **query_kwargs,
-                    )
+                    }
+                    if start_date:
+                        kwargs["start"] = self._ensure_time_format(start_date, is_end=False)
+                    if end_date:
+                        kwargs["end"] = self._ensure_time_format(end_date, is_end=True)
+                    ret, data = trade_ctx.history_deal_list_query(**kwargs)
                 else:
                     ret, data = trade_ctx.deal_list_query(
                         deal_market=self.profile.market,
@@ -1163,6 +1185,18 @@ class BrokerService:
             rows = [r for r in rows if str(r.get("order_id", "")) == broker_order_id]
         return rows
 
+    @staticmethod
+    def _ensure_time_format(date_str: str, is_end: bool = False) -> str:
+        """日付文字列に時刻部分がなければ補完する。
+
+        moomoo SDK の check_date_str_format は時刻部分必須のため、
+        "YYYY-MM-DD" → "YYYY-MM-DD 00:00:00" または "YYYY-MM-DD 23:59:59" に変換する。
+        """
+        if ":" in date_str:
+            return date_str
+        time_suffix = "23:59:59" if is_end else "00:00:00"
+        return f"{date_str.strip()} {time_suffix}"
+
     def _build_trade_query_kwargs(self, sdk: Any, trade_ctx: Any) -> dict[str, Any]:
         """取引系 API で共通利用する照会引数を構築する。"""
 
@@ -1204,8 +1238,11 @@ class BrokerService:
         target_env = "REAL" if self.profile.trading_mode in {"real", "live"} else "SIMULATE"
         configured_market = self.profile.market_str.upper()
 
+        # 口座を優先度順にソート（CASH 優先）
+        sorted_accounts = self._sort_accounts_by_priority(accounts, configured_market)
+
         # 1) 環境一致 + 市場一致
-        for account in accounts:
+        for account in sorted_accounts:
             acc_id = self._to_positive_int(account.get("acc_id"))
             if acc_id is None:
                 continue
@@ -1215,7 +1252,7 @@ class BrokerService:
                 return acc_id
 
         # 2) 環境一致のみ
-        for account in accounts:
+        for account in sorted_accounts:
             acc_id = self._to_positive_int(account.get("acc_id"))
             if acc_id is None:
                 continue
@@ -1223,7 +1260,7 @@ class BrokerService:
                 return acc_id
 
         # 3) fallback: 先頭の有効 acc_id
-        for account in accounts:
+        for account in sorted_accounts:
             acc_id = self._to_positive_int(account.get("acc_id"))
             if acc_id is not None:
                 return acc_id
@@ -1234,8 +1271,8 @@ class BrokerService:
     ) -> list[dict[str, Any]]:
         """口座リストを優先度順にソートして返す。
 
-        1. 市場権限あり（MARGIN → CASH の順）
-        2. 市場権限なし（MARGIN → CASH の順）
+        1. 市場権限あり（CASH → MARGIN の順）
+        2. 市場権限なし（CASH → MARGIN の順）
 
         Returns:
             ソート済みの口座リスト（新規リスト）。
@@ -1244,8 +1281,8 @@ class BrokerService:
         def _sort_key(acc: dict[str, Any]) -> tuple[int, int]:
             has_market = 1 if self._has_market_permission(acc.get("trdmarket_auth"), configured_market) else 0
             acc_type = str(acc.get("acc_type", "")).upper()
-            # MARGIN を CASH より優先（信用取引対応のため）
-            type_rank = 0 if acc_type == "MARGIN" else 1
+            # CASH を MARGIN より優先（現物取引を優先）
+            type_rank = 0 if acc_type == "CASH" else 1
             return (-has_market, type_rank)
 
         return sorted(accounts, key=_sort_key)

@@ -233,18 +233,32 @@ def broker_orders(
             examples=[False],
         ),
     ] = False,
+    start_date: Annotated[
+        str | None,
+        Query(
+            description="履歴取得の開始日（YYYY-MM-DD形式）。未指定時は30日前。",
+            examples=["[MASKED_PHONE]"],
+        ),
+    ] = None,
+    end_date: Annotated[
+        str | None,
+        Query(
+            description="履歴取得の終了日（YYYY-MM-DD形式）。未指定時は本日。",
+            examples=["[MASKED_PHONE]"],
+        ),
+    ] = None,
     settings: Settings = Depends(get_settings),
     db: Session = Depends(get_db),
 ) -> BrokerOrdersResponse:
     """注文一覧を取得する。
 
     Swagger ではまず `history=false` で当日注文を確認し、必要に応じて `history=true` で
-    履歴注文を確認します。
+    履歴注文を確認します。履歴注文時は start_date / end_date で範囲指定可能です。
     """
     system_setting = SystemSettingRepository(db).get_latest()
     client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
     profile = TradingProfile.create(client, settings, db_system=system_setting)
-    result = BrokerService(client, profile).get_orders(history=history)()
+    result = BrokerService(client, profile).get_orders(history=history, start_date=start_date, end_date=end_date)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -287,14 +301,28 @@ def broker_executions(
             examples=[False],
         ),
     ] = False,
+    start_date: Annotated[
+        str | None,
+        Query(
+            description="履歴取得の開始日（YYYY-MM-DD形式）。未指定時は30日前。",
+            examples=["[MASKED_PHONE]"],
+        ),
+    ] = None,
+    end_date: Annotated[
+        str | None,
+        Query(
+            description="履歴取得の終了日（YYYY-MM-DD形式）。未指定時は本日。",
+            examples=["[MASKED_PHONE]"],
+        ),
+    ] = None,
     settings: Settings = Depends(get_settings),
     db: Session = Depends(get_db),
 ) -> BrokerExecutionsResponse:
-    """約定一覧を取得する。"""
+    """約定一覧を取得する。履歴約定時は start_date / end_date で範囲指定可能です。"""
     system_setting = SystemSettingRepository(db).get_latest()
     client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
     profile = TradingProfile.create(client, settings, db_system=system_setting)
-    result = BrokerService(client, profile).get_executions(history=history)()
+    result = BrokerService(client, profile).get_executions(history=history, start_date=start_date, end_date=end_date)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -384,7 +412,7 @@ def broker_capabilities(
     system_setting = SystemSettingRepository(db).get_latest()
     client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
     profile = TradingProfile.create(client, settings, db_system=system_setting)
-    result = BrokerService(client, profile).get_capabilities(symbol=symbol, price=price)()
+    result = BrokerService(client, profile).get_capabilities(symbol=symbol, price=price)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -414,7 +442,7 @@ def broker_trading_info(
     system_setting = SystemSettingRepository(db).get_latest()
     client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
     profile = TradingProfile.create(client, settings, db_system=system_setting)
-    result = BrokerService(client, profile).get_trading_info(symbol=symbol, order_type=order_type, price=price)()
+    result = BrokerService(client, profile).get_trading_info(symbol=symbol, order_type=order_type, price=price)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -447,4 +475,4 @@ def broker_order_types(
     system_setting = SystemSettingRepository(db).get_latest()
     client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
     profile = TradingProfile.create(client, settings, db_system=system_setting)
-    return BrokerService(client, profile).check_order_types(symbol=symbol, price=price, order_types=order_types)()
+    return BrokerService(client, profile).check_order_types(symbol=symbol, price=price, order_types=order_types)
