@@ -5,6 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from app.core.config import Settings, get_settings
 from app.schemas.market import MarketCandlesResponse, MarketSnapshotResponse
 from app.services.broker_service import BrokerService
+from app.services.moomoo_client import MoomooClient
+from app.services.trading_profile import TradingProfile
 
 router = APIRouter(prefix="/market")
 
@@ -51,7 +53,9 @@ def market_snapshots(
     リクエスト URL 上で `symbols=US.AAPL&symbols=US.MSFT` のように指定します。
     """
 
-    result = BrokerService(settings).get_market_snapshot(symbols)
+    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+    profile = TradingProfile.create(client, settings)
+    result = BrokerService(client, profile).get_market_snapshot(symbols)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -100,7 +104,9 @@ def market_candles(
 ) -> MarketCandlesResponse:
     """指定銘柄のローソク足を取得する。"""
 
-    result = BrokerService(settings).get_market_candles(symbol=symbol, ktype=ktype, count=count)
+    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+    profile = TradingProfile.create(client, settings)
+    result = BrokerService(client, profile).get_market_candles(symbol=symbol, ktype=ktype, count=count)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 

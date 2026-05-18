@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 from app.core.config import Settings
 from app.models.order import Order
 from app.repositories.bot_setting_repository import BotSettingRepository
+from app.repositories.system_setting_repository import SystemSettingRepository
 from app.repositories.order_repository import OrderRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
 from app.schemas.order import CancelOrderResponse, PaperOrderRequest, PaperOrderResponse
@@ -25,6 +26,8 @@ from app.schemas.position import (
 )
 from app.services.audit_service import AuditService
 from app.services.broker_service import BrokerService
+from app.services.moomoo_client import MoomooClient
+from app.services.trading_profile import TradingProfile
 from app.services.notification_service import NotificationEvent, NotificationService
 from app.services.order_validation_service import OrderValidationService
 from app.services.risk_service import EmergencyStopResult, RiskCheckResult, RiskService
@@ -83,12 +86,18 @@ class PaperTradingService:
         self.db = db
         self.settings = settings
         self.bot_setting_repo = BotSettingRepository(db)
-        bot_setting = self.bot_setting_repo.get_latest()
-        self.trading_mode = bot_setting.trading_mode
+        self.system_setting_repo = SystemSettingRepository(db)
+        system_setting = self.system_setting_repo.get_latest()
+        self.trading_mode = system_setting.trading_mode
         self.order_repo = OrderRepository(db)
         self.position_repo = PaperPositionRepository(db, trading_mode=self.trading_mode)
         self.validator = OrderValidationService()
-        self.broker = broker or BrokerService(settings, trading_mode=self.trading_mode)
+        if broker:
+            self.broker = broker
+        else:
+            client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+            profile = TradingProfile.create(client, settings, db_system=system_setting)
+            self.broker = BrokerService(client, profile)
         self.risk_service = risk_service or RiskService(db, settings, broker=self.broker)
         self.audit = AuditService(db)
         self.notification = NotificationService()
@@ -112,8 +121,7 @@ class PaperTradingService:
             作成された注文の結果（status が FILLED / PENDING / REJECTED のいずれか）。
         """
         # 0. 取引モード確認（live モード時は二段階確認）
-        bot_setting = self.bot_setting_repo.get_latest()
-        trading_mode = bot_setting.trading_mode
+        trading_mode = self.trading_mode
         if trading_mode == "live" and not request.confirmed:
             return PaperOrderResponse(
                 symbol=request.symbol,

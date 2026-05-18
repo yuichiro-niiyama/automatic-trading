@@ -12,7 +12,10 @@
       "Bash(grep * *automatic-trading/*)",
       "Bash(grep * ./*)",
       "Bash(ls *)",
-      "Skill(coding-standard)"
+      "Skill(coding-standard)",
+      "Bash(alembic current *)",
+      "Bash(npm run *)",
+      "Bash(npm --prefix ../automatic-trading-frontend run build)"
     ]
   },
   "feedbackSurveyRate": 0,

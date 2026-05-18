@@ -1,6 +1,20 @@
 from app.core.config import Settings
 from app.services.cache_service import market_data_cache
 from app.services.broker_service import BrokerService
+from app.services.moomoo_client import MoomooClient
+
+# Helper to create a BrokerService with mock SDK for tests
+def _make_broker(settings, sdk=None, trading_mode=None):
+    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port, sdk=sdk)
+    # Override settings if trading_mode specified
+    if trading_mode:
+        orig = settings.moomoo_trading_env
+        object.__setattr__(settings, 'moomoo_trading_env', trading_mode)
+    from app.services.trading_profile import TradingProfile
+    profile = TradingProfile.create(client, settings)
+    if trading_mode:
+        object.__setattr__(settings, 'moomoo_trading_env', orig)
+    return BrokerService(client, profile)
 
 
 class DummyConnection:
@@ -25,7 +39,7 @@ def test_broker_service_returns_ok_when_opend_is_reachable(monkeypatch) -> None:
         MOOMOO_TRADING_ENV="paper",
         MOOMOO_MARKET="US",
     )
-    result = BrokerService(settings).check_opend_status()
+    result = _make_broker(settings).check_opend_status()
 
     assert result.status == "ok"
     assert result.host == "127.0.0.1"
@@ -42,7 +56,7 @@ def test_broker_service_returns_error_when_opend_is_not_reachable(monkeypatch) -
     monkeypatch.setattr("app.services.broker_service.socket.create_connection", fake_create_connection)
 
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
-    result = BrokerService(settings).check_opend_status()
+    result = _make_broker(settings).check_opend_status()
 
     assert result.status == "error"
     assert "connection refused" in result.message
@@ -351,7 +365,7 @@ class CaptureAccIdSdk(DummySdk):
 def test_broker_service_checks_sdk_connection() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DummySdk).check_sdk_connection()  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).check_sdk_connection()  # type: ignore[arg-type]
 
     assert result.status == "ok"
     assert result.qot_logined is True
@@ -363,7 +377,7 @@ def test_broker_service_checks_sdk_connection() -> None:
 def test_broker_service_returns_timeout_message_on_sdk_connection() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=TimeoutSdk).check_sdk_connection()  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=TimeoutSdk).check_sdk_connection()  # type: ignore[arg-type]
 
     assert result.status == "error"
     assert "timeout while waiting for OpenD response" in result.message
@@ -372,7 +386,7 @@ def test_broker_service_returns_timeout_message_on_sdk_connection() -> None:
 def test_broker_service_gets_market_snapshot() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DummySdk).get_market_snapshot(["US.AAPL"])  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_market_snapshot(["US.AAPL"])  # type: ignore[arg-type]
 
     assert result.status == "ok"
     assert result.symbols == ["US.AAPL"]
@@ -390,7 +404,7 @@ def test_broker_service_normalizes_nan_values() -> None:
 def test_broker_service_gets_account_information() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DummySdk).get_account_information()  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_account_information()  # type: ignore[arg-type]
 
     assert result.status == "ok"
     assert result.accounts == [{"acc_id": 1, "trd_env": "SIMULATE", "trdmarket_auth": ["US"], "acc_type": "MARGIN"}]
@@ -400,7 +414,7 @@ def test_broker_service_gets_account_information() -> None:
 def test_broker_service_gets_positions() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DummySdk).get_positions()  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_positions()  # type: ignore[arg-type]
 
     assert result.status == "ok"
     assert result.positions == [{"code": "US.AAPL", "qty": 10}]
@@ -409,7 +423,7 @@ def test_broker_service_gets_positions() -> None:
 def test_broker_service_returns_disconnect_message_on_positions() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DisconnectedSdk).get_positions()  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DisconnectedSdk).get_positions()  # type: ignore[arg-type]
 
     assert result.status == "error"
     assert "OpenD connection was closed or refused" in result.message
@@ -421,7 +435,7 @@ def test_broker_service_falls_back_to_recent_non_empty_positions() -> None:
     market_data_cache.invalidate_prefix("broker:positions:")
     market_data_cache.invalidate_prefix("broker:positions_non_empty:")
 
-    service = BrokerService(settings, sdk=FlakyPositionSdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=FlakyPositionSdk)  # type: ignore[arg-type]
     service._positions_cache_ttl_sec = 0.0
     service._positions_non_empty_fallback_ttl_sec = 30.0
 
@@ -440,7 +454,7 @@ def test_broker_service_caches_account_information_briefly() -> None:
     CountingAccountTradeContext.accinfo_calls = 0
     market_data_cache.invalidate_prefix("broker:account:")
 
-    service = BrokerService(settings, sdk=CountingAccountSdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=CountingAccountSdk)  # type: ignore[arg-type]
     service._account_cache_ttl_sec = 30.0
     _ = service.get_account_information()
     _ = service.get_account_information()
@@ -453,7 +467,7 @@ def test_broker_service_resolves_account_id_by_trading_env() -> None:
     market_data_cache.invalidate_prefix("broker:account_id:")
     CaptureAccIdTradeContext.last_position_acc_id = None
 
-    service = BrokerService(settings, sdk=CaptureAccIdSdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=CaptureAccIdSdk)  # type: ignore[arg-type]
     _ = service.get_positions()
 
     assert CaptureAccIdTradeContext.last_position_acc_id == 222
@@ -461,7 +475,7 @@ def test_broker_service_resolves_account_id_by_trading_env() -> None:
 
 def test_broker_service_detects_us_margin_paper_eth_support() -> None:
     settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="paper")
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
 
     supported = service.supports_us_margin_paper_eth(
         accounts=[
@@ -473,7 +487,7 @@ def test_broker_service_detects_us_margin_paper_eth_support() -> None:
 
 def test_broker_service_detects_no_eth_support_on_normal_paper_account() -> None:
     settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="paper")
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
 
     supported = service.supports_us_margin_paper_eth(
         accounts=[
@@ -486,7 +500,7 @@ def test_broker_service_detects_no_eth_support_on_normal_paper_account() -> None
 def test_broker_service_gets_orders() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DummySdk).get_orders()  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_orders()  # type: ignore[arg-type]
 
     assert result.status == "ok"
     assert result.history is False
@@ -496,7 +510,7 @@ def test_broker_service_gets_orders() -> None:
 def test_broker_service_gets_history_orders() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DummySdk).get_orders(history=True)  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_orders(history=True)  # type: ignore[arg-type]
 
     assert result.status == "ok"
     assert result.history is True
@@ -506,7 +520,7 @@ def test_broker_service_gets_history_orders() -> None:
 def test_broker_service_gets_executions() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DummySdk).get_executions()  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_executions()  # type: ignore[arg-type]
 
     assert result.status == "ok"
     assert result.history is False
@@ -516,7 +530,7 @@ def test_broker_service_gets_executions() -> None:
 def test_broker_service_gets_history_executions() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DummySdk).get_executions(history=True)  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_executions(history=True)  # type: ignore[arg-type]
 
     assert result.status == "ok"
     assert result.history is True
@@ -526,7 +540,7 @@ def test_broker_service_gets_history_executions() -> None:
 def test_broker_service_treats_unsupported_paper_deals_as_empty_result() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=UnsupportedDealSdk).get_executions()  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=UnsupportedDealSdk).get_executions()  # type: ignore[arg-type]
 
     assert result.status == "ok"
     assert result.executions == []
@@ -536,7 +550,7 @@ def test_broker_service_treats_unsupported_paper_deals_as_empty_result() -> None
 def test_broker_service_gets_permissions_summary() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DummySdk).get_permissions()  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_permissions()  # type: ignore[arg-type]
 
     assert result.status == "ok"
     assert result.available_markets == ["US"]
@@ -553,7 +567,7 @@ def test_broker_service_gets_capabilities_summary() -> None:
         MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
     )
 
-    result = BrokerService(settings, sdk=DummySdk).get_capabilities(  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_capabilities(  # type: ignore[arg-type]
         symbol="US.AAPL",
         price=250.0,
     )
@@ -576,7 +590,7 @@ def test_broker_service_capabilities_reports_unsupported_market() -> None:
         MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
     )
 
-    result = BrokerService(settings, sdk=DummySdk).get_capabilities(  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_capabilities(  # type: ignore[arg-type]
         symbol="US.AAPL",
         price=250.0,
     )
@@ -590,7 +604,7 @@ def test_broker_service_capabilities_reports_unsupported_market() -> None:
 def test_broker_service_gets_market_candles() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DummySdk).get_market_candles(  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_market_candles(  # type: ignore[arg-type]
         symbol="US.AAPL",
         ktype="K_1M",
         count=2,
@@ -606,7 +620,7 @@ def test_broker_service_gets_market_candles() -> None:
 def test_broker_service_gets_trading_info() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DummySdk).get_trading_info(  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_trading_info(  # type: ignore[arg-type]
         symbol="US.AAPL",
         order_type="NORMAL",
         price=250.0,
@@ -622,7 +636,7 @@ def test_broker_service_gets_trading_info() -> None:
 def test_broker_service_returns_error_for_unsupported_order_type() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DummySdk).get_trading_info(  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_trading_info(  # type: ignore[arg-type]
         symbol="US.AAPL",
         order_type="UNKNOWN_TYPE",
         price=250.0,
@@ -635,7 +649,7 @@ def test_broker_service_returns_error_for_unsupported_order_type() -> None:
 def test_broker_service_checks_order_types() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
 
-    result = BrokerService(settings, sdk=DummySdk).check_order_types(  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).check_order_types(  # type: ignore[arg-type]
         symbol="US.AAPL",
         price=250.0,
         order_types=["NORMAL", "UNKNOWN_TYPE"],
@@ -657,7 +671,7 @@ def test_broker_service_rejects_disallowed_order_type_by_config() -> None:
         MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
     )
 
-    result = BrokerService(settings, sdk=DummySdk).get_trading_info(  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).get_trading_info(  # type: ignore[arg-type]
         symbol="US.AAPL",
         order_type="MARKET",
         price=250.0,
@@ -675,7 +689,7 @@ def test_broker_service_order_types_default_uses_allowed_list() -> None:
         MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
     )
 
-    result = BrokerService(settings, sdk=DummySdk).check_order_types(  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk).check_order_types(  # type: ignore[arg-type]
         symbol="US.AAPL",
         price=250.0,
     )
@@ -694,7 +708,7 @@ def test_broker_service_uses_paper_specific_allowed_order_types() -> None:
         MOOMOO_ALLOWED_ORDER_TYPES_PAPER="NORMAL",
     )
 
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
     assert service._get_allowed_order_types() == ["NORMAL"]
 
 
@@ -706,21 +720,21 @@ def test_broker_service_uses_live_specific_allowed_order_types() -> None:
         MOOMOO_ALLOWED_ORDER_TYPES_LIVE="NORMAL,MARKET",
     )
 
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
     assert service._get_allowed_order_types() == ["NORMAL", "MARKET"]
 
 
 def test_broker_service_normalizes_real_env_to_live() -> None:
     settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="real")
 
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
     assert service.effective_trading_env == "live"
 
 
 def test_broker_service_defaults_unknown_env_to_paper() -> None:
     settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="unknown")
 
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
     assert service.effective_trading_env == "paper"
 
 
@@ -769,7 +783,7 @@ class TestPlaceOrderSession:
             MOOMOO_TRADING_ENV="paper",
         )
         sdk = PlaceOrderCaptureSdk
-        svc = BrokerService(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
+        svc = _make_broker(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
         result = svc.place_order("US.AAPL", "BUY", "MARKET", 10)
 
         assert result["status"] == "ok"
@@ -787,7 +801,7 @@ class TestPlaceOrderSession:
             MOOMOO_TRADING_ENV="paper",
         )
         sdk = PlaceOrderCaptureSdk
-        svc = BrokerService(settings, sdk=sdk, trading_mode="paper")  # type: ignore[arg-type]
+        svc = _make_broker(settings, sdk=sdk, trading_mode="paper")  # type: ignore[arg-type]
         result = svc.place_order("US.AAPL", "BUY", "MARKET", 10)
 
         assert result["status"] == "ok"
@@ -804,7 +818,7 @@ class TestPlaceOrderSession:
             MOOMOO_TRADING_ENV="paper",
         )
         sdk = PlaceOrderCaptureSdk
-        svc = BrokerService(settings, sdk=sdk, trading_mode="paper")  # type: ignore[arg-type]
+        svc = _make_broker(settings, sdk=sdk, trading_mode="paper")  # type: ignore[arg-type]
         result = svc.place_order("US.AAPL", "BUY", "NORMAL", 10, price=200.0, session="ETH")
 
         assert result["status"] == "ok"
@@ -821,7 +835,7 @@ class TestPlaceOrderSession:
             MOOMOO_TRADING_ENV="paper",
         )
         sdk = PlaceOrderCaptureSdk
-        svc = BrokerService(settings, sdk=sdk)  # type: ignore[arg-type]
+        svc = _make_broker(settings, sdk=sdk)  # type: ignore[arg-type]
         svc.place_order("US.AAPL", "SELL", "MARKET", 5)
         calls = PlaceOrderCaptureTradeContext.captured_calls
         assert calls[0]["trd_env"] == sdk.TrdEnv.SIMULATE
@@ -835,7 +849,7 @@ class TestPlaceOrderSession:
             MOOMOO_TRADING_ENV="paper",
         )
         sdk = PlaceOrderCaptureSdk
-        svc = BrokerService(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
+        svc = _make_broker(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
         svc.place_order("US.AAPL", "BUY", "MARKET", 10)
         calls = PlaceOrderCaptureTradeContext.captured_calls
         assert calls[0]["trd_env"] == sdk.TrdEnv.REAL
@@ -849,7 +863,7 @@ class TestPlaceOrderSession:
             MOOMOO_TRADING_ENV="paper",
         )
         sdk = PlaceOrderCaptureSdk
-        svc = BrokerService(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
+        svc = _make_broker(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
         # effective_trading_env が "live" を返すことを確認
         assert svc.effective_trading_env == "live"
 
@@ -868,7 +882,7 @@ def test_broker_service_uses_paper_specific_security_firm() -> None:
         MOOMOO_SECURITY_FIRM_PAPER="FUTUJP",
     )
 
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
     assert service._get_security_firm(DummySdk) == DummySdk.SecurityFirm.FUTUJP
 
 
@@ -881,7 +895,7 @@ def test_broker_service_uses_live_specific_security_firm() -> None:
         MOOMOO_SECURITY_FIRM_LIVE="FUTUJP",
     )
 
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
     assert service._get_security_firm(DummySdk) == DummySdk.SecurityFirm.FUTUJP
 
 
@@ -895,7 +909,7 @@ def test_broker_service_falls_back_to_base_security_firm() -> None:
         MOOMOO_SECURITY_FIRM_PAPER="",
     )
 
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
     assert service._get_security_firm(DummySdk) == DummySdk.SecurityFirm.FUTUINC
 
 
@@ -912,7 +926,7 @@ def test_broker_service_currency_auto_detects_jpy_for_futujp() -> None:
         MOOMOO_SECURITY_FIRM_LIVE="FUTUJP",
     )
 
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
     assert service._get_currency(DummySdk) == DummySdk.Currency.JPY
 
 
@@ -924,7 +938,7 @@ def test_broker_service_currency_auto_detects_usd_for_futuinc() -> None:
         MOOMOO_SECURITY_FIRM="FUTUINC",
     )
 
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
     assert service._get_currency(DummySdk) == DummySdk.Currency.USD
 
 
@@ -937,7 +951,7 @@ def test_broker_service_currency_env_override_takes_priority() -> None:
         MOOMOO_CURRENCY_LIVE="HKD",
     )
 
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
     assert service._get_currency(DummySdk) == DummySdk.Currency.HKD
 
 
@@ -950,7 +964,7 @@ def test_broker_service_currency_paper_env_override() -> None:
         MOOMOO_CURRENCY_PAPER="JPY",
     )
 
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
     assert service._get_currency(DummySdk) == DummySdk.Currency.JPY
 
 
@@ -962,7 +976,7 @@ def test_broker_service_currency_paper_env_override() -> None:
 def test_sort_accounts_prioritizes_market_matching_margin() -> None:
     """市場権限ありの MARGIN が最優先になる。"""
     settings = Settings(_env_file=None, MOOMOO_MARKET="US")
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
 
     accounts = [
         {"acc_id": 1, "trd_env": "REAL", "acc_type": "CASH", "trdmarket_auth": ["US"]},
@@ -981,7 +995,7 @@ def test_sort_accounts_prioritizes_market_matching_margin() -> None:
 def test_sort_accounts_prioritizes_market_match_over_type() -> None:
     """市場権限ありの CASH が、市場権限なしの MARGIN より優先される。"""
     settings = Settings(_env_file=None, MOOMOO_MARKET="US")
-    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
 
     accounts = [
         {"acc_id": 1, "trd_env": "REAL", "acc_type": "MARGIN", "trdmarket_auth": ["JP"]},
@@ -1037,7 +1051,7 @@ def test_get_account_information_prefers_funded_account() -> None:
         MOOMOO_TRADING_ENV="live",
         MOOMOO_MARKET="US",
     )
-    service = BrokerService(settings, sdk=MultiAccountSdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=MultiAccountSdk)  # type: ignore[arg-type]
     result = service.get_account_information()
 
     assert result.status == "ok"
@@ -1055,7 +1069,7 @@ def test_get_account_information_stops_at_first_funded_account() -> None:
         MOOMOO_TRADING_ENV="live",
         MOOMOO_MARKET="US",
     )
-    service = BrokerService(settings, sdk=MultiAccountSdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=MultiAccountSdk)  # type: ignore[arg-type]
     service.get_account_information()
 
     # MARGIN(100) → CASH(200) の順で呼ばれ、CASHで資金発見 → 停止

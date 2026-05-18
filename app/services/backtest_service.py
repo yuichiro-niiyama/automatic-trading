@@ -6,6 +6,8 @@ from decimal import Decimal
 
 from app.core.config import Settings
 from app.services.broker_service import BrokerService
+from app.services.moomoo_client import MoomooClient
+from app.services.trading_profile import TradingProfile
 from app.services.signal_service import evaluate_sma_crossover
 
 
@@ -57,7 +59,9 @@ class BacktestService:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.broker = BrokerService(settings)
+        client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+        profile = TradingProfile.create(client, settings)
+        self.broker = BrokerService(client, profile)
 
     def run(self, req: BacktestRequest) -> BacktestResult:
         """指定された戦略パラメータでバックテストを実行する。

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
-from app.repositories.bot_setting_repository import BotSettingRepository
+from app.repositories.system_setting_repository import SystemSettingRepository
 from app.schemas.broker import (
     BrokerAccountResponse,
     BrokerCapabilitiesResponse,
@@ -19,6 +19,8 @@ from app.schemas.broker import (
     BrokerTradingInfoResponse,
 )
 from app.services.broker_service import BrokerService
+from app.services.moomoo_client import MoomooClient
+from app.services.trading_profile import TradingProfile
 
 router = APIRouter(prefix="/broker")
 
@@ -58,7 +60,9 @@ def broker_status(settings: Settings = Depends(get_settings)) -> BrokerStatusRes
     正しいかを Swagger から素早く確認する用途で使います。
     """
 
-    result = BrokerService(settings).check_opend_status()
+    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+    profile = TradingProfile.create(client, settings)
+    result = BrokerService(client, profile).check_opend_status()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -101,7 +105,9 @@ def broker_status(settings: Settings = Depends(get_settings)) -> BrokerStatusRes
 def broker_connection(settings: Settings = Depends(get_settings)) -> BrokerConnectionResponse:
     """SDK レベルで OpenD と moomoo 側の接続状態を確認する。"""
 
-    result = BrokerService(settings).check_sdk_connection()
+    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+    profile = TradingProfile.create(client, settings)
+    result = BrokerService(client, profile).check_sdk_connection()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -140,16 +146,12 @@ def broker_account(settings: Settings = Depends(get_settings), db: Session = Dep
     """口座一覧、取引権限、資金情報を取得する。
 
     Swagger から現在の OpenD ログイン状態と、US 口座の見え方を確認するために使います。
-    bot_setting.trading_mode が "live" の場合は本番口座情報を返します。
+    system_setting.trading_mode が "live" の場合は本番口座情報を返します。
     """
-    bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(
-        settings,
-        trading_mode=bot_setting.trading_mode,
-        db_security_firm=bot_setting.security_firm,
-        db_market=bot_setting.market,
-        db_currency=bot_setting.currency,
-    ).get_account_information()
+    system_setting = SystemSettingRepository(db).get_latest()
+    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+    profile = TradingProfile.create(client, settings, db_system=system_setting)
+    result = BrokerService(client, profile).get_account_information()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -185,14 +187,10 @@ def broker_account(settings: Settings = Depends(get_settings), db: Session = Dep
 )
 def broker_positions(settings: Settings = Depends(get_settings), db: Session = Depends(get_db)) -> BrokerPositionsResponse:
     """保有ポジション一覧を取得する。"""
-    bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(
-        settings,
-        trading_mode=bot_setting.trading_mode,
-        db_security_firm=bot_setting.security_firm,
-        db_market=bot_setting.market,
-        db_currency=bot_setting.currency,
-    ).get_positions()
+    system_setting = SystemSettingRepository(db).get_latest()
+    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+    profile = TradingProfile.create(client, settings, db_system=system_setting)
+    result = BrokerService(client, profile).get_positions()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -243,14 +241,10 @@ def broker_orders(
     Swagger ではまず `history=false` で当日注文を確認し、必要に応じて `history=true` で
     履歴注文を確認します。
     """
-    bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(
-        settings,
-        trading_mode=bot_setting.trading_mode,
-        db_security_firm=bot_setting.security_firm,
-        db_market=bot_setting.market,
-        db_currency=bot_setting.currency,
-    ).get_orders(history=history)
+    system_setting = SystemSettingRepository(db).get_latest()
+    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+    profile = TradingProfile.create(client, settings, db_system=system_setting)
+    result = BrokerService(client, profile).get_orders(history=history)()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -297,14 +291,10 @@ def broker_executions(
     db: Session = Depends(get_db),
 ) -> BrokerExecutionsResponse:
     """約定一覧を取得する。"""
-    bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(
-        settings,
-        trading_mode=bot_setting.trading_mode,
-        db_security_firm=bot_setting.security_firm,
-        db_market=bot_setting.market,
-        db_currency=bot_setting.currency,
-    ).get_executions(history=history)
+    system_setting = SystemSettingRepository(db).get_latest()
+    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+    profile = TradingProfile.create(client, settings, db_system=system_setting)
+    result = BrokerService(client, profile).get_executions(history=history)()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -343,14 +333,10 @@ def broker_executions(
 )
 def broker_permissions(settings: Settings = Depends(get_settings), db: Session = Depends(get_db)) -> BrokerPermissionsResponse:
     """口座権限の要約情報を取得する。"""
-    bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(
-        settings,
-        trading_mode=bot_setting.trading_mode,
-        db_security_firm=bot_setting.security_firm,
-        db_market=bot_setting.market,
-        db_currency=bot_setting.currency,
-    ).get_permissions()
+    system_setting = SystemSettingRepository(db).get_latest()
+    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+    profile = TradingProfile.create(client, settings, db_system=system_setting)
+    result = BrokerService(client, profile).get_permissions()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -395,14 +381,10 @@ def broker_capabilities(
     db: Session = Depends(get_db),
 ) -> BrokerCapabilitiesResponse:
     """運用前に必要な権限・市場・注文種別の整合性を一括確認する。"""
-    bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(
-        settings,
-        trading_mode=bot_setting.trading_mode,
-        db_security_firm=bot_setting.security_firm,
-        db_market=bot_setting.market,
-        db_currency=bot_setting.currency,
-    ).get_capabilities(symbol=symbol, price=price)
+    system_setting = SystemSettingRepository(db).get_latest()
+    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+    profile = TradingProfile.create(client, settings, db_system=system_setting)
+    result = BrokerService(client, profile).get_capabilities(symbol=symbol, price=price)()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -429,14 +411,10 @@ def broker_trading_info(
     db: Session = Depends(get_db),
 ) -> BrokerTradingInfoResponse:
     """注文前の取引可能数量を確認する。"""
-    bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(
-        settings,
-        trading_mode=bot_setting.trading_mode,
-        db_security_firm=bot_setting.security_firm,
-        db_market=bot_setting.market,
-        db_currency=bot_setting.currency,
-    ).get_trading_info(symbol=symbol, order_type=order_type, price=price)
+    system_setting = SystemSettingRepository(db).get_latest()
+    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+    profile = TradingProfile.create(client, settings, db_system=system_setting)
+    result = BrokerService(client, profile).get_trading_info(symbol=symbol, order_type=order_type, price=price)()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -466,11 +444,7 @@ def broker_order_types(
     db: Session = Depends(get_db),
 ) -> BrokerOrderTypesResponse:
     """注文種別ごとの利用可否を確認する。"""
-    bot_setting = BotSettingRepository(db).get_latest()
-    return BrokerService(
-        settings,
-        trading_mode=bot_setting.trading_mode,
-        db_security_firm=bot_setting.security_firm,
-        db_market=bot_setting.market,
-        db_currency=bot_setting.currency,
-    ).check_order_types(symbol=symbol, price=price, order_types=order_types)
+    system_setting = SystemSettingRepository(db).get_latest()
+    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+    profile = TradingProfile.create(client, settings, db_system=system_setting)
+    return BrokerService(client, profile).check_order_types(symbol=symbol, price=price, order_types=order_types)()

@@ -9,9 +9,12 @@ from app.core.config import Settings
 from app.models.daily_pnl import DailyPnl
 from app.models.order import Order
 from app.repositories.bot_setting_repository import BotSettingRepository
+from app.repositories.system_setting_repository import SystemSettingRepository
 from app.repositories.daily_pnl_repository import DailyPnlRepository
 from app.schemas.pnl import DailyPnlResponse, PnlRebuildResponse, PnlSummaryResponse, SymbolPerformance
 from app.services.broker_service import BrokerService
+from app.services.moomoo_client import MoomooClient
+from app.services.trading_profile import TradingProfile
 
 
 class PnlService:
@@ -20,9 +23,16 @@ class PnlService:
     def __init__(self, db: Session, settings: Settings) -> None:
         self.db = db
         self.settings = settings
-        bot_setting = BotSettingRepository(db).get_latest()
-        self.trading_mode = bot_setting.trading_mode
+        system_setting = SystemSettingRepository(db).get_latest()
+        self.trading_mode = system_setting.trading_mode
+        self._system_setting = system_setting
         self.repo = DailyPnlRepository(db, trading_mode=self.trading_mode)
+
+    def _make_broker(self) -> BrokerService:
+        """TradingProfile を使用して BrokerService を生成する。"""
+        client = MoomooClient(self.settings.moomoo_opend_host, self.settings.moomoo_opend_port)
+        profile = TradingProfile.create(client, self.settings, db_system=self._system_setting)
+        return BrokerService(client, profile)
 
     def _get_base_capital(self) -> Decimal:
         """Bot設定から基準元本を取得する。未設定の場合はデフォルト。"""
@@ -41,7 +51,7 @@ class PnlService:
             取得失敗時は (None, None, None)。
         """
         try:
-            broker = BrokerService(self.settings, trading_mode=self.trading_mode)
+            broker = self._make_broker()
             account = broker.get_account_information()
             if account.status == "ok" and account.funds:
                 funds = account.funds[0]
@@ -262,7 +272,7 @@ class PnlService:
         Returns:
             再集計結果。
         """
-        broker = BrokerService(self.settings, trading_mode=self.trading_mode)
+        broker = self._make_broker()
         resp = broker.get_orders(history=True)
         if resp.status != "ok":
             return PnlRebuildResponse(updated_days=0, message=f"Broker history fetch failed: {resp.message}")
@@ -570,7 +580,7 @@ class PnlService:
         Returns:
             クローズ取引情報のリスト。
         """
-        broker = BrokerService(self.settings, trading_mode=self.trading_mode)
+        broker = self._make_broker()
         resp = broker.get_orders(history=True)
         if resp.status != "ok":
             return []
@@ -660,7 +670,7 @@ class PnlService:
         Returns:
             全保有ポジションの含み損益合計。
         """
-        broker = BrokerService(self.settings, trading_mode=self.trading_mode)
+        broker = self._make_broker()
         broker_resp = broker.get_positions()
         if broker_resp.status != "ok" or not broker_resp.positions:
             return Decimal("0")
@@ -691,7 +701,7 @@ class PnlService:
         Returns:
             (today_pl_val 合計, pl_val 合計)。どちらも取得不可時は None。
         """
-        broker = BrokerService(self.settings, trading_mode=self.trading_mode)
+        broker = self._make_broker()
         broker_resp = broker.get_positions()
         if broker_resp.status != "ok" or not broker_resp.positions:
             return None, None
@@ -735,7 +745,7 @@ class PnlService:
             - closed_today_pl_val: qty == 0 のみの today_pl_val 合計（moomoo「実現損益」相当）
             positions が空・取得失敗時は None。
         """
-        broker = BrokerService(self.settings, trading_mode=self.trading_mode)
+        broker = self._make_broker()
         broker_resp = broker.get_positions()
         if broker_resp.status != "ok" or not broker_resp.positions:
             return None

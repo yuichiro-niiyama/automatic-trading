@@ -18,6 +18,8 @@ from app.core.database import SessionLocal, ensure_session_factory
 from app.models.strategy_config import StrategyConfig
 from app.models.watchlist_item import WatchlistItem
 from app.services.broker_service import BrokerService
+from app.services.moomoo_client import MoomooClient
+from app.services.trading_profile import TradingProfile
 from app.services.signal_service import (
     _COMMON_FILTER_PARAM_KEYS,
     _STRATEGY_EVALUATORS,
@@ -82,7 +84,9 @@ def main():
         print(f"=== Strategies (enabled): {[(s.name, s.strategy_type) for s in strategies]}")
         print()
 
-        broker = BrokerService(settings)
+        client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+        profile = TradingProfile.create(client, settings)
+        broker = BrokerService(client, profile)
 
         for st in strategies:
             params = dict(st.parameters)

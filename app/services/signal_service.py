@@ -16,6 +16,8 @@ from typing import Any, Callable
 from app.core.config import Settings
 from app.schemas.signal import SignalConfidence, SignalResult
 from app.services.broker_service import BrokerService
+from app.services.moomoo_client import MoomooClient
+from app.services.trading_profile import TradingProfile
 
 logger = logging.getLogger(__name__)
 
@@ -1039,10 +1041,20 @@ def _estimate_candle_count(strategy_type: str, params: dict) -> int:
 class SignalService:
     """売買シグナル評価のビジネスロジックを集約するサービス。"""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, profile: "TradingProfile | None" = None) -> None:
         self.settings = settings
+        self._profile = profile
         self._secondary_judge: SecondaryJudge = PassThroughJudge()
 
+
+    def _make_broker(self) -> BrokerService:
+        """TradingProfile が注入されていればそれを使用して BrokerService を生成する。"""
+        if self._profile is not None:
+            client = MoomooClient(self.settings.moomoo_opend_host, self.settings.moomoo_opend_port)
+            return BrokerService(client, self._profile)
+        client = MoomooClient(self.settings.moomoo_opend_host, self.settings.moomoo_opend_port)
+        profile = TradingProfile.create(client, self.settings)
+        return BrokerService(client, profile)
     def set_secondary_judge(self, judge: SecondaryJudge) -> None:
         """AI 二次判定の実装を差し替える（Phase6 で AI 組み込み時に使用）。"""
         self._secondary_judge = judge
@@ -1111,7 +1123,7 @@ class SignalService:
                            if k not in ("symbol", "strategy_name", "strategy_type", "ktype")},
             })
 
-        candle_results = BrokerService(self.settings).get_market_candles_batch(candle_requests)
+        candle_results = self._make_broker().get_market_candles_batch(candle_requests)
 
         per_strategy: list[SignalResult] = []
         for tgt in eval_targets:
@@ -1289,7 +1301,7 @@ class SignalService:
             )
 
         count = _estimate_candle_count(strategy_type, params)
-        candle_result = BrokerService(self.settings).get_market_candles(
+        candle_result = self._make_broker().get_market_candles(
             symbol=symbol, ktype=ktype, count=count,
         )
         if candle_result.status != "ok":

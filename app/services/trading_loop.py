@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from app.core.config import Settings, get_settings
 from app.core.database import SessionLocal
 from app.repositories.bot_setting_repository import BotSettingRepository
+from app.repositories.system_setting_repository import SystemSettingRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
 from app.repositories.risk_state_repository import RiskStateRepository
 from app.repositories.strategy_config_repository import StrategyConfigRepository
@@ -20,6 +21,8 @@ from app.repositories.strategy_set_repository import (
 from app.repositories.watchlist_repository import WatchlistRepository
 from app.schemas.order import PaperOrderRequest
 from app.services.broker_service import BrokerService
+from app.services.moomoo_client import MoomooClient
+from app.services.trading_profile import TradingProfile
 from app.services.cache_service import setting_cache
 from app.services.paper_trading_service import PaperTradingService
 from app.services.risk_service import RiskService, RuntimeRiskSnapshot
@@ -318,6 +321,12 @@ class TradingLoop:
             bot_setting = BotSettingRepository(db).get_latest()
             db.expunge(bot_setting)
             setting_cache.put("bot_setting", bot_setting)
+
+        system_setting = setting_cache.get("system_setting")
+        if system_setting is None:
+            system_setting = SystemSettingRepository(db).get_latest()
+            db.expunge(system_setting)
+            setting_cache.put("system_setting", system_setting)
         if not bot_setting.enabled:
             return
 
@@ -365,7 +374,9 @@ class TradingLoop:
             return
 
         # moomoo から最新ポジションを直接取得（ローカルDB不使用）
-        broker = BrokerService(self.settings, trading_mode=bot_setting.trading_mode)
+        client = MoomooClient(self.settings.moomoo_opend_host, self.settings.moomoo_opend_port)
+        profile = TradingProfile.create(client, self.settings, db_system=system_setting)
+        broker = BrokerService(client, profile)
         broker_resp = broker.get_positions()
         positions_all: dict[str, SimpleNamespace] = {}
         price_by_symbol: dict[str, float] = {}
@@ -382,7 +393,7 @@ class TradingLoop:
                     price_by_symbol[sym] = nominal_price
         excluded_symbols = PaperPositionRepository(
             db,
-            trading_mode=bot_setting.trading_mode,
+            trading_mode=system_setting.trading_mode,
         ).get_auto_trade_disabled_symbols()
 
         available_cash: float | None = None
@@ -401,7 +412,7 @@ class TradingLoop:
                 total_assets_decimal = None
 
         paper_eth_mode = False
-        if bot_setting.trading_mode == "paper":
+        if system_setting.trading_mode == "paper":
             if self._is_rth():
                 paper_eth_mode = False
             else:
@@ -428,7 +439,7 @@ class TradingLoop:
             risk_service=risk_svc,
             runtime_snapshot=trading_snapshot,
         )
-        signal_svc = SignalService(self.settings)
+        signal_svc = SignalService(self.settings, profile=profile)
         block_auto_entry = bool(bot_setting.auto_close_before_end and self._auto_close_done)
 
         # 全銘柄×全戦略のシグナル評価リクエストを収集し、一括でローソク足取得

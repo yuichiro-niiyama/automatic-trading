@@ -1,0 +1,78 @@
+"""システム設定 API エンドポイント（証券会社・市場・通貨などの接続設定）。"""
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.repositories.system_setting_repository import SystemSettingRepository
+from app.schemas.system import (
+    SystemSettingsResponse,
+    SystemSettingsUpdateRequest,
+    SystemSettingsUpdateResponse,
+)
+from app.services.audit_service import AuditService
+
+router = APIRouter(prefix="/system")
+
+
+@router.get(
+    "/settings",
+    response_model=SystemSettingsResponse,
+    summary="システム設定の取得",
+    description="証券会社、取引市場、通貨、許可注文種別など現在のシステム設定を返します。",
+)
+def get_system_settings(db: Session = Depends(get_db)) -> SystemSettingsResponse:
+    """システム設定を取得する。"""
+    setting = SystemSettingRepository(db).get_latest()
+    return SystemSettingsResponse(
+        trading_mode=setting.trading_mode,
+        security_firm=setting.security_firm,
+        market=setting.market,
+        currency=setting.currency,
+        allowed_order_types=setting.allowed_order_types,
+    )
+
+
+@router.patch(
+    "/settings",
+    response_model=SystemSettingsUpdateResponse,
+    summary="システム設定の更新",
+    description="証券会社、取引市場、通貨、許可注文種別を更新します。指定された項目のみ部分更新されます。",
+)
+def update_system_settings(
+    body: SystemSettingsUpdateRequest,
+    db: Session = Depends(get_db),
+) -> SystemSettingsUpdateResponse:
+    """システム設定を更新する。"""
+    repo = SystemSettingRepository(db)
+    setting = repo.get_latest()
+    audit = AuditService(db)
+
+    if body.trading_mode is not None:
+        setting.trading_mode = body.trading_mode
+    if body.security_firm is not None:
+        setting.security_firm = body.security_firm
+    if body.market is not None:
+        setting.market = body.market
+    if body.currency is not None:
+        setting.currency = body.currency
+    if body.allowed_order_types is not None:
+        setting.allowed_order_types = body.allowed_order_types
+
+    repo.update(setting)
+    audit.log("SYSTEM_SETTINGS_UPDATED", "system_setting", str(setting.id), {
+        "trading_mode": setting.trading_mode,
+        "security_firm": setting.security_firm,
+        "market": setting.market,
+        "currency": setting.currency,
+        "allowed_order_types": setting.allowed_order_types,
+    })
+
+    return SystemSettingsUpdateResponse(
+        message="System settings updated.",
+        trading_mode=setting.trading_mode,
+        security_firm=setting.security_firm,
+        market=setting.market,
+        currency=setting.currency,
+        allowed_order_types=setting.allowed_order_types,
+    )

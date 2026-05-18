@@ -52,10 +52,6 @@ class BotSettingsUpdateRequest(BaseModel):
     auto_end_time: str | None = Field(default=None, description="自動終了時刻（JST, HH:MM形式）。", examples=["06:00"])
     auto_close_before_end: bool | None = Field(default=None, description="自動終了前に全ポジションを決済するか。", examples=[True])
     auto_close_minutes: int | None = Field(default=None, description="自動終了の何分前にポジション決済するか。", examples=[5])
-    security_firm: str | None = Field(default=None, description="証券会社（FUTUINC/FUTUJP等）。", examples=["FUTUJP"])
-    market: str | None = Field(default=None, description="取引市場（US/JP等）。", examples=["US"])
-    currency: str | None = Field(default=None, description="通貨（USD/JPY等）。", examples=["JPY"])
-
     base_capital: Decimal | None = Field(default=None, description="基準元本。損益計算の起点。入金時に更新する。", examples=["1000000"])
 
 
@@ -78,10 +74,6 @@ class BotSettingsUpdateResponse(BaseModel):
     auto_end_time: str | None = Field(default=None, description="更新後の自動終了時刻。", examples=["06:00"])
     auto_close_before_end: bool = Field(default=True, description="更新後の終了前自動決済設定。", examples=[True])
     auto_close_minutes: int = Field(default=5, description="更新後の決済実行タイミング（終了N分前）。", examples=[5])
-    security_firm: str = Field(default="", description="更新後の証券会社。", examples=["FUTUJP"])
-    market: str = Field(default="", description="更新後の取引市場。", examples=["US"])
-    currency: str = Field(default="", description="更新後の通貨。", examples=["JPY"])
-
     base_capital: Decimal = Field(default=Decimal("1000000"), description="更新後の基準元本。", examples=["1000000"])
 
 

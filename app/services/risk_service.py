@@ -14,11 +14,14 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.models.order import Order
 from app.repositories.bot_setting_repository import BotSettingRepository
+from app.repositories.system_setting_repository import SystemSettingRepository
 from app.repositories.order_repository import OrderRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
 from app.repositories.risk_state_repository import RiskStateRepository
 from app.services.audit_service import AuditService
 from app.services.broker_service import BrokerService
+from app.services.moomoo_client import MoomooClient
+from app.services.trading_profile import TradingProfile
 from app.services.cache_service import setting_cache
 from app.services.notification_service import NotificationEvent, NotificationService
 
@@ -74,13 +77,19 @@ class RiskService:
         self.db = db
         self.settings = settings
         self.bot_setting_repo = BotSettingRepository(db)
-        bot_setting = self.bot_setting_repo.get_latest()
-        self.trading_mode = bot_setting.trading_mode
+        self.system_setting_repo = SystemSettingRepository(db)
+        system_setting = self.system_setting_repo.get_latest()
+        self.trading_mode = system_setting.trading_mode
         self.position_repo = PaperPositionRepository(db, trading_mode=self.trading_mode)
         self.order_repo = OrderRepository(db)
         self.risk_state_repo = RiskStateRepository(db)
         self.audit = AuditService(db)
-        self.broker = broker or BrokerService(settings, trading_mode=self.trading_mode)
+        if broker:
+            self.broker = broker
+        else:
+            client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
+            profile = TradingProfile.create(client, settings, db_system=system_setting)
+            self.broker = BrokerService(client, profile)
         self.notification = NotificationService()
         self.runtime_snapshot = runtime_snapshot
 

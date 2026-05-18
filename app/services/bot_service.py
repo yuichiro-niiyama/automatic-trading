@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.models.order import Order
 from app.repositories.bot_setting_repository import BotSettingRepository
+from app.repositories.system_setting_repository import SystemSettingRepository
 from app.repositories.risk_state_repository import RiskStateRepository
 from app.schemas.bot import (
     BotModeUpdateRequest,
@@ -31,6 +32,7 @@ class BotService:
     def __post_init__(self) -> None:
         """dataclass 初期化後にリポジトリとサービスを注入する。"""
         self.bot_setting_repo = BotSettingRepository(self.db)
+        self.system_setting_repo = SystemSettingRepository(self.db)
         self.risk_state_repo = RiskStateRepository(self.db)
         self.audit = AuditService(self.db)
         self._trading_mode: str | None = None
@@ -42,14 +44,15 @@ class BotService:
             BotStatusResponse。
         """
         bot_setting = self.bot_setting_repo.get_latest()
+        system_setting = self.system_setting_repo.get_latest()
         risk_state = self.risk_state_repo.get_current()
         daily_pl = self._compute_daily_realized_pl()
 
         return BotStatusResponse(
-            trading_mode=bot_setting.trading_mode,
-            security_firm=bot_setting.security_firm,
-            market=bot_setting.market,
-            currency=bot_setting.currency,
+            trading_mode=system_setting.trading_mode,
+            security_firm=system_setting.security_firm,
+            market=system_setting.market,
+            currency=system_setting.currency,
             emergency_stop_active=risk_state.emergency_stop_active,
             emergency_stop_reason=risk_state.emergency_stop_reason,
             daily_realized_pl=daily_pl,
@@ -82,15 +85,15 @@ class BotService:
         Returns:
             BotModeUpdateResponse。
         """
-        bot_setting = self.bot_setting_repo.get_latest()
+        system_setting = self.system_setting_repo.get_latest()
         risk_state = self.risk_state_repo.get_current()
-        previous_mode = bot_setting.trading_mode
+        previous_mode = system_setting.trading_mode
 
         # live → paper: 常に許可
         if request.trading_mode == "paper" and previous_mode == "live":
-            bot_setting.trading_mode = "paper"
-            self.bot_setting_repo.update(bot_setting)
-            self.audit.log("MODE_CHANGE", "bot_setting", str(bot_setting.id), {
+            system_setting.trading_mode = "paper"
+            self.system_setting_repo.update(system_setting)
+            self.audit.log("MODE_CHANGE", "system_setting", str(system_setting.id), {
                 "previous_mode": previous_mode, "new_mode": "paper",
             })
             return BotModeUpdateResponse(
@@ -117,9 +120,9 @@ class BotService:
                     requires_confirmation=True,
                 )
 
-            bot_setting.trading_mode = "live"
-            self.bot_setting_repo.update(bot_setting)
-            self.audit.log("MODE_CHANGE", "bot_setting", str(bot_setting.id), {
+            system_setting.trading_mode = "live"
+            self.system_setting_repo.update(system_setting)
+            self.audit.log("MODE_CHANGE", "system_setting", str(system_setting.id), {
                 "previous_mode": previous_mode, "new_mode": "live",
             })
             return BotModeUpdateResponse(
@@ -185,13 +188,6 @@ class BotService:
             bot_setting.stop_loss_pct_short = request.stop_loss_pct_short
         if request.take_profit_pct_short is not None:
             bot_setting.take_profit_pct_short = request.take_profit_pct_short
-        if request.security_firm is not None:
-            bot_setting.security_firm = request.security_firm
-        if request.market is not None:
-            bot_setting.market = request.market
-        if request.currency is not None:
-            bot_setting.currency = request.currency
-
         self.bot_setting_repo.update(bot_setting)
         setting_cache.invalidate("bot_setting")
         self.audit.log("SETTINGS_UPDATED", "bot_setting", str(bot_setting.id), {
@@ -224,9 +220,6 @@ class BotService:
             auto_close_before_end=bot_setting.auto_close_before_end,
             auto_close_minutes=bot_setting.auto_close_minutes,
             base_capital=bot_setting.base_capital,
-            security_firm=bot_setting.security_firm,
-            market=bot_setting.market,
-            currency=bot_setting.currency,
         )
 
     # ------------------------------------------------------------------
@@ -260,7 +253,7 @@ class BotService:
             本取引日の実現損益（概算）。
         """
         if self._trading_mode is None:
-            self._trading_mode = self.bot_setting_repo.get_latest().trading_mode
+            self._trading_mode = self.system_setting_repo.get_latest().trading_mode
         today_start = self._market_day_start()
         filled_orders = self.db.query(Order).filter(
             Order.status == "FILLED",
