@@ -143,7 +143,13 @@ def broker_account(settings: Settings = Depends(get_settings), db: Session = Dep
     bot_setting.trading_mode が "live" の場合は本番口座情報を返します。
     """
     bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(settings, trading_mode=bot_setting.trading_mode).get_account_information()
+    result = BrokerService(
+        settings,
+        trading_mode=bot_setting.trading_mode,
+        db_security_firm=bot_setting.security_firm,
+        db_market=bot_setting.market,
+        db_currency=bot_setting.currency,
+    ).get_account_information()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -180,7 +186,13 @@ def broker_account(settings: Settings = Depends(get_settings), db: Session = Dep
 def broker_positions(settings: Settings = Depends(get_settings), db: Session = Depends(get_db)) -> BrokerPositionsResponse:
     """保有ポジション一覧を取得する。"""
     bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(settings, trading_mode=bot_setting.trading_mode).get_positions()
+    result = BrokerService(
+        settings,
+        trading_mode=bot_setting.trading_mode,
+        db_security_firm=bot_setting.security_firm,
+        db_market=bot_setting.market,
+        db_currency=bot_setting.currency,
+    ).get_positions()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -232,7 +244,13 @@ def broker_orders(
     履歴注文を確認します。
     """
     bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(settings, trading_mode=bot_setting.trading_mode).get_orders(history=history)
+    result = BrokerService(
+        settings,
+        trading_mode=bot_setting.trading_mode,
+        db_security_firm=bot_setting.security_firm,
+        db_market=bot_setting.market,
+        db_currency=bot_setting.currency,
+    ).get_orders(history=history)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -280,7 +298,13 @@ def broker_executions(
 ) -> BrokerExecutionsResponse:
     """約定一覧を取得する。"""
     bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(settings, trading_mode=bot_setting.trading_mode).get_executions(history=history)
+    result = BrokerService(
+        settings,
+        trading_mode=bot_setting.trading_mode,
+        db_security_firm=bot_setting.security_firm,
+        db_market=bot_setting.market,
+        db_currency=bot_setting.currency,
+    ).get_executions(history=history)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -320,7 +344,13 @@ def broker_executions(
 def broker_permissions(settings: Settings = Depends(get_settings), db: Session = Depends(get_db)) -> BrokerPermissionsResponse:
     """口座権限の要約情報を取得する。"""
     bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(settings, trading_mode=bot_setting.trading_mode).get_permissions()
+    result = BrokerService(
+        settings,
+        trading_mode=bot_setting.trading_mode,
+        db_security_firm=bot_setting.security_firm,
+        db_market=bot_setting.market,
+        db_currency=bot_setting.currency,
+    ).get_permissions()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -366,7 +396,13 @@ def broker_capabilities(
 ) -> BrokerCapabilitiesResponse:
     """運用前に必要な権限・市場・注文種別の整合性を一括確認する。"""
     bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(settings, trading_mode=bot_setting.trading_mode).get_capabilities(symbol=symbol, price=price)
+    result = BrokerService(
+        settings,
+        trading_mode=bot_setting.trading_mode,
+        db_security_firm=bot_setting.security_firm,
+        db_market=bot_setting.market,
+        db_currency=bot_setting.currency,
+    ).get_capabilities(symbol=symbol, price=price)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -394,7 +430,13 @@ def broker_trading_info(
 ) -> BrokerTradingInfoResponse:
     """注文前の取引可能数量を確認する。"""
     bot_setting = BotSettingRepository(db).get_latest()
-    result = BrokerService(settings, trading_mode=bot_setting.trading_mode).get_trading_info(symbol=symbol, order_type=order_type, price=price)
+    result = BrokerService(
+        settings,
+        trading_mode=bot_setting.trading_mode,
+        db_security_firm=bot_setting.security_firm,
+        db_market=bot_setting.market,
+        db_currency=bot_setting.currency,
+    ).get_trading_info(symbol=symbol, order_type=order_type, price=price)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
 
@@ -425,4 +467,10 @@ def broker_order_types(
 ) -> BrokerOrderTypesResponse:
     """注文種別ごとの利用可否を確認する。"""
     bot_setting = BotSettingRepository(db).get_latest()
-    return BrokerService(settings, trading_mode=bot_setting.trading_mode).check_order_types(symbol=symbol, price=price, order_types=order_types)
+    return BrokerService(
+        settings,
+        trading_mode=bot_setting.trading_mode,
+        db_security_firm=bot_setting.security_firm,
+        db_market=bot_setting.market,
+        db_currency=bot_setting.currency,
+    ).check_order_types(symbol=symbol, price=price, order_types=order_types)

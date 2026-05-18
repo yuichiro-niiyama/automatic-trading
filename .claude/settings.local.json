@@ -11,7 +11,8 @@
       "Bash(find . *)",
       "Bash(grep * *automatic-trading/*)",
       "Bash(grep * ./*)",
-      "Bash(ls *)"
+      "Bash(ls *)",
+      "Skill(coding-standard)"
     ]
   },
   "feedbackSurveyRate": 0,

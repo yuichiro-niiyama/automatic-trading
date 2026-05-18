@@ -29,16 +29,29 @@ class BrokerService:
     現段階では安全性を優先し、注文送信や口座操作は扱いません。
     """
 
-    def __init__(self, settings: Settings, sdk: ModuleType | None = None, trading_mode: str | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        sdk: ModuleType | None = None,
+        trading_mode: str | None = None,
+        db_security_firm: str = "",
+        db_market: str = "",
+        db_currency: str = "",
+    ) -> None:
         """設定と SDK を受け取ってサービスを初期化する。
 
         `sdk` はテスト用の差し替え口です。本番では指定せず、`moomoo` パッケージを遅延 import します。
         `trading_mode` は bot_setting.trading_mode に対応し、env var より優先されます。
+        `db_security_firm`, `db_market`, `db_currency` は bot_settings のDB値で、
+        .env より優先されます（空文字の場合は .env にフォールバック）。
         """
 
         self.settings = settings
         self.sdk = sdk
         self._trading_mode = trading_mode
+        self._db_security_firm = db_security_firm
+        self._db_market = db_market
+        self._db_currency = db_currency
         self._positions_cache_ttl_sec = 1.0
         self._account_cache_ttl_sec = 2.0
         self._positions_non_empty_fallback_ttl_sec = 8.0
@@ -248,6 +261,8 @@ class BrokerService:
 
         `get_acc_list()` と `accinfo_query()` は読み取り系 API です。取引パスワードの unlock や
         注文送信は行わず、Phase2 では口座・権限・資金状態の確認だけに使います。
+
+        複数の REAL 口座が存在する場合、資金残高（total_assets > 0）のある口座を優先します。
         """
 
         from app.services.cache_service import market_data_cache
@@ -273,25 +288,71 @@ class BrokerService:
                     )
 
                 account_rows = self._dataframe_to_rows(account_data)
-                acc_id = self._select_account_id_from_accounts(account_rows)
-                fund_kwargs: dict[str, Any] = {
-                    "trd_env": self._get_trade_env(sdk),
-                    "refresh_cache": True,
-                }
-                if acc_id is not None:
-                    fund_kwargs["acc_id"] = acc_id
-                ret_funds, fund_data = trade_ctx.accinfo_query(**fund_kwargs)
-                if ret_funds != getattr(sdk, "RET_OK", 0):
+
+                # 対象環境の口座を収集
+                target_env = "REAL" if self.effective_trading_env in {"real", "live"} else "SIMULATE"
+                configured_market = self.settings.moomoo_market.upper()
+                matching_accounts: list[dict[str, Any]] = []
+                for acc in account_rows:
+                    if self._is_matching_trade_env(acc.get("trd_env"), target_env):
+                        matching_accounts.append(acc)
+
+                fund_rows: list[dict[str, Any]] = []
+                last_error: str | None = None
+
+                # 資金のある口座を優先して探索
+                for acc in self._sort_accounts_by_priority(matching_accounts, configured_market):
+                    acc_id = self._to_positive_int(acc.get("acc_id"))
+                    fund_kwargs: dict[str, Any] = {
+                        "trd_env": self._get_trade_env(sdk),
+                        "refresh_cache": True,
+                        "currency": self._get_currency(sdk),
+                    }
+                    if acc_id is not None:
+                        fund_kwargs["acc_id"] = acc_id
+                    ret_funds, fund_data = trade_ctx.accinfo_query(**fund_kwargs)
+                    if ret_funds == getattr(sdk, "RET_OK", 0):
+                        rows = self._dataframe_to_rows(fund_data)
+                        if rows:
+                            fund_rows = rows
+                            total_assets = rows[0].get("total_assets", 0)
+                            if isinstance(total_assets, (int, float)) and float(total_assets) > 0:
+                                break  # 資金のある口座が見つかった
+                    else:
+                        last_error = str(fund_data)
+
+                # 対象口座がなく、従来の fallback で試行
+                if not matching_accounts:
+                    acc_id = self._select_account_id_from_accounts(account_rows)
+                    fund_kwargs_fb: dict[str, Any] = {
+                        "trd_env": self._get_trade_env(sdk),
+                        "refresh_cache": True,
+                        "currency": self._get_currency(sdk),
+                    }
+                    if acc_id is not None:
+                        fund_kwargs_fb["acc_id"] = acc_id
+                    ret_funds, fund_data = trade_ctx.accinfo_query(**fund_kwargs_fb)
+                    if ret_funds != getattr(sdk, "RET_OK", 0):
+                        return BrokerAccountResponse(
+                            status="error",
+                            trading_env=self.effective_trading_env,
+                            market=self.settings.moomoo_market,
+                            accounts=account_rows,
+                            funds=[],
+                            message=str(fund_data),
+                        )
+                    fund_rows = self._dataframe_to_rows(fund_data)
+
+                if not fund_rows and last_error:
                     return BrokerAccountResponse(
                         status="error",
                         trading_env=self.effective_trading_env,
                         market=self.settings.moomoo_market,
                         accounts=account_rows,
                         funds=[],
-                        message=str(fund_data),
+                        message=last_error,
                     )
             finally:
-                # 取引コンテキストも接続数を消費するため、読み取りだけでも必ず閉じる。
                 trade_ctx.close()
         except Exception as exc:
             return BrokerAccountResponse(
@@ -308,7 +369,7 @@ class BrokerService:
             trading_env=self.effective_trading_env,
             market=self.settings.moomoo_market,
             accounts=account_rows,
-            funds=self._dataframe_to_rows(fund_data),
+            funds=fund_rows,
             message="Broker account information retrieved.",
         )
         market_data_cache.put(cache_key, resp)
@@ -1198,9 +1259,15 @@ class BrokerService:
         return sdk.TrdEnv.SIMULATE
 
     def _get_trade_market(self, sdk: ModuleType) -> Any:
-        """設定値から moomoo SDK の市場定数へ変換する。"""
+        """設定値から moomoo SDK の市場定数へ変換する。
 
-        market = self.settings.moomoo_market.upper()
+        優先順位: DB > .env > デフォルト
+        """
+
+        if self._db_market.strip():
+            market = self._db_market.upper()
+        else:
+            market = self.settings.moomoo_market.upper()
         return getattr(sdk.TrdMarket, market, sdk.TrdMarket.US)
 
     def _build_trade_query_kwargs(self, sdk: ModuleType, trade_ctx: Any) -> dict[str, Any]:
@@ -1269,6 +1336,27 @@ class BrokerService:
                 return acc_id
         return None
 
+    def _sort_accounts_by_priority(
+        self, accounts: list[dict[str, Any]], configured_market: str
+    ) -> list[dict[str, Any]]:
+        """口座リストを優先度順にソートして返す。
+
+        1. 市場権限あり（MARGIN → CASH の順）
+        2. 市場権限なし（MARGIN → CASH の順）
+
+        Returns:
+            ソート済みの口座リスト（新規リスト）。
+        """
+
+        def _sort_key(acc: dict[str, Any]) -> tuple[int, int]:
+            has_market = 1 if self._has_market_permission(acc.get("trdmarket_auth"), configured_market) else 0
+            acc_type = str(acc.get("acc_type", "")).upper()
+            # MARGIN を CASH より優先（信用取引対応のため）
+            type_rank = 0 if acc_type == "MARGIN" else 1
+            return (-has_market, type_rank)
+
+        return sorted(accounts, key=_sort_key)
+
     @staticmethod
     def _to_positive_int(value: Any) -> int | None:
         """正の整数へ変換可能なら返す。"""
@@ -1303,10 +1391,61 @@ class BrokerService:
         return configured_market in market_set
 
     def _get_security_firm(self, sdk: ModuleType) -> Any:
-        """設定値から moomoo SDK の証券会社定数へ変換する。"""
+        """設定値から moomoo SDK の証券会社定数へ変換する。
 
-        security_firm = self.settings.moomoo_security_firm.upper()
+        優先順位: DB > 環境別 .env > 共通 .env > デフォルト
+        """
+
+        if self._db_security_firm.strip():
+            security_firm = self._db_security_firm.upper()
+        else:
+            trading_env = self.effective_trading_env
+            if trading_env == "live" and self.settings.moomoo_security_firm_live.strip():
+                security_firm = self.settings.moomoo_security_firm_live.upper()
+            elif trading_env == "paper" and self.settings.moomoo_security_firm_paper.strip():
+                security_firm = self.settings.moomoo_security_firm_paper.upper()
+            else:
+                security_firm = self.settings.moomoo_security_firm.upper()
         return getattr(sdk.SecurityFirm, security_firm, sdk.SecurityFirm.FUTUINC)
+
+    def _get_currency(self, sdk: ModuleType) -> Any:
+        """設定値から moomoo SDK の通貨定数へ変換する。
+
+        優先順位: DB > 環境別 .env > security_firm 自動判定 > USD フォールバック
+
+        Returns:
+            moomoo SDK の Currency 定数（例: Currency.JPY, Currency.USD）。
+        """
+
+        # 1) DB の明示指定
+        if self._db_currency.strip():
+            currency_attr = self._db_currency.upper()
+            if hasattr(sdk, "Currency") and hasattr(sdk.Currency, currency_attr):
+                return getattr(sdk.Currency, currency_attr)
+            return currency_attr
+
+        # 2) 環境別 .env
+        trading_env = self.effective_trading_env
+        if trading_env == "live":
+            env_override = self.settings.moomoo_currency_live.strip()
+        elif trading_env == "paper":
+            env_override = self.settings.moomoo_currency_paper.strip()
+        else:
+            env_override = ""
+
+        if env_override:
+            currency_attr = env_override.upper()
+            if hasattr(sdk, "Currency") and hasattr(sdk.Currency, currency_attr):
+                return getattr(sdk.Currency, currency_attr)
+            return currency_attr
+
+        # 3) security_firm から自動判定
+        security_firm = self._get_security_firm(sdk)
+        if hasattr(sdk, "SecurityFirm") and hasattr(sdk, "Currency"):
+            if security_firm == getattr(sdk.SecurityFirm, "FUTUJP", None):
+                return sdk.Currency.JPY
+            return sdk.Currency.USD
+        return "USD"
 
     def _get_kline_type(self, sdk: ModuleType, ktype: str) -> Any:
         """文字列で受けた足種別を SDK の `KLType` 定数へ変換する。"""

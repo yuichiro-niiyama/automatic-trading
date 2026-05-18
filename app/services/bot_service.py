@@ -47,6 +47,9 @@ class BotService:
 
         return BotStatusResponse(
             trading_mode=bot_setting.trading_mode,
+            security_firm=bot_setting.security_firm,
+            market=bot_setting.market,
+            currency=bot_setting.currency,
             emergency_stop_active=risk_state.emergency_stop_active,
             emergency_stop_reason=risk_state.emergency_stop_reason,
             daily_realized_pl=daily_pl,
@@ -182,6 +185,12 @@ class BotService:
             bot_setting.stop_loss_pct_short = request.stop_loss_pct_short
         if request.take_profit_pct_short is not None:
             bot_setting.take_profit_pct_short = request.take_profit_pct_short
+        if request.security_firm is not None:
+            bot_setting.security_firm = request.security_firm
+        if request.market is not None:
+            bot_setting.market = request.market
+        if request.currency is not None:
+            bot_setting.currency = request.currency
 
         self.bot_setting_repo.update(bot_setting)
         setting_cache.invalidate("bot_setting")
@@ -214,6 +223,10 @@ class BotService:
             auto_end_time=bot_setting.auto_end_time,
             auto_close_before_end=bot_setting.auto_close_before_end,
             auto_close_minutes=bot_setting.auto_close_minutes,
+            base_capital=bot_setting.base_capital,
+            security_firm=bot_setting.security_firm,
+            market=bot_setting.market,
+            currency=bot_setting.currency,
         )
 
     # ------------------------------------------------------------------

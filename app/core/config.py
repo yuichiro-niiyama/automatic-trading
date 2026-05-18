@@ -21,6 +21,10 @@ class Settings(BaseSettings):
     moomoo_allowed_order_types: str = Field(default="NORMAL,MARKET", alias="MOOMOO_ALLOWED_ORDER_TYPES")
     moomoo_allowed_order_types_paper: str = Field(default="", alias="MOOMOO_ALLOWED_ORDER_TYPES_PAPER")
     moomoo_allowed_order_types_live: str = Field(default="", alias="MOOMOO_ALLOWED_ORDER_TYPES_LIVE")
+    moomoo_security_firm_paper: str = Field(default="", alias="MOOMOO_SECURITY_FIRM_PAPER")
+    moomoo_security_firm_live: str = Field(default="", alias="MOOMOO_SECURITY_FIRM_LIVE")
+    moomoo_currency_paper: str = Field(default="", alias="MOOMOO_CURRENCY_PAPER")
+    moomoo_currency_live: str = Field(default="", alias="MOOMOO_CURRENCY_LIVE")
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

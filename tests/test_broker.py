@@ -95,6 +95,12 @@ class DummySdk:
 
     class SecurityFirm:
         FUTUINC = "FUTUINC"
+        FUTUJP = "FUTUJP"
+
+    class Currency:
+        JPY = "JPY"
+        USD = "USD"
+        HKD = "HKD"
 
     class KLType:
         K_1M = "K_1M"
@@ -135,6 +141,7 @@ class DummyTradeContext:
         refresh_cache: bool = False,
         acc_id: int = 0,
         acc_index: int = 0,
+        currency: str | None = None,
     ) -> tuple[int, list[dict[str, object]]]:
         assert trd_env == "SIMULATE"
         return 0, [{"power": 100000.0, "cash": 100000.0}]
@@ -294,6 +301,7 @@ class CountingAccountTradeContext(DummyTradeContext):
         refresh_cache: bool = False,
         acc_id: int = 0,
         acc_index: int = 0,
+        currency: str | None = None,
     ) -> tuple[int, list[dict[str, object]]]:
         CountingAccountTradeContext.accinfo_calls += 1
         return super().accinfo_query(
@@ -301,6 +309,7 @@ class CountingAccountTradeContext(DummyTradeContext):
             refresh_cache=refresh_cache,
             acc_id=acc_id,
             acc_index=acc_index,
+            currency=currency,
         )
 
 
@@ -843,3 +852,213 @@ class TestPlaceOrderSession:
         svc = BrokerService(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
         # effective_trading_env が "live" を返すことを確認
         assert svc.effective_trading_env == "live"
+
+
+# ------------------------------------------------------------------
+# security_firm 環境別切り替えテスト
+# ------------------------------------------------------------------
+
+
+def test_broker_service_uses_paper_specific_security_firm() -> None:
+    """paper モードで MOOMOO_SECURITY_FIRM_PAPER が使用される。"""
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_TRADING_ENV="paper",
+        MOOMOO_SECURITY_FIRM="FUTUINC",
+        MOOMOO_SECURITY_FIRM_PAPER="FUTUJP",
+    )
+
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    assert service._get_security_firm(DummySdk) == DummySdk.SecurityFirm.FUTUJP
+
+
+def test_broker_service_uses_live_specific_security_firm() -> None:
+    """live モードで MOOMOO_SECURITY_FIRM_LIVE が使用される。"""
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_TRADING_ENV="live",
+        MOOMOO_SECURITY_FIRM="FUTUINC",
+        MOOMOO_SECURITY_FIRM_LIVE="FUTUJP",
+    )
+
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    assert service._get_security_firm(DummySdk) == DummySdk.SecurityFirm.FUTUJP
+
+
+def test_broker_service_falls_back_to_base_security_firm() -> None:
+    """環境別上書きが空の場合は MOOMOO_SECURITY_FIRM が使われる。"""
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_TRADING_ENV="live",
+        MOOMOO_SECURITY_FIRM="FUTUINC",
+        MOOMOO_SECURITY_FIRM_LIVE="",
+        MOOMOO_SECURITY_FIRM_PAPER="",
+    )
+
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    assert service._get_security_firm(DummySdk) == DummySdk.SecurityFirm.FUTUINC
+
+
+# ------------------------------------------------------------------
+# _get_currency テスト
+# ------------------------------------------------------------------
+
+
+def test_broker_service_currency_auto_detects_jpy_for_futujp() -> None:
+    """FUTUJP の場合は currency が JPY になる。"""
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_TRADING_ENV="live",
+        MOOMOO_SECURITY_FIRM_LIVE="FUTUJP",
+    )
+
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    assert service._get_currency(DummySdk) == DummySdk.Currency.JPY
+
+
+def test_broker_service_currency_auto_detects_usd_for_futuinc() -> None:
+    """FUTUJP 以外の場合は currency が USD になる。"""
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_TRADING_ENV="paper",
+        MOOMOO_SECURITY_FIRM="FUTUINC",
+    )
+
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    assert service._get_currency(DummySdk) == DummySdk.Currency.USD
+
+
+def test_broker_service_currency_env_override_takes_priority() -> None:
+    """MOOMOO_CURRENCY_LIVE の明示指定が自動判定より優先される。"""
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_TRADING_ENV="live",
+        MOOMOO_SECURITY_FIRM_LIVE="FUTUJP",
+        MOOMOO_CURRENCY_LIVE="HKD",
+    )
+
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    assert service._get_currency(DummySdk) == DummySdk.Currency.HKD
+
+
+def test_broker_service_currency_paper_env_override() -> None:
+    """MOOMOO_CURRENCY_PAPER の明示指定が paper モードで使われる。"""
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_TRADING_ENV="paper",
+        MOOMOO_SECURITY_FIRM="FUTUINC",
+        MOOMOO_CURRENCY_PAPER="JPY",
+    )
+
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    assert service._get_currency(DummySdk) == DummySdk.Currency.JPY
+
+
+# ------------------------------------------------------------------
+# _sort_accounts_by_priority テスト
+# ------------------------------------------------------------------
+
+
+def test_sort_accounts_prioritizes_market_matching_margin() -> None:
+    """市場権限ありの MARGIN が最優先になる。"""
+    settings = Settings(_env_file=None, MOOMOO_MARKET="US")
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+
+    accounts = [
+        {"acc_id": 1, "trd_env": "REAL", "acc_type": "CASH", "trdmarket_auth": ["US"]},
+        {"acc_id": 2, "trd_env": "REAL", "acc_type": "MARGIN", "trdmarket_auth": ["US"]},
+        {"acc_id": 3, "trd_env": "REAL", "acc_type": "CASH", "trdmarket_auth": ["JP"]},
+    ]
+    sorted_accs = service._sort_accounts_by_priority(accounts, "US")
+    # MARGIN + US market が先頭
+    assert sorted_accs[0]["acc_id"] == 2
+    # CASH + US market が2番目
+    assert sorted_accs[1]["acc_id"] == 1
+    # 市場不一致が最後
+    assert sorted_accs[2]["acc_id"] == 3
+
+
+def test_sort_accounts_prioritizes_market_match_over_type() -> None:
+    """市場権限ありの CASH が、市場権限なしの MARGIN より優先される。"""
+    settings = Settings(_env_file=None, MOOMOO_MARKET="US")
+    service = BrokerService(settings, sdk=DummySdk)  # type: ignore[arg-type]
+
+    accounts = [
+        {"acc_id": 1, "trd_env": "REAL", "acc_type": "MARGIN", "trdmarket_auth": ["JP"]},
+        {"acc_id": 2, "trd_env": "REAL", "acc_type": "CASH", "trdmarket_auth": ["US"]},
+    ]
+    sorted_accs = service._sort_accounts_by_priority(accounts, "US")
+    # CASH + US market が MARGIN + JP market より先
+    assert sorted_accs[0]["acc_id"] == 2
+    assert sorted_accs[1]["acc_id"] == 1
+
+
+# ------------------------------------------------------------------
+# get_account_information 複数口座テスト
+# ------------------------------------------------------------------
+
+
+class MultiAccountTradeContext(DummyTradeContext):
+    """複数口座（MARGIN 空 + CASH 資金あり）を返す TradeContext。"""
+
+    get_acc_list_calls: list = []
+    accinfo_calls: list[dict] = []
+
+    def __init__(self, filter_trdmarket, host, port, security_firm):
+        super().__init__(filter_trdmarket, host, port, security_firm)
+        MultiAccountTradeContext.get_acc_list_calls = []
+        MultiAccountTradeContext.accinfo_calls = []
+
+    def get_acc_list(self):
+        MultiAccountTradeContext.get_acc_list_calls.append(True)
+        return 0, [
+            {"acc_id": 100, "trd_env": "REAL", "acc_type": "MARGIN", "trdmarket_auth": ["US"]},
+            {"acc_id": 200, "trd_env": "REAL", "acc_type": "CASH", "trdmarket_auth": ["US"]},
+        ]
+
+    def accinfo_query(self, trd_env, refresh_cache=False, acc_id=0, acc_index=0, currency=None):
+        call_info = {"trd_env": trd_env, "acc_id": acc_id, "currency": currency}
+        MultiAccountTradeContext.accinfo_calls.append(call_info)
+        if acc_id == 200:
+            return 0, [{"total_assets": 54720.0, "cash": 54720.0, "currency": "JPY", "power": 54720.0}]
+        return 0, [{"total_assets": 0.0, "cash": 0.0, "currency": "JPY", "power": 0.0}]
+
+
+class MultiAccountSdk(DummySdk):
+    OpenSecTradeContext = MultiAccountTradeContext
+
+
+def test_get_account_information_prefers_funded_account() -> None:
+    """資金のある口座（CASH, 54720 JPY）が優先される。"""
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_OPEND_HOST="127.0.0.1",
+        MOOMOO_OPEND_PORT=11111,
+        MOOMOO_TRADING_ENV="live",
+        MOOMOO_MARKET="US",
+    )
+    service = BrokerService(settings, sdk=MultiAccountSdk)  # type: ignore[arg-type]
+    result = service.get_account_information()
+
+    assert result.status == "ok"
+    assert len(result.funds) == 1
+    assert result.funds[0]["total_assets"] == 54720.0
+    assert result.funds[0]["cash"] == 54720.0
+
+
+def test_get_account_information_stops_at_first_funded_account() -> None:
+    """資金のある口座が見つかったら、それ以降の口座は照会しない。"""
+    settings = Settings(
+        _env_file=None,
+        MOOMOO_OPEND_HOST="127.0.0.1",
+        MOOMOO_OPEND_PORT=11111,
+        MOOMOO_TRADING_ENV="live",
+        MOOMOO_MARKET="US",
+    )
+    service = BrokerService(settings, sdk=MultiAccountSdk)  # type: ignore[arg-type]
+    service.get_account_information()
+
+    # MARGIN(100) → CASH(200) の順で呼ばれ、CASHで資金発見 → 停止
+    acc_ids = [c["acc_id"] for c in MultiAccountTradeContext.accinfo_calls]
+    assert acc_ids == [100, 200]
+    assert len(MultiAccountTradeContext.accinfo_calls) == 2
