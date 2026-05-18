@@ -1,7 +1,7 @@
 """Simplify strategy_set tables: remove parameter_overrides, use watchlist_item_id FK
 
-Revision ID: 20260517_13
-Revises: 20260517_12
+Revision ID: 20260517_02
+Revises: 20260517_01
 Create Date: [MASKED_PHONE]:00:00
 """
 
@@ -14,8 +14,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 
-revision: str = "20260517_13"
-down_revision: Union[str, None] = "20260517_12"
+revision: str = "20260517_02"
+down_revision: Union[str, None] = "20260517_01"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

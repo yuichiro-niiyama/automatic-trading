@@ -1,7 +1,7 @@
 """Replace strategy_configs with new intraday-focused strategy set
 
-Revision ID: 20260510_11
-Revises: 20260510_10
+Revision ID: 20260510_03
+Revises: 20260510_02
 Create Date: 2026-05-09 00:00:00
 """
 
@@ -12,8 +12,8 @@ from typing import Sequence, Union
 from alembic import op
 
 
-revision: str = "20260510_11"
-down_revision: Union[str, None] = "20260510_10"
+revision: str = "20260510_03"
+down_revision: Union[str, None] = "20260510_02"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

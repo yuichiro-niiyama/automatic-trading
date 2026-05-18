@@ -1,7 +1,7 @@
 """Drop enabled column from strategy_configs and watchlist_items
 
-Revision ID: 20260517_14
-Revises: 20260517_13
+Revision ID: 20260517_03
+Revises: 20260517_02
 Create Date: [MASKED_PHONE]:00:00
 """
 
@@ -13,8 +13,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = "20260517_14"
-down_revision: Union[str, None] = "20260517_13"
+revision: str = "20260517_03"
+down_revision: Union[str, None] = "20260517_02"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

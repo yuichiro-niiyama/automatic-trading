@@ -1,6 +1,6 @@
 """add_auto_start_settings
 
-Revision ID: 3eee0d35196a
+Revision ID: 20260506_07
 Revises: 20260506_06
 Create Date: [MASKED_PHONE]:39:[MASKED_PHONE]
 """
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision: str = '3eee0d35196a'
+revision: str = '20260506_07'
 down_revision: Union[str, None] = '20260506_06'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None

@@ -1,7 +1,7 @@
 """add_short_sl_tp_settings
 
-Revision ID: 20260509_07
-Revises: 3eee0d35196a
+Revision ID: 20260509_01
+Revises: 20260506_07
 Create Date: [MASKED_PHONE]:00:[MASKED_PHONE]
 """
 from typing import Sequence, Union
@@ -11,8 +11,8 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision: str = '20260509_07'
-down_revision: Union[str, None] = '3eee0d35196a'
+revision: str = '20260509_01'
+down_revision: Union[str, None] = '20260506_07'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
