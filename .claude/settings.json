@@ -8,6 +8,11 @@
             "type": "command",
             "command": ".claude/hooks/pre-edit-check.sh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": ".claude/hooks/pre-migration-check.sh",
+            "timeout": 5
           }
         ]
       }
