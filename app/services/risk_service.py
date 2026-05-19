@@ -17,7 +17,6 @@ from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.system_setting_repository import SystemSettingRepository
 from app.repositories.order_repository import OrderRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
-from app.repositories.risk_state_repository import RiskStateRepository
 from app.services.audit_service import AuditService
 from app.services.broker_service import BrokerService
 from app.services.moomoo_client import MoomooClient
@@ -82,7 +81,6 @@ class RiskService:
         self.trading_mode = system_setting.trading_mode
         self.position_repo = PaperPositionRepository(db, trading_mode=self.trading_mode)
         self.order_repo = OrderRepository(db)
-        self.risk_state_repo = RiskStateRepository(db)
         self.audit = AuditService(db)
         if broker:
             self.broker = broker
@@ -144,16 +142,16 @@ class RiskService:
         Returns:
             実行結果（クローズされたポジション一覧を含む）。
         """
-        state = self.risk_state_repo.get_current()
+        state = self.bot_setting_repo.get_latest()
         if state.emergency_stop_active:
             return EmergencyStopResult(activated=False, message="Emergency stop is already active.")
 
         state.emergency_stop_active = True
         state.emergency_stop_reason = reason
-        self.risk_state_repo.update(state)
-        setting_cache.invalidate("risk_state")
+        self.bot_setting_repo.update(state)
+        setting_cache.invalidate("bot_setting")
 
-        self.audit.log("EMERGENCY_STOP_ACTIVATED", "risk_state", str(state.id), {"reason": reason})
+        self.audit.log("EMERGENCY_STOP_ACTIVATED", "bot_setting", str(state.id), {"reason": reason})
         self.notification.notify(
             NotificationEvent.EMERGENCY_STOP_ACTIVATED,
             f"Emergency stop activated: {reason}",
@@ -183,14 +181,14 @@ class RiskService:
         Returns:
             実行結果。
         """
-        state = self.risk_state_repo.get_current()
+        state = self.bot_setting_repo.get_latest()
         if not state.emergency_stop_active:
             return EmergencyStopResult(activated=False, message="Emergency stop is not active.")
         state.emergency_stop_active = False
         state.emergency_stop_reason = None
-        self.risk_state_repo.update(state)
-        setting_cache.invalidate("risk_state")
-        self.audit.log("EMERGENCY_STOP_DEACTIVATED", "risk_state", str(state.id))
+        self.bot_setting_repo.update(state)
+        setting_cache.invalidate("bot_setting")
+        self.audit.log("EMERGENCY_STOP_DEACTIVATED", "bot_setting", str(state.id))
         return EmergencyStopResult(activated=False, message="Emergency stop deactivated.")
 
     def is_emergency_stop_active(self) -> bool:
@@ -199,7 +197,7 @@ class RiskService:
         Returns:
             緊急停止中なら True。
         """
-        return self.risk_state_repo.get_current().emergency_stop_active
+        return self.bot_setting_repo.get_latest().emergency_stop_active
 
     # ------------------------------------------------------------------
     # リスクチェック（注文前）
@@ -219,7 +217,7 @@ class RiskService:
         Returns:
             RiskCheckResult。
         """
-        state = self.risk_state_repo.get_current()
+        state = self.bot_setting_repo.get_latest()
         bot_setting = self.bot_setting_repo.get_latest()
 
         max_daily_loss = bot_setting.max_daily_loss if bot_setting else Decimal("0")
@@ -354,7 +352,7 @@ class RiskService:
 
         daily_pl = self._compute_daily_realized_pl()
         max_daily_loss = bot_setting.max_daily_loss if bot_setting else Decimal("0")
-        emergency = self.risk_state_repo.get_current().emergency_stop_active
+        emergency = self.bot_setting_repo.get_latest().emergency_stop_active
 
         msg = "No SL/TP hits."
         if stop_loss_hits:

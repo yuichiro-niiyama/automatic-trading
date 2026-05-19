@@ -11,7 +11,6 @@ from app.core.database import SessionLocal
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.system_setting_repository import SystemSettingRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
-from app.repositories.risk_state_repository import RiskStateRepository
 from app.repositories.strategy_config_repository import StrategyConfigRepository
 from app.repositories.strategy_set_repository import (
     StrategySetRepository,
@@ -330,12 +329,7 @@ class TradingLoop:
         if not bot_setting.enabled:
             return
 
-        risk_state = setting_cache.get("risk_state")
-        if risk_state is None:
-            risk_state = RiskStateRepository(db).get_current()
-            db.expunge(risk_state)
-            setting_cache.put("risk_state", risk_state)
-        if risk_state.emergency_stop_active:
+        if bot_setting.emergency_stop_active:
             return
 
         # アクティブな戦略セットがあればそれを参照、なければグローバル設定

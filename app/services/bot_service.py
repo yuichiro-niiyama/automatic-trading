@@ -10,7 +10,6 @@ from app.core.config import Settings
 from app.models.order import Order
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.system_setting_repository import SystemSettingRepository
-from app.repositories.risk_state_repository import RiskStateRepository
 from app.schemas.bot import (
     BotModeUpdateRequest,
     BotModeUpdateResponse,
@@ -33,7 +32,6 @@ class BotService:
         """dataclass 初期化後にリポジトリとサービスを注入する。"""
         self.bot_setting_repo = BotSettingRepository(self.db)
         self.system_setting_repo = SystemSettingRepository(self.db)
-        self.risk_state_repo = RiskStateRepository(self.db)
         self.audit = AuditService(self.db)
         self._trading_mode: str | None = None
 
@@ -45,7 +43,6 @@ class BotService:
         """
         bot_setting = self.bot_setting_repo.get_latest()
         system_setting = self.system_setting_repo.get_latest()
-        risk_state = self.risk_state_repo.get_current()
         daily_pl = self._compute_daily_realized_pl()
 
         return BotStatusResponse(
@@ -53,8 +50,8 @@ class BotService:
             security_firm=system_setting.security_firm,
             market=system_setting.market,
             currency=system_setting.currency,
-            emergency_stop_active=risk_state.emergency_stop_active,
-            emergency_stop_reason=risk_state.emergency_stop_reason,
+            emergency_stop_active=bot_setting.emergency_stop_active,
+            emergency_stop_reason=bot_setting.emergency_stop_reason,
             daily_realized_pl=daily_pl,
             max_daily_loss=bot_setting.max_daily_loss,
             stop_loss_pct=bot_setting.stop_loss_pct,
@@ -86,7 +83,7 @@ class BotService:
             BotModeUpdateResponse。
         """
         system_setting = self.system_setting_repo.get_latest()
-        risk_state = self.risk_state_repo.get_current()
+        bot_setting = self.bot_setting_repo.get_latest()
         previous_mode = system_setting.trading_mode
 
         # live → paper: 常に許可
@@ -104,7 +101,7 @@ class BotService:
 
         # paper → live: 確認必須
         if request.trading_mode == "live" and previous_mode == "paper":
-            if risk_state.emergency_stop_active:
+            if bot_setting.emergency_stop_active:
                 return BotModeUpdateResponse(
                     previous_mode=previous_mode,
                     current_mode=previous_mode,

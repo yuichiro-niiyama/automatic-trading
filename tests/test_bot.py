@@ -14,7 +14,6 @@ from app.models.audit_log import AuditLog
 from app.models.base import Base
 from app.models.bot_setting import BotSetting
 from app.models.order import Order
-from app.models.risk_state import RiskState
 from app.schemas.bot import BotModeUpdateRequest, BotSettingsUpdateRequest
 from app.schemas.order import PaperOrderRequest
 from app.models.order import Order
@@ -34,7 +33,6 @@ def db_session() -> Session:
         connect_args={"check_same_thread": False},
     )
     BotSetting.__table__.create(bind=engine, checkfirst=True)
-    RiskState.__table__.create(bind=engine, checkfirst=True)
     Order.__table__.create(bind=engine, checkfirst=True)
     AuditLog.__table__.create(bind=engine, checkfirst=True)
 
@@ -48,22 +46,18 @@ def settings() -> Settings:
     return Settings()
 
 
-def _seed_defaults(db: Session) -> tuple[BotSetting, RiskState]:
-    """BotSetting と RiskState のデフォルトレコードを作成する。"""
+def _seed_defaults(db: Session) -> BotSetting:
+    """BotSetting のデフォルトレコードを作成する。"""
     bs = BotSetting(
         max_daily_loss=Decimal("1000"),
         take_profit_pct=Decimal("10"),
         stop_loss_pct=Decimal("5"),
-        trading_mode="paper",
         enabled=False,
     )
     db.add(bs)
-    rs = RiskState(emergency_stop_active=False)
-    db.add(rs)
     db.commit()
     db.refresh(bs)
-    db.refresh(rs)
-    return bs, rs
+    return bs
 
 
 class TestBotService:
@@ -71,7 +65,7 @@ class TestBotService:
 
     def test_get_status_defaults(self, db_session: Session, settings: Settings) -> None:
         """デフォルト状態で Bot の状態が取得できる。"""
-        bs, rs = _seed_defaults(db_session)
+        bs = _seed_defaults(db_session)
         svc = BotService(db_session, settings)
         status = svc.get_status()
         assert status.trading_mode == "paper"
@@ -101,7 +95,7 @@ class TestBotService:
 
     def test_update_mode_live_to_paper_always_allowed(self, db_session: Session, settings: Settings) -> None:
         """live→paper は確認不要で切り替わる。"""
-        bs, rs = _seed_defaults(db_session)
+        bs = _seed_defaults(db_session)
         bs.trading_mode = "live"
         db_session.commit()
         svc = BotService(db_session, settings)
@@ -110,9 +104,9 @@ class TestBotService:
 
     def test_update_mode_blocked_on_emergency_stop(self, db_session: Session, settings: Settings) -> None:
         """緊急停止中は paper→live への切替がブロックされる。"""
-        bs, rs = _seed_defaults(db_session)
-        rs.emergency_stop_active = True
-        rs.emergency_stop_reason = "test"
+        bs = _seed_defaults(db_session)
+        bs.emergency_stop_active = True
+        bs.emergency_stop_reason = "test"
         db_session.commit()
         svc = BotService(db_session, settings)
         result = svc.update_mode(BotModeUpdateRequest(trading_mode="live", confirmed=True))
@@ -184,7 +178,7 @@ class TestConfirmationFlow:
 
     def test_live_mode_order_without_confirmation(self, db_session: Session, settings: Settings) -> None:
         """live モードで confirmed=false の注文は確認待ちが返る。"""
-        bs, rs = _seed_defaults(db_session)
+        bs = _seed_defaults(db_session)
         bs.trading_mode = "live"
         db_session.commit()
 
@@ -197,7 +191,7 @@ class TestConfirmationFlow:
     @pytest.mark.skip(reason="BrokerService のモックが必要（OpenD 接続に依存するため）")
     def test_live_mode_order_with_confirmation_proceeds(self, db_session: Session, settings: Settings) -> None:
         """live モードで confirmed=true の注文は確認待ちにならず、価格取得以降のフローに進む。"""
-        bs, rs = _seed_defaults(db_session)
+        bs = _seed_defaults(db_session)
         bs.trading_mode = "live"
         db_session.commit()
 
@@ -227,7 +221,7 @@ class TestIdempotency:
 
     def test_idempotency_key_prevents_duplicate(self, db_session: Session, settings: Settings) -> None:
         """同一 idempotency_key の再リクエストは既存注文を返す。"""
-        bs, rs = _seed_defaults(db_session)
+        bs = _seed_defaults(db_session)
         db_session.commit()
 
         key = "test_key_001"
@@ -247,7 +241,7 @@ class TestIdempotency:
 
     def test_no_idempotency_key_creates_new_order(self, db_session: Session, settings: Settings) -> None:
         """idempotency_key なしの別々のリクエストは重複チェックされない。"""
-        bs, rs = _seed_defaults(db_session)
+        bs = _seed_defaults(db_session)
         db_session.commit()
 
         # 事前に idempotency_key なしの注文を作成
@@ -268,7 +262,7 @@ class TestAutoStartSettings:
 
     def test_default_values(self, db_session: Session, settings: Settings) -> None:
         """デフォルトでは auto_start_enabled=False、時刻は None。"""
-        bs, rs = _seed_defaults(db_session)
+        bs = _seed_defaults(db_session)
         svc = BotService(db_session, settings)
         status = svc.get_status()
         assert status.auto_start_enabled is False
@@ -396,7 +390,7 @@ class TestCancelOrder:
 
     def test_cancel_pending_order(self, db_session: Session, settings: Settings) -> None:
         """PENDING 注文はキャンセル可能。"""
-        bs, rs = _seed_defaults(db_session)
+        bs = _seed_defaults(db_session)
         db_session.commit()
 
         order = Order(
@@ -412,7 +406,7 @@ class TestCancelOrder:
 
     def test_cancel_filled_order_rejected(self, db_session: Session, settings: Settings) -> None:
         """FILLED 注文はキャンセル不可。"""
-        bs, rs = _seed_defaults(db_session)
+        bs = _seed_defaults(db_session)
         db_session.commit()
 
         order = Order(

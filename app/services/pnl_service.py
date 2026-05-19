@@ -6,12 +6,10 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.models.daily_pnl import DailyPnl
 from app.models.order import Order
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.system_setting_repository import SystemSettingRepository
-from app.repositories.daily_pnl_repository import DailyPnlRepository
-from app.schemas.pnl import DailyPnlResponse, PnlRebuildResponse, PnlSummaryResponse, SymbolPerformance
+from app.schemas.pnl import DailyPnlResponse, PnlSummaryResponse, SymbolPerformance
 from app.services.broker_service import BrokerService
 from app.services.moomoo_client import MoomooClient
 from app.services.trading_profile import TradingProfile
@@ -26,7 +24,6 @@ class PnlService:
         system_setting = SystemSettingRepository(db).get_latest()
         self.trading_mode = system_setting.trading_mode
         self._system_setting = system_setting
-        self.repo = DailyPnlRepository(db, trading_mode=self.trading_mode)
 
     def _make_broker(self) -> BrokerService:
         """TradingProfile を使用して BrokerService を生成する。"""
@@ -80,13 +77,10 @@ class PnlService:
             pass
         return None, None, None
 
-    def compute_today(self, persist: bool = False) -> DailyPnlResponse:
+    def compute_today(self) -> DailyPnlResponse:
         """本日の実現損益＋含み損益を計算して返す。
 
         取引日は ET 4:00 〜 翌4:00（プレマーケット開始）を区切りとする。
-
-        Args:
-            persist: True の場合のみ DailyPnl テーブルへ反映する。
 
         Returns:
             DailyPnlResponse。
@@ -94,50 +88,15 @@ class PnlService:
         today = self._market_today()
         total_assets, account_growth, _account_unrealized = self._fetch_account_snapshot()
 
-        # moomoo paper の制約：
-        #   - history_deal_list_query は paper では使えない（"Paper trading does not support deal data."）。
-        #   - position_list_query は当日関わった全銘柄を返さず、一部しか含まれない場合がある。
-        #   - accinfo_query の today_pl_val / unrealized_pl は paper では N/A を返す。
-        # よって本日損益は moomoo 正式注文履歴を信頼源として WAC（加重平均原価）で再構築する。
-        #
-        # moomoo 整合の定義：
-        #   実現損益(realized_pl)   = 履歴 WAC ベースの本日決済の実現損益（今日決済された全銘柄）
-        #   評価損益(unrealized_pl) = 保有中ポジション(qty!=0) の today_pl_val 合計（保有中の今日の評価変動）
-        #   本日損益(total_pl)     = realized + unrealized
-        #     ↑ moomoo アプリ「評価損益 / 本日損益 / 前日比」と整合（今日決済済みの TSLA/NVDA 等も含まれる）
-        # ダブルカウント防止のため、positions の qty==0（当日決済分）は加算しない。
-        # こちらは履歴 WAC で既に算出されている。
         day_closed_trades = self._collect_closed_trades_from_broker_orders(start_date=today)
         day_trades = len(day_closed_trades)
         day_wins = sum(1 for t in day_closed_trades if Decimal(str(t["realized_pl"])) > 0)
         realized = sum((Decimal(str(t["realized_pl"])) for t in day_closed_trades), Decimal("0"))
 
         breakdown = self._compute_today_pl_breakdown_from_positions()
-        # breakdown = (today_total, holdings_today_pl, closed_today_pl)
         unrealized = breakdown[1] if breakdown is not None else Decimal("0")
         total = realized + unrealized
 
-        # 前日比表示に必要な前日資産は、persist=False でも参照する。
-        prev = self.repo.get_latest_with_assets_before_date(today)
-        prev_assets = prev.total_assets if prev else None
-        day_change = total_assets - prev_assets if (total_assets is not None and prev_assets is not None) else None
-
-        if persist:
-            pnl = DailyPnl(
-                date=today,
-                realized_pl=realized,
-                unrealized_pl=unrealized,
-                total_pl=total,
-                total_assets=total_assets,
-                total_trades=day_trades,
-                winning_trades=day_wins,
-            )
-            self.repo.upsert(pnl)
-
-            # 履歴保存モード時は当日レコードを更新するのみ。
-            # 前日資産は上で取得済みのため再参照しない。
-
-        # 実現損益（moomoo口座ベース）= 損益合計 - 評価損益
         realized_account = (account_growth - unrealized) if account_growth is not None else None
 
         return DailyPnlResponse(
@@ -150,8 +109,6 @@ class PnlService:
             total_assets=total_assets,
             account_growth=account_growth,
             realized_pl_account=realized_account,
-            prev_day_assets=prev_assets,
-            day_change=day_change,
         )
 
     def compute_for_date(self, target: date) -> DailyPnlResponse:
@@ -195,39 +152,20 @@ class PnlService:
         Returns:
             DailyPnlResponse。
         """
-        return self.compute_today(persist=False)
+        return self.compute_today()
 
     def get_history(self, days: int = 30) -> list[DailyPnlResponse]:
         """直近 n 日分の DailyPnl 履歴を返す。
+
+        daily_pnls テーブルは削除されたため、履歴は空リストを返す。
 
         Args:
             days: 取得する日数。
 
         Returns:
-            DailyPnlResponse のリスト（日付降順）。
+            空リスト。
         """
-        records_desc = self.repo.get_all()[:days]
-        if not records_desc:
-            return []
-
-        # 履歴表示では total_assets 欠損日を直近既知値で補間し、表示の連続性を保つ。
-        records_asc = list(reversed(records_desc))
-        last_assets: Decimal | None = None
-        normalized: list[DailyPnlResponse] = []
-        for r in records_asc:
-            assets = r.total_assets if r.total_assets is not None else last_assets
-            if assets is not None:
-                last_assets = assets
-            normalized.append(DailyPnlResponse(
-                date=r.date,
-                realized_pl=r.realized_pl,
-                unrealized_pl=r.unrealized_pl,
-                total_pl=r.total_pl,
-                total_trades=r.total_trades if r.total_trades else 0,
-                winning_trades=r.winning_trades if r.winning_trades else 0,
-                total_assets=assets,
-            ))
-        return list(reversed(normalized))
+        return []
 
     def get_summary(self, period: str = "all") -> PnlSummaryResponse:
         """指定期間の損益サマリと銘柄別・戦略別パフォーマンスを返す。
@@ -263,68 +201,6 @@ class PnlService:
             by_strategy=self._group_by_strategy(closed_trades),
         )
 
-    def rebuild_history(self, days: int = 30) -> PnlRebuildResponse:
-        """moomoo 履歴注文を基準に日次損益履歴を再集計する。
-
-        Args:
-            days: 直近から再集計する日数。
-
-        Returns:
-            再集計結果。
-        """
-        broker = self._make_broker()
-        resp = broker.get_orders(history=True)
-        if resp.status != "ok":
-            return PnlRebuildResponse(updated_days=0, message=f"Broker history fetch failed: {resp.message}")
-
-        daily_stats = self._build_daily_realized_from_broker_orders(resp.orders)
-        if not daily_stats:
-            return PnlRebuildResponse(updated_days=0, message="No filled broker orders to rebuild.")
-
-        target_days = sorted(daily_stats.keys(), reverse=True)[:days]
-        target_day_set = set(target_days)
-
-        updated = 0
-        from_date = min(target_days) if target_days else None
-        to_date = max(target_days) if target_days else None
-        for day in target_days:
-            stats = daily_stats.get(day, {})
-            realized = stats.get("realized", Decimal("0"))
-            trades = int(stats.get("total_trades", 0))
-            wins = int(stats.get("winning_trades", 0))
-
-            record = self.repo.get_by_date(day)
-            if record is None:
-                record = DailyPnl(
-                    date=day,
-                    trading_mode=self.trading_mode,
-                    realized_pl=realized,
-                    unrealized_pl=Decimal("0"),
-                    total_pl=realized,
-                    total_trades=trades,
-                    winning_trades=wins,
-                )
-                self.db.add(record)
-            else:
-                # moomoo は過去日の「評価損益のみ」を提供しない。
-                # rebuild は moomoo 履歴注文（実現損益・取引数・勝敗）を信頼源とし、
-                # 過去日の評価損益は 0 に統一する（不確実なスナップショットを残さない）。
-                record.realized_pl = realized
-                record.unrealized_pl = Decimal("0")
-                record.total_pl = realized
-                record.total_trades = trades
-                record.winning_trades = wins
-            updated += 1
-
-        # 指定範囲外は触らない（過去の手動補正を破壊しない）
-        _ = target_day_set
-        self.db.commit()
-        return PnlRebuildResponse(
-            updated_days=updated,
-            from_date=from_date,
-            to_date=to_date,
-            message="Daily pnl history rebuilt from broker order history.",
-        )
 
     # ------------------------------------------------------------------
     # private helpers
@@ -780,7 +656,7 @@ class PnlService:
         try:
             from zoneinfo import ZoneInfo
 
-            et = datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ZoneInfo("America/New_York"))
+            et = datetime.strptime(value, "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=ZoneInfo("America/New_York"))
             return et.astimezone(timezone.utc)
         except Exception:
             return None
@@ -795,88 +671,3 @@ class PnlService:
             return (et - timedelta(days=1)).date()
         return et.date()
 
-    @classmethod
-    def _build_daily_realized_from_broker_orders(cls, rows: list[dict]) -> dict[date, dict[str, Decimal | int]]:
-        """履歴注文行から日次の実現損益・勝敗を集計する。"""
-        filtered: list[dict] = []
-        for row in rows:
-            status = str(row.get("order_status", ""))
-            dealt_qty = int(float(row.get("dealt_qty", 0) or 0))
-            dealt_price = Decimal(str(row.get("dealt_avg_price", 0) or 0))
-            if "FILLED" not in status or dealt_qty <= 0 or dealt_price <= 0:
-                continue
-            updated_at = cls._parse_broker_et_time_to_utc(str(row.get("updated_time", "")))
-            if updated_at is None:
-                continue
-            filtered.append({
-                "symbol": str(row.get("code", "")),
-                "side": str(row.get("trd_side", "")).upper(),
-                "qty": dealt_qty,
-                "price": dealt_price,
-                "updated_at": updated_at,
-            })
-        filtered.sort(key=lambda x: (x["updated_at"], x["symbol"]))
-
-        position_qty: dict[str, int] = {}
-        position_avg: dict[str, Decimal] = {}
-        daily: dict[date, dict[str, Decimal | int]] = {}
-
-        def day_bucket(d: date) -> dict[str, Decimal | int]:
-            if d not in daily:
-                daily[d] = {"realized": Decimal("0"), "total_trades": 0, "winning_trades": 0}
-            return daily[d]
-
-        for row in filtered:
-            symbol = str(row["symbol"])
-            side = str(row["side"])
-            qty = int(row["qty"])
-            price = Decimal(str(row["price"]))
-            trade_date = cls._market_date_from_utc(row["updated_at"])
-
-            current_qty = int(position_qty.get(symbol, 0))
-            current_avg = position_avg.get(symbol, Decimal("0"))
-            close_qty = 0
-            realized = Decimal("0")
-
-            if side == "BUY":
-                if current_qty < 0:
-                    close_qty = min(abs(current_qty), qty)
-                    realized += (current_avg - price) * close_qty
-                    current_qty += close_qty
-                    qty -= close_qty
-                if qty > 0:
-                    if current_qty > 0:
-                        total_cost = current_avg * current_qty + price * qty
-                        current_qty += qty
-                        current_avg = total_cost / current_qty
-                    else:
-                        current_qty = qty
-                        current_avg = price
-            elif side == "SELL":
-                if current_qty > 0:
-                    close_qty = min(current_qty, qty)
-                    realized += (price - current_avg) * close_qty
-                    current_qty -= close_qty
-                    qty -= close_qty
-                if qty > 0:
-                    if current_qty < 0:
-                        total_cost = current_avg * abs(current_qty) + price * qty
-                        current_qty -= qty
-                        current_avg = total_cost / abs(current_qty)
-                    else:
-                        current_qty = -qty
-                        current_avg = price
-
-            if current_qty == 0:
-                current_avg = Decimal("0")
-            position_qty[symbol] = current_qty
-            position_avg[symbol] = current_avg
-
-            if close_qty > 0:
-                bucket = day_bucket(trade_date)
-                bucket["realized"] = Decimal(str(bucket["realized"])) + realized
-                bucket["total_trades"] = int(bucket["total_trades"]) + 1
-                if realized > 0:
-                    bucket["winning_trades"] = int(bucket["winning_trades"]) + 1
-
-        return daily

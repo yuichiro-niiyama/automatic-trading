@@ -20,9 +20,8 @@ from app.main import app
 from app.models.bot_setting import BotSetting
 from app.models.order import Order
 from app.models.paper_position import PaperPosition
-from app.models.risk_state import RiskState
 from app.models.watchlist_item import WatchlistItem
-from app.repositories.risk_state_repository import RiskStateRepository
+from app.repositories.bot_setting_repository import BotSettingRepository
 from app.services.notification_service import (
     ConsoleNotificationBackend,
     NotificationEvent,
@@ -41,7 +40,7 @@ engine = create_engine(
 )
 TestingSessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 
-for table_cls in [WatchlistItem, Order, PaperPosition, RiskState, BotSetting]:
+for table_cls in [WatchlistItem, Order, PaperPosition, BotSetting]:
     table_cls.__table__.create(bind=engine, checkfirst=True)
 
 
@@ -62,7 +61,7 @@ def _clean_all() -> Generator[None, None, None]:
     """全テストテーブルをクリーンアップする。"""
     db = TestingSessionLocal()
     try:
-        for table_cls in [Order, PaperPosition, RiskState, WatchlistItem, BotSetting]:
+        for table_cls in [Order, PaperPosition, WatchlistItem, BotSetting]:
             db.execute(delete(table_cls))
         db.commit()
     finally:
@@ -265,7 +264,7 @@ class TestPaperTradingRequiresOpenD:
             resp = client.post("/api/paper/emergency-stop?reason=test&activate=true")
             assert resp.json()["activated"] is True
 
-            state_repo = RiskStateRepository(db)
-            assert state_repo.get_current().emergency_stop_active is True
+            bot_repo = BotSettingRepository(db)
+            assert bot_repo.get_latest().emergency_stop_active is True
         finally:
             db.close()

@@ -15,7 +15,6 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings
 from app.models.bot_setting import BotSetting
-from app.models.risk_state import RiskState
 from app.models.watchlist_item import WatchlistItem
 from app.services.trading_loop import TradingLoop
 
@@ -30,7 +29,6 @@ def db_session() -> Session:
         connect_args={"check_same_thread": False},
     )
     BotSetting.__table__.create(bind=engine, checkfirst=True)
-    RiskState.__table__.create(bind=engine, checkfirst=True)
     WatchlistItem.__table__.create(bind=engine, checkfirst=True)
 
     session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
@@ -48,24 +46,14 @@ def _seed_bot_settings(db: Session, **kwargs: object) -> BotSetting:
         max_daily_loss=kwargs.get("max_daily_loss", 1000),  # type: ignore[arg-type]
         take_profit_pct=kwargs.get("take_profit_pct", 10),  # type: ignore[arg-type]
         stop_loss_pct=kwargs.get("stop_loss_pct", 5),  # type: ignore[arg-type]
-        trading_mode=str(kwargs.get("trading_mode", "paper")),
         enabled=bool(kwargs.get("enabled", False)),
+        emergency_stop_active=bool(kwargs.get("emergency_stop_active", False)),
+        emergency_stop_reason=str(kwargs.get("emergency_stop_reason", "")) or None,
     )
     db.add(bs)
     db.commit()
     db.refresh(bs)
     return bs
-
-
-def _seed_risk_state(db: Session, **kwargs: object) -> RiskState:
-    rs = RiskState(
-        emergency_stop_active=bool(kwargs.get("emergency_stop_active", False)),
-        emergency_stop_reason=str(kwargs.get("emergency_stop_reason", "")) or None,
-    )
-    db.add(rs)
-    db.commit()
-    db.refresh(rs)
-    return rs
 
 
 def _seed_watchlist(db: Session, symbols: list[str] | None = None) -> None:
@@ -135,7 +123,7 @@ class TestTradingLoopSkipConditions:
     def test_skip_when_emergency_stop_active(self, db_session: Session, settings: Settings) -> None:
         """緊急停止中は即座に return する。"""
         _seed_bot_settings(db_session, enabled=True)
-        _seed_risk_state(db_session, emergency_stop_active=True, emergency_stop_reason="test")
+        _seed_bot_settings(db_session, emergency_stop_active=True, emergency_stop_reason="test")
         # watchlist/strategy は不要（emergency_stop チェックで return するため）
         loop = TradingLoop(settings)
         loop._execute_cycle(db_session)
@@ -143,7 +131,7 @@ class TestTradingLoopSkipConditions:
     def test_skip_when_no_watchlist(self, db_session: Session, settings: Settings) -> None:
         """監視銘柄がなければ return する。"""
         _seed_bot_settings(db_session, enabled=True)
-        _seed_risk_state(db_session, emergency_stop_active=False)
+        _seed_bot_settings(db_session, emergency_stop_active=False)
         # watchlist は空
         loop = TradingLoop(settings)
         loop._execute_cycle(db_session)

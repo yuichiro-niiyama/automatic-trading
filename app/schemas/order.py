@@ -16,7 +16,7 @@ class PaperOrderRequest(BaseModel):
         examples=["MARKET"],
         pattern="^(MARKET|LIMIT|NORMAL)$",
     )
-    qty: int = Field(description="注文数量（整数）。", gt=0, examples=[10])
+    qty: float = Field(description="注文数量。小数点以下も指定可能。", gt=0, examples=[10.5])
     limit_price: float | None = Field(
         default=None,
         description="指値価格。LIMIT 注文時に必須。",
@@ -55,12 +55,12 @@ class PaperOrderResponse(BaseModel):
     symbol: str = Field(description="銘柄コード。例: US.AAPL", examples=["US.AAPL"])
     side: str = Field(description="売買方向。BUY または SELL。", examples=["BUY"])
     order_type: str = Field(description="注文種別。MARKET / LIMIT / NORMAL。", examples=["MARKET"])
-    qty: int = Field(description="注文数量（整数）。", examples=[10])
+    qty: float = Field(description="注文数量。小数点以下も表示される。", examples=[10.5])
     limit_price: Decimal | None = Field(default=None, description="指値価格。LIMIT 注文時に設定。", examples=["250.00"])
     broker_order_id: str | None = Field(default=None, description="moomoo 側の注文 ID。", examples=["ORD-00123456"])
     idempotency_key: str | None = Field(default=None, description="重複発注防止用の冪等性キー。", examples=["signal_buy_US.AAPL_[MASKED_PHONE]"])
     strategy_name: str | None = Field(default=None, description="使用した戦略名。", examples=["sma_crossover"])
-    filled_qty: int = Field(default=0, description="約定済み数量。", examples=[0])
+    filled_qty: float = Field(default=0, description="約定済み数量。", examples=[5.5])
     filled_price: Decimal | None = Field(default=None, description="約定平均価格。", examples=["255.50"])
     status: str = Field(description="注文ステータス。PENDING / FILLED / PARTIAL / CANCELED / REJECTED。", examples=["FILLED"])
     message: str | None = Field(default=None, description="補足メッセージ。", examples=["Order filled."])

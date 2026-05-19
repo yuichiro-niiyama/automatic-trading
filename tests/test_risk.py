@@ -14,8 +14,6 @@ from app.models.audit_log import AuditLog
 from app.models.bot_setting import BotSetting
 from app.models.order import Order
 from app.models.paper_position import PaperPosition
-from app.models.risk_state import RiskState
-from app.repositories.risk_state_repository import RiskStateRepository
 from app.services.risk_service import RiskService
 
 
@@ -29,7 +27,6 @@ def db_session() -> Session:
         connect_args={"check_same_thread": False},
     )
     # 必要なテーブルのみ作成
-    RiskState.__table__.create(bind=engine, checkfirst=True)
     BotSetting.__table__.create(bind=engine, checkfirst=True)
     PaperPosition.__table__.create(bind=engine, checkfirst=True)
     Order.__table__.create(bind=engine, checkfirst=True)
@@ -43,24 +40,6 @@ def db_session() -> Session:
 @pytest.fixture
 def settings() -> Settings:
     return Settings()
-
-
-class TestRiskStateRepository:
-    """RiskStateRepository のテスト。"""
-
-    def test_get_current_creates_default(self, db_session: Session) -> None:
-        """初回呼び出し時にデフォルト値で RiskState が作成される。"""
-        repo = RiskStateRepository(db_session)
-        state = repo.get_current()
-        assert state.emergency_stop_active is False
-        assert state.emergency_stop_reason is None
-
-    def test_get_current_returns_existing(self, db_session: Session) -> None:
-        """既存の RiskState が返る。"""
-        repo = RiskStateRepository(db_session)
-        state1 = repo.get_current()
-        state2 = repo.get_current()
-        assert state1.id == state2.id
 
 
 class TestRiskService:

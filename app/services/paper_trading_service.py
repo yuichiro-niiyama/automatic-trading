@@ -2,6 +2,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
@@ -656,19 +657,20 @@ class PaperTradingService:
             symbol = str(bo.get("code", ""))
             side = str(bo.get("trd_side", ""))
             order_type = str(bo.get("order_type", "NORMAL"))
-            qty = int(bo.get("qty", 0) or 0)
+            qty = Decimal(str(bo.get("qty", 0) or 0))
             price = float(bo.get("price", 0) or 0)
-            dealt_qty = int(bo.get("dealt_qty", 0) or 0)
+            dealt_qty = Decimal(str(bo.get("dealt_qty", 0) or 0))
             dealt_avg = float(bo.get("dealt_avg_price", 0) or 0)
 
-            # moomoo の create_time は米国東部時間。UTCに変換（EDT=UTC-4, EST=UTC-5）
+            # moomoo の create_time は米国東部時間。そのまま ET として保持
             create_time_str = str(bo.get("create_time", ""))
             try:
-                dt = datetime.strptime(create_time_str, "%Y-%m-%d %H:%M:%S")
-                offset = timedelta(hours=4) if dt.month in (3, 4, 5, 6, 7, 8, 9, 10) else timedelta(hours=5)
-                order_time = (dt + offset).replace(tzinfo=timezone.utc)
+                dt = datetime.strptime(create_time_str, "%Y-%m-%d %H:%M:%S.%f")
+                et_tz = ZoneInfo("America/New_York")
+                order_time = dt.replace(tzinfo=et_tz)
             except ValueError:
-                order_time = datetime.now(timezone.utc)
+                logger.warning("create_time のパースに失敗: %s", create_time_str)
+                order_time = None
 
             local = self.order_repo.find_by_broker_order_id(broker_order_id)
             if local is None:
@@ -889,19 +891,20 @@ class PaperTradingService:
             symbol = str(bo.get("code", ""))
             side = str(bo.get("trd_side", ""))
             order_type = str(bo.get("order_type", "NORMAL"))
-            qty = int(bo.get("qty", 0) or 0)
+            qty = Decimal(str(bo.get("qty", 0) or 0))
             price = float(bo.get("price", 0) or 0)
-            dealt_qty = int(bo.get("dealt_qty", 0) or 0)
+            dealt_qty = Decimal(str(bo.get("dealt_qty", 0) or 0))
             dealt_avg = float(bo.get("dealt_avg_price", 0) or 0)
 
-            # moomoo の create_time は米国東部時間。UTCに変換（EDT=UTC-4, EST=UTC-5）
+            # moomoo の create_time は米国東部時間。そのまま ET として保持
             create_time_str = str(bo.get("create_time", ""))
             try:
-                dt = datetime.strptime(create_time_str, "%Y-%m-%d %H:%M:%S")
-                offset = timedelta(hours=4) if dt.month in (3, 4, 5, 6, 7, 8, 9, 10) else timedelta(hours=5)
-                order_time = (dt + offset).replace(tzinfo=timezone.utc)
+                dt = datetime.strptime(create_time_str, "%Y-%m-%d %H:%M:%S.%f")
+                et_tz = ZoneInfo("America/New_York")
+                order_time = dt.replace(tzinfo=et_tz)
             except ValueError:
-                order_time = datetime.now(timezone.utc)
+                logger.warning("create_time のパースに失敗: %s", create_time_str)
+                order_time = None
 
             # ローカルDBに存在すればそのUUIDを、なければbroker_order_idから生成
             local = self.order_repo.find_by_broker_order_id(broker_order_id)
@@ -981,19 +984,19 @@ class PaperTradingService:
         internal_status = self._STATUS_MAP.get(moomoo_status, "PENDING")
 
         # 既に同じ状態ならスキップ
-        if internal_status == order.status and order.filled_qty == int(row.get("dealt_qty", 0) or 0):
+        dealt_qty_broker = Decimal(str(row.get("dealt_qty", 0) or 0))
+        if internal_status == order.status and order.filled_qty == dealt_qty_broker:
             return
 
         previous_status = order.status
         order.status = internal_status
 
         # 約定数量・価格を更新
-        dealt_qty = int(row.get("dealt_qty", 0) or 0)
         dealt_avg = float(row.get("dealt_avg_price", 0) or 0)
 
-        if dealt_qty > 0 and dealt_qty != order.filled_qty:
-            new_filled = dealt_qty - order.filled_qty
-            order.filled_qty = dealt_qty
+        if dealt_qty_broker > 0 and dealt_qty_broker != order.filled_qty:
+            new_filled = dealt_qty_broker - order.filled_qty
+            order.filled_qty = dealt_qty_broker
             order.filled_price = Decimal(str(dealt_avg)) if dealt_avg > 0 else order.filled_price
 
             # 注文の原価をポジションから設定（SELL=買い決済, BUY=空売り買戻し）
@@ -1003,7 +1006,7 @@ class PaperTradingService:
                     order.price = pos.avg_cost_price
 
             qty_delta = new_filled if order.side == "BUY" else -new_filled
-            self.position_repo.upsert(order.symbol, qty_delta, Decimal(str(dealt_avg)))
+            self.position_repo.upsert(order.symbol, int(qty_delta), Decimal(str(dealt_avg)))
 
         order.message = f"Broker status: {moomoo_status}"
 

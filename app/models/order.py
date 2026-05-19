@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import DateTime, Integer, Numeric, String
+from sqlalchemy import DateTime, Numeric, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,10 +22,10 @@ class Order(Base):
     symbol: Mapped[str] = mapped_column(String(20), nullable=False)
     side: Mapped[str] = mapped_column(String(10), nullable=False)
     order_type: Mapped[str] = mapped_column(String(20), nullable=False, default="MARKET")
-    qty: Mapped[int] = mapped_column(Integer, nullable=False)
+    qty: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False)
     price: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), nullable=True)
     limit_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), nullable=True)
-    filled_qty: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    filled_qty: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False, default=0)
     filled_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 4), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="PENDING")
     message: Mapped[str | None] = mapped_column(String(500), nullable=True)
