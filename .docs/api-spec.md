@@ -11,7 +11,7 @@ GET /api/health
 
 ## Broker / moomoo
 
-**環境選択**: `/api/broker/status` と `/api/broker/connection` を除く全 Broker API は `bot_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境に接続する。`trading_mode` パラメータは env var より優先される。
+**環境選択**: `/api/broker/status` と `/api/broker/connection` を除く全 Broker API は `system_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境に接続する。`trading_mode` パラメータは env var より優先される。
 
 **注文セッション**: 注文セッションは `trading_mode` と口座能力に応じて決定される。live は既定で `Session.ALL`、paper は既定でセッション未指定（RTH相当）。US margin paper 口座（`sim_acc_type=STOCK_AND_OPTION`）かつ ETH 条件時のみ `session=ETH` を利用する。
 
@@ -35,14 +35,14 @@ GET /api/broker/account
 - 口座一覧、取引権限、資金情報を取得する。
 - `get_acc_list()` と `accinfo_query()` を利用する。
 - 読み取り専用で、取引パスワードの unlock や注文送信は行わない。
-- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
+- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/permissions
 
 - 口座一覧から取引市場権限と口座種別を要約して取得する。
 - `get_acc_list()` を利用する。
 - 読み取り専用で、注文送信は行わない。
-- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
+- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/capabilities
 
@@ -50,14 +50,14 @@ GET /api/broker/capabilities
 - `get_acc_list()` と `acctradinginfo_query()` を利用する。
 - 主なクエリは `symbol`, `price`。
 - 運用前の最終チェック用途（Phase2 完了判定）として利用する。
-- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
+- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/trading-info
 
 - 指定銘柄、注文種別、価格に対する取引可能数量を取得する。
 - `acctradinginfo_query()` を利用する。
 - 主なクエリは `symbol`, `order_type`, `price`。
-- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
+- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/order-types
 
@@ -66,28 +66,28 @@ GET /api/broker/order-types
 - 主なクエリは `symbol`, `price`, `order_types`。
 - `order_types` 未指定時は `MOOMOO_ALLOWED_ORDER_TYPES` の設定値を利用する。
 - `MOOMOO_ALLOWED_ORDER_TYPES_PAPER` / `MOOMOO_ALLOWED_ORDER_TYPES_LIVE` が設定されている場合はそちらを優先する。
-- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
+- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/positions
 
 - 現在の保有ポジション一覧を取得する。
 - `position_list_query()` を利用する。
 - 読み取り専用で、注文送信やポジション変更は行わない。
-- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
+- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/orders
 
 - 当日注文または履歴注文を取得する。
 - `history=false` の場合は `order_list_query()`、`history=true` の場合は `history_order_list_query()` を利用する。
 - 読み取り専用で、注文作成、変更、キャンセルは行わない。
-- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
+- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/executions
 
 - 当日約定または履歴約定を取得する。
 - `history=false` の場合は `deal_list_query()`、`history=true` の場合は `history_deal_list_query()` を利用する。
 - 読み取り専用で、注文送信やポジション変更は行わない。
-- `bot_setting.trading_mode` に従って paper/live 環境を自動選択する。
+- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 ## Market Data
 
@@ -106,7 +106,7 @@ GET /api/market/candles
 GET /api/bot/status
 
 - Bot の現在状態を返す。
-- レスポンス: `trading_mode`（paper/live）, `emergency_stop_active`, `emergency_stop_reason`, `daily_realized_pl`, `max_daily_loss`, `stop_loss_pct`（信用買い損切ライン%）, `take_profit_pct`（信用買い利確ライン%）, `stop_loss_pct_short`（信用売り損切ライン%）, `take_profit_pct_short`（信用売り利確ライン%）, `max_positions`（同時保有ポジション上限, 0=無制限）, `max_capital_per_symbol_pct`（1銘柄あたり資金配分上限%, 0=無制限）, `bot_enabled`, `long_enabled`（信用買い許可）, `short_enabled`（信用売り許可）, `loop_running`（取引ループがバックグラウンドで実行中か）, `auto_start_enabled`（自動開始/終了の有効状態）, `auto_start_time`（自動開始時刻 JST HH:MM形式）, `auto_end_time`（自動終了時刻 JST HH:MM形式）, `auto_close_before_end`（終了前自動決済の有効状態）, `auto_close_minutes`（終了何分前に決済するか）, `base_capital`（基準元本。損益計算の起点。入金時に更新）。
+- レスポンス: `trading_mode`（paper/live）, `security_firm`, `market`, `currency`, `emergency_stop_active`, `emergency_stop_reason`, `daily_realized_pl`, `max_daily_loss`, `stop_loss_pct`（信用買い損切ライン%）, `take_profit_pct`（信用買い利確ライン%）, `stop_loss_pct_short`（信用売り損切ライン%）, `take_profit_pct_short`（信用売り利確ライン%）, `max_positions`（同時保有ポジション上限, 0=無制限）, `max_capital_per_symbol_pct`（1銘柄あたり資金配分上限%, 0=無制限）, `bot_enabled`, `long_enabled`（信用買い許可）, `short_enabled`（信用売り許可）, `loop_running`（取引ループがバックグラウンドで実行中か）, `auto_start_enabled`（自動開始/終了の有効状態）, `auto_start_time`（自動開始時刻 JST HH:MM形式）, `auto_end_time`（自動終了時刻 JST HH:MM形式）, `auto_close_before_end`（終了前自動決済の有効状態）, `auto_close_minutes`（終了何分前に決済するか）, `base_capital`（基準元本。損益計算の起点。入金時に更新）。
 
 PATCH /api/bot/mode
 
@@ -136,7 +136,19 @@ PATCH /api/bot/settings
 - 終了前自動決済がONの場合、`auto_end_time` の `auto_close_minutes` 分前に全ポジション（買い・空売りとも）が成行決済される。
 - 終了前自動決済が一度実行されると、同一セッション中はシグナル由来の新規エントリー（BUY/SELL）を停止する。次回 `start` または次セッション開始で再開される。
 - 23:30〜06:00のような日またぎセッションにも対応。
-- レスポンス: `message`, `max_daily_loss`, `stop_loss_pct`, `take_profit_pct`, `stop_loss_pct_short`, `take_profit_pct_short`, `max_positions`, `max_capital_per_symbol_pct`, `enabled`, `long_enabled`, `short_enabled`。
+- レスポンス: `message`, `max_daily_loss`, `stop_loss_pct`, `take_profit_pct`, `stop_loss_pct_short`, `take_profit_pct_short`, `max_positions`, `max_capital_per_symbol_pct`, `enabled`, `long_enabled`, `short_enabled`, `auto_start_enabled`, `auto_start_time`, `auto_end_time`, `auto_close_before_end`, `auto_close_minutes`, `base_capital`。
+
+## システム設定
+
+GET /api/system-settings
+
+- 現在のシステム設定を返す。
+- レスポンス: `trading_mode`, `security_firm`, `market`, `currency`, `allowed_order_types`。
+
+PUT /api/system-settings
+
+- システム設定を更新する。指定された項目のみ部分更新。
+- Body（すべて省略可）: `trading_mode`, `security_firm`, `market`, `currency`, `allowed_order_types`。
 
 ## 監視銘柄
 
@@ -253,7 +265,7 @@ GET /api/signals/evaluate
 
 ## 紙取引（paper-trade）
 
-**環境選択**: 全 paper-trade API は `bot_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境を使用する。paper モードでも moomoo OpenD の SIMULATE 環境経由で注文が執行される（ローカル完結ではない）。
+**環境選択**: 全 paper-trade API は `system_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境を使用する。paper モードでも moomoo OpenD の SIMULATE 環境経由で注文が執行される（ローカル完結ではない）。
 
 **注文セッション**:
 - live: 既定で `session=Session.ALL`。
@@ -263,7 +275,7 @@ GET /api/signals/evaluate
 POST /api/paper/orders
 
 - 模擬注文を発行し、バリデーションと約定シミュレーションを一括実行する。
-- Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), `qty`, `limit_price` (LIMIT時必須), `session`（任意, `RTH/ETH/ALL/NONE`）, `confirmed`（live モード時に true 必須）, `idempotency_key`（重複発注防止用の冪等性キー）。
+- Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), `qty`, `limit_price` (LIMIT時必須), `session`（任意, `RTH/ETH/ALL/NONE`）, `confirmed`（live モード時に true 必須）, `idempotency_key`（重複発注防止用の冪等性キー）, `strategy_name`（戦略名）。
 - live モード時、`confirmed: false` では発注されず `CONFIRMATION_REQUIRED` が返る。
 - paper モードでは `confirmed` は無視される。
 - `idempotency_key` を指定すると同一キーの重複発注が防止される（既存注文が返る）。
@@ -336,25 +348,14 @@ POST /api/paper/close-all-positions
 
 GET /api/pnl/today
 
-- 本日の実現損益、評価損益、損益合計、資産総額、取引数、勝率を返す。
+- 本日または指定日の実現損益、評価損益、損益合計、資産総額、取引数、勝率を返す。
 - **取引日は ET 4:00（プレマーケット開始）を区切りとする**（サマータイム自動判定）。
+- クエリ: `date`（YYYY-MM-DD, 省略時は本日）。
 - レスポンス: `date`, `realized_pl`, `unrealized_pl`, `total_pl`, `total_trades`, `winning_trades`, `total_assets`, `account_growth`（損益合計=資産総額-基準元本）, `realized_pl_account`（損益合計-評価損益）, `prev_day_assets`, `day_change`（資産総額の前日差）。
 - moomoo優先ルール:
   - `total_pl`: ポジション一覧の `today_pl_val` 合計（`qty=0` 行も含む）
   - `unrealized_pl`: ポジション一覧の `pl_val` 合計（`qty=0` 行も含む）
   - `realized_pl`: `total_pl - unrealized_pl`（推定実現損益）
-
-GET /api/pnl/history
-
-- 直近 n 日分の日次損益サマリを返す（デフォルト 30 日）。
-- クエリ: `days`（1-365）。
-- レスポンス: 上記 DailyPnl の配列。
-
-POST /api/pnl/rebuild-history
-
-- 保存済みの日次損益履歴を **moomoo 履歴注文（history_order_list）** を正として再集計し、`realized_pl`・`total_trades`・`winning_trades`・`total_pl` を更新する。
-- クエリ: `days`（1-3650, デフォルト30。直近から再集計する日数）。
-- レスポンス: `updated_days`, `from_date`, `to_date`, `message`。
 
 GET /api/pnl/summary
 

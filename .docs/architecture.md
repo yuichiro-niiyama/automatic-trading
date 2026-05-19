@@ -18,18 +18,38 @@ app/
 |---|---|---|
 | BrokerService | services/broker_service.py | moomoo/OpenD 接続、口座、注文、約定、ポジション同期 |
 | SignalService | services/signal_service.py | 6戦略（RSI/MACD/Squeeze Breakout/EMA Pullback/VWAP Reversion/ORB）の一次判定＋共通フィルタ＋同銘柄の信頼度スコア集約。SecondaryJudge で AI 二次判定差し替え可。共通フィルタ（volume_multiplier/max_atr_pct/trend_window）は戦略パラメータで上書き可 |
-| PaperTradingService | services/paper_trading_service.py | 模擬注文発行→バリデーション→約定シミュレーション |
-| RiskService | services/risk_service.py | 損切・利確・日次損失上限・緊急停止・ポジション数上限・資金配分 |
-| BotService | services/bot_service.py | 取引モード切替（paper/live）、Bot状態取得 |
-| PnlService | services/pnl_service.py | 損益集計（日次・銘柄別・戦略別） |
+| PaperTradingService | services/paper_trading_service.py | 模擬注文発行→バリデーション→約定シミュレーション。idempotency_key による重複発注防止 |
+| RiskService | services/risk_service.py | 損切・利確・日次損失上限・緊急停止・ポジション数上限・資金配分。緊急停止状態は bot_settings で管理 |
+| BotService | services/bot_service.py | 取引モード切替（paper/live）、Bot状態取得、設定更新 |
+| PnlService | services/pnl_service.py | 損益集計（日次・銘柄別・戦略別）。moomoo 履歴注文から実現損益を算出 |
 | BacktestService | services/backtest_service.py | バックテスト実行・比較 |
 | AuditService | services/audit_service.py | 操作監査ログ記録 |
 | NotificationService | services/notification_service.py | イベント通知（Console/Slack） |
 
 ## 稼働モード
 
-- **paper**: 模擬取引。内部約定シミュレーション。全注文・ポジションは内部管理。
+- **paper**: 模擬取引。moomoo OpenD SIMULATE 環境経由で注文執行。
 - **live**: 実売買。moomoo 経由で実際に発注。`confirmed: true` が必須。
+- 取引モードは `system_settings.trading_mode` で管理。env var より優先。
+
+## データストア
+
+- **PostgreSQL**: メインDB（SQLAlchemy + Alembic でスキーマ管理）
+- **SettingCache**: TTL 付きインメモリキャッシュ。bot_setting / system_setting / watchlist / strategy の読み取りを高速化
+
+## ER概要
+
+```
+system_settings (1) ─── 証券会社接続・取引モード
+bot_settings (1) ─── リスク設定・自動運転・緊急停止状態
+watchlist_items ───< 監視銘柄マスタ（戦略セットから参照）
+strategy_configs ───< 戦略マスタ（戦略セットから参照）
+strategy_sets ───< strategy_set_strategies >─── strategy_configs
+strategy_sets ───< strategy_set_symbols >─── watchlist_items
+orders ───< 注文ライフサイクル (PENDING→FILLED/CANCELED/REJECTED)
+paper_positions ───< 模擬ポジション (symbol + trading_mode で一意)
+audit_logs ───< 操作監査ログ
+```
 
 ## 共通フィルタ層
 
