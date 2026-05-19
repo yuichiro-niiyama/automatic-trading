@@ -447,7 +447,7 @@ class TradingLoop:
             has_short = pos is not None and pos.qty < 0
             long_ok = bot_setting is None or bot_setting.long_enabled
             short_ok = bot_setting is None or bot_setting.short_enabled
-            for st in enabled:
+            for st in strategies:
                 qty = st.parameters.get("qty", 10)
                 ktype = st.parameters.get("ktype", "K_5M")
                 strategy_type = st.strategy_type
