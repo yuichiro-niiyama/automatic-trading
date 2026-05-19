@@ -15,7 +15,13 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings
 from app.models.bot_setting import BotSetting
+from app.models.order import Order
+from app.models.paper_position import PaperPosition
+from app.models.strategy_config import StrategyConfig
+from app.models.system_setting import SystemSetting
+from app.models.user import User
 from app.models.watchlist_item import WatchlistItem
+from app.models.strategy_set import StrategySet, StrategySetStrategy, StrategySetSymbol
 from app.services.trading_loop import TradingLoop
 
 
@@ -29,6 +35,7 @@ def db_session() -> Session:
         connect_args={"check_same_thread": False},
     )
     BotSetting.__table__.create(bind=engine, checkfirst=True)
+    SystemSetting.__table__.create(bind=engine, checkfirst=True)
     WatchlistItem.__table__.create(bind=engine, checkfirst=True)
 
     session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()

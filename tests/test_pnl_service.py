@@ -11,6 +11,12 @@ from sqlalchemy.pool import StaticPool
 from app.core.config import Settings
 from app.models.bot_setting import BotSetting
 from app.models.order import Order
+from app.models.paper_position import PaperPosition
+from app.models.strategy_config import StrategyConfig
+from app.models.system_setting import SystemSetting
+from app.models.user import User
+from app.models.watchlist_item import WatchlistItem
+from app.models.strategy_set import StrategySet, StrategySetStrategy, StrategySetSymbol
 from app.services.pnl_service import PnlService
 
 @pytest.fixture
@@ -23,6 +29,7 @@ def db_session() -> Session:
         connect_args={"check_same_thread": False},
     )
     BotSetting.__table__.create(bind=engine, checkfirst=True)
+    SystemSetting.__table__.create(bind=engine, checkfirst=True)
     Order.__table__.create(bind=engine, checkfirst=True)
 
     session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
@@ -111,6 +118,8 @@ class TestPnlService:
             {"symbol": "US.AMD", "strategy_name": "unknown", "realized_pl": Decimal("100")},
             {"symbol": "US.AMD", "strategy_name": "unknown", "realized_pl": Decimal("-100")},
         ]
+        svc._fetch_account_snapshot = lambda: (None, None, None)  # type: ignore[method-assign]
+        svc._compute_unrealized_pl = lambda: Decimal("0")  # type: ignore[method-assign]
         summary = svc.get_summary(period="all")
 
         assert summary.total_trades == 2

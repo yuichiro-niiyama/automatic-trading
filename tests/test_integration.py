@@ -20,6 +20,7 @@ from app.main import app
 from app.models.bot_setting import BotSetting
 from app.models.order import Order
 from app.models.paper_position import PaperPosition
+from app.models.system_setting import SystemSetting
 from app.models.watchlist_item import WatchlistItem
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.services.notification_service import (
@@ -40,7 +41,7 @@ engine = create_engine(
 )
 TestingSessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 
-for table_cls in [WatchlistItem, Order, PaperPosition, BotSetting]:
+for table_cls in [WatchlistItem, Order, PaperPosition, BotSetting, SystemSetting]:
     table_cls.__table__.create(bind=engine, checkfirst=True)
 
 
@@ -61,7 +62,7 @@ def _clean_all() -> Generator[None, None, None]:
     """全テストテーブルをクリーンアップする。"""
     db = TestingSessionLocal()
     try:
-        for table_cls in [Order, PaperPosition, WatchlistItem, BotSetting]:
+        for table_cls in [Order, PaperPosition, WatchlistItem, BotSetting, SystemSetting]:
             db.execute(delete(table_cls))
         db.commit()
     finally:
@@ -77,19 +78,16 @@ class TestWatchlistLifecycle:
     """監視銘柄 CRUD の統合テスト。"""
 
     def test_watchlist_crud_lifecycle(self) -> None:
-        """監視銘柄の登録→一覧→更新→削除が正常に動作する。"""
+        """監視銘柄の登録→一覧→削除が正常に動作する。"""
         resp = client.post(
             "/api/watchlist/",
-            json={"symbol": "US.AAPL", "name": "Apple Inc.", "market": "US", "enabled": True},
+            json={"symbol": "US.AAPL", "name": "Apple Inc.", "market": "US"},
         )
         assert resp.status_code == 201
         item_id = resp.json()["id"]
 
         resp = client.get("/api/watchlist/")
         assert len(resp.json()) == 1
-
-        resp = client.patch(f"/api/watchlist/{item_id}", json={"enabled": False})
-        assert resp.json()["enabled"] is False
 
         resp = client.delete(f"/api/watchlist/{item_id}")
         assert resp.status_code == 204

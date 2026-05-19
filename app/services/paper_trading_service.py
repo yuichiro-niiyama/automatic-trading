@@ -148,7 +148,7 @@ class PaperTradingService:
             return self._build_rejected_response(request, "Failed to fetch current price.")
 
         # 3. リスクチェック（緊急停止・日次損失・ポジション数・資金配分）
-        investment_amount = Decimal(str(current_price)) * request.qty
+        investment_amount = Decimal(str(current_price)) * Decimal(str(request.qty))
         risk = self.risk_service.check_before_order(request.symbol, investment_amount)
         if not risk.passed:
             self.notification.notify(
@@ -214,7 +214,7 @@ class PaperTradingService:
         self.order_repo.create(order)
         self.audit.log("ORDER_CREATED", "order", str(order.id), {
             "symbol": order.symbol, "side": order.side, "order_type": order.order_type,
-            "qty": order.qty, "broker_order_id": broker_order_id, "trading_mode": trading_mode,
+            "qty": float(order.qty), "broker_order_id": broker_order_id, "trading_mode": trading_mode,
         })
 
         # 7. moomoo から注文ステータスを同期
@@ -391,7 +391,7 @@ class PaperTradingService:
 
         self.order_repo.cancel_order(order)
         self.audit.log("ORDER_CANCELED", "order", str(order.id), {
-            "symbol": order.symbol, "side": order.side, "qty": order.qty,
+            "symbol": order.symbol, "side": order.side, "qty": float(order.qty),
             "previous_status": previous_status, "broker_order_id": order.broker_order_id,
         })
         self.notification.notify(
@@ -1014,7 +1014,7 @@ class PaperTradingService:
             event_type = "ORDER_FILLED" if internal_status == "FILLED" else "ORDER_PARTIAL"
             self.audit.log(event_type, "order", str(order.id), {
                 "symbol": order.symbol, "side": order.side,
-                "filled_qty": order.filled_qty, "total_qty": order.qty, "fill_price": dealt_avg,
+                "filled_qty": float(order.filled_qty), "total_qty": float(order.qty), "fill_price": float(dealt_avg) if dealt_avg else None,
                 "broker_status": moomoo_status,
             })
             self.notification.notify(

@@ -233,14 +233,20 @@ def test_orb_breakout_inside_range_holds() -> None:
 
 
 def test_common_filter_rejects_low_volume() -> None:
-    """出来高が平均の 1.5 倍未満なら BUY を HOLD に降格させる。"""
+    """出来高が平均の 1.5 倍未満なら BUY を HOLD に降格させる。
+
+    最新完了済み足（[-2]）が低出来高の場合にフィルタが発動する。
+    volumes[-1] は現在進行中の未完了足のため判定対象から除外される。
+    """
     candles = [_mk(100.0 + i * 0.1, vol=1000) for i in range(30)]
-    candles[-1] = _mk(103.0, vol=500)  # 直近足が薄商い
+    # 最新完了済み足（[-2]）を薄商いに設定する
+    candles[-2] = _mk(102.9, vol=500)  # 直近完了足が薄商い
     primary = SignalResult(
         symbol="US.X", signal="BUY", strategy_name="test",
         score=0.8, message="raw buy",
     )
-    out = _apply_common_filters(primary, candles)
+    params = {"volume_multiplier": 1.0, "trend_window": 0, "max_atr_pct": 0}
+    out = _apply_common_filters(primary, candles, params)
     assert out.signal == "HOLD"
     assert "low volume" in out.message
 

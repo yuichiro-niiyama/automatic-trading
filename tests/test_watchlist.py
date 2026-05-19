@@ -57,18 +57,15 @@ def test_create_and_list_watchlist() -> None:
     """監視銘柄の登録と一覧取得ができることを確認。"""
     resp = client.post(
         "/api/watchlist/",
-        json={"symbol": "US.AAPL", "name": "Apple Inc.", "market": "US", "enabled": True},
+        json={"symbol": "US.AAPL", "name": "Apple Inc.", "market": "US"},
     )
     assert resp.status_code == 201
     data = resp.json()
     assert data["symbol"] == "US.AAPL"
-    assert data["enabled"] is True
+    assert data["market"] == "US"
 
     resp2 = client.get("/api/watchlist/")
     assert len(resp2.json()) == 1
-
-    resp3 = client.get("/api/watchlist/?enabled_only=true")
-    assert len(resp3.json()) == 1
 
 
 def test_create_duplicate_symbol_returns_409() -> None:
@@ -76,19 +73,6 @@ def test_create_duplicate_symbol_returns_409() -> None:
     client.post("/api/watchlist/", json={"symbol": "US.MSFT", "name": "Microsoft", "market": "US"})
     resp = client.post("/api/watchlist/", json={"symbol": "US.MSFT", "name": "Microsoft", "market": "US"})
     assert resp.status_code == 409
-
-
-def test_update_watchlist() -> None:
-    """監視銘柄の enabled フラグを更新できることを確認。"""
-    resp = client.post(
-        "/api/watchlist/",
-        json={"symbol": "US.GOOG", "name": "Alphabet", "market": "US", "enabled": True},
-    )
-    item_id = resp.json()["id"]
-
-    patch = client.patch(f"/api/watchlist/{item_id}", json={"enabled": False})
-    assert patch.status_code == 200
-    assert patch.json()["enabled"] is False
 
 
 def test_delete_watchlist() -> None:
@@ -108,8 +92,8 @@ def test_delete_watchlist() -> None:
     assert "US.TSLA" not in symbols
 
 
-def test_repository_get_enabled() -> None:
-    """有効な監視銘柄のみ取得できることを確認。"""
+def test_repository_get_all() -> None:
+    """全監視銘柄が取得できることを確認。"""
     db = next(override_get_db())
     try:
         repo = WatchlistRepository(db)
@@ -120,7 +104,6 @@ def test_repository_get_enabled() -> None:
 
         all_items = repo.get_all()
         assert len(all_items) == 2
-        assert enabled[0].symbol == "US.AMD"
     finally:
         db.close()
 

@@ -394,7 +394,8 @@ def test_broker_service_gets_market_snapshot() -> None:
 
 
 def test_broker_service_normalizes_nan_values() -> None:
-    service = BrokerService(Settings(_env_file=None))
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
 
     result = service._normalize_payload({"value": float("nan")})
 
@@ -422,6 +423,8 @@ def test_broker_service_gets_positions() -> None:
 
 def test_broker_service_returns_disconnect_message_on_positions() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+    market_data_cache.invalidate_prefix("broker:positions:")
+    market_data_cache.invalidate_prefix("broker:positions_non_empty:")
 
     result = _make_broker(settings, sdk=DisconnectedSdk).get_positions()  # type: ignore[arg-type]
 
@@ -465,6 +468,8 @@ def test_broker_service_caches_account_information_briefly() -> None:
 def test_broker_service_resolves_account_id_by_trading_env() -> None:
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
     market_data_cache.invalidate_prefix("broker:account_id:")
+    market_data_cache.invalidate_prefix("broker:positions:")
+    market_data_cache.invalidate_prefix("broker:positions_non_empty:")
     CaptureAccIdTradeContext.last_position_acc_id = None
 
     service = _make_broker(settings, sdk=CaptureAccIdSdk)  # type: ignore[arg-type]
@@ -709,7 +714,7 @@ def test_broker_service_uses_paper_specific_allowed_order_types() -> None:
     )
 
     service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
-    assert service._get_allowed_order_types() == ["NORMAL"]
+    assert service.profile.allowed_order_types == ["NORMAL"]
 
 
 def test_broker_service_uses_live_specific_allowed_order_types() -> None:
@@ -721,21 +726,21 @@ def test_broker_service_uses_live_specific_allowed_order_types() -> None:
     )
 
     service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
-    assert service._get_allowed_order_types() == ["NORMAL", "MARKET"]
+    assert service.profile.allowed_order_types == ["NORMAL", "MARKET"]
 
 
 def test_broker_service_normalizes_real_env_to_live() -> None:
     settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="real")
 
     service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
-    assert service.effective_trading_env == "live"
+    assert service.profile.trading_mode == "live"
 
 
 def test_broker_service_defaults_unknown_env_to_paper() -> None:
     settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="unknown")
 
     service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
-    assert service.effective_trading_env == "paper"
+    assert service.profile.trading_mode == "paper"
 
 
 # ------------------------------------------------------------------
@@ -864,8 +869,8 @@ class TestPlaceOrderSession:
         )
         sdk = PlaceOrderCaptureSdk
         svc = _make_broker(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
-        # effective_trading_env が "live" を返すことを確認
-        assert svc.effective_trading_env == "live"
+        # trading_mode が "live" を返すことを確認
+        assert svc.profile.trading_mode == "live"
 
 
 # ------------------------------------------------------------------
@@ -883,7 +888,7 @@ def test_broker_service_uses_paper_specific_security_firm() -> None:
     )
 
     service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
-    assert service._get_security_firm(DummySdk) == DummySdk.SecurityFirm.FUTUJP
+    assert service.profile.security_firm == DummySdk.SecurityFirm.FUTUJP
 
 
 def test_broker_service_uses_live_specific_security_firm() -> None:
@@ -896,7 +901,7 @@ def test_broker_service_uses_live_specific_security_firm() -> None:
     )
 
     service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
-    assert service._get_security_firm(DummySdk) == DummySdk.SecurityFirm.FUTUJP
+    assert service.profile.security_firm == DummySdk.SecurityFirm.FUTUJP
 
 
 def test_broker_service_falls_back_to_base_security_firm() -> None:
@@ -910,7 +915,7 @@ def test_broker_service_falls_back_to_base_security_firm() -> None:
     )
 
     service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
-    assert service._get_security_firm(DummySdk) == DummySdk.SecurityFirm.FUTUINC
+    assert service.profile.security_firm == DummySdk.SecurityFirm.FUTUINC
 
 
 # ------------------------------------------------------------------
@@ -927,7 +932,7 @@ def test_broker_service_currency_auto_detects_jpy_for_futujp() -> None:
     )
 
     service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
-    assert service._get_currency(DummySdk) == DummySdk.Currency.JPY
+    assert service.profile.currency == DummySdk.Currency.JPY
 
 
 def test_broker_service_currency_auto_detects_usd_for_futuinc() -> None:
@@ -939,7 +944,7 @@ def test_broker_service_currency_auto_detects_usd_for_futuinc() -> None:
     )
 
     service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
-    assert service._get_currency(DummySdk) == DummySdk.Currency.USD
+    assert service.profile.currency == DummySdk.Currency.USD
 
 
 def test_broker_service_currency_env_override_takes_priority() -> None:
@@ -952,7 +957,7 @@ def test_broker_service_currency_env_override_takes_priority() -> None:
     )
 
     service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
-    assert service._get_currency(DummySdk) == DummySdk.Currency.HKD
+    assert service.profile.currency == DummySdk.Currency.HKD
 
 
 def test_broker_service_currency_paper_env_override() -> None:
@@ -965,7 +970,7 @@ def test_broker_service_currency_paper_env_override() -> None:
     )
 
     service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
-    assert service._get_currency(DummySdk) == DummySdk.Currency.JPY
+    assert service.profile.currency == DummySdk.Currency.JPY
 
 
 # ------------------------------------------------------------------
@@ -974,7 +979,7 @@ def test_broker_service_currency_paper_env_override() -> None:
 
 
 def test_sort_accounts_prioritizes_market_matching_margin() -> None:
-    """市場権限ありの MARGIN が最優先になる。"""
+    """市場権限ありの CASH が最優先になる（CASH > MARGIN の順）。"""
     settings = Settings(_env_file=None, MOOMOO_MARKET="US")
     service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
 
@@ -984,10 +989,10 @@ def test_sort_accounts_prioritizes_market_matching_margin() -> None:
         {"acc_id": 3, "trd_env": "REAL", "acc_type": "CASH", "trdmarket_auth": ["JP"]},
     ]
     sorted_accs = service._sort_accounts_by_priority(accounts, "US")
-    # MARGIN + US market が先頭
-    assert sorted_accs[0]["acc_id"] == 2
-    # CASH + US market が2番目
-    assert sorted_accs[1]["acc_id"] == 1
+    # CASH + US market が先頭（CASH 優先）
+    assert sorted_accs[0]["acc_id"] == 1
+    # MARGIN + US market が2番目
+    assert sorted_accs[1]["acc_id"] == 2
     # 市場不一致が最後
     assert sorted_accs[2]["acc_id"] == 3
 
@@ -1072,7 +1077,7 @@ def test_get_account_information_stops_at_first_funded_account() -> None:
     service = _make_broker(settings, sdk=MultiAccountSdk)  # type: ignore[arg-type]
     service.get_account_information()
 
-    # MARGIN(100) → CASH(200) の順で呼ばれ、CASHで資金発見 → 停止
+    # CASH(200) が優先され、資金発見 → 停止（MARGIN(100) は照会されない）
     acc_ids = [c["acc_id"] for c in MultiAccountTradeContext.accinfo_calls]
-    assert acc_ids == [100, 200]
-    assert len(MultiAccountTradeContext.accinfo_calls) == 2
+    assert acc_ids == [200]
+    assert len(MultiAccountTradeContext.accinfo_calls) == 1

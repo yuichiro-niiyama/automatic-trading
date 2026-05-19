@@ -14,10 +14,17 @@ from app.models.audit_log import AuditLog
 from app.models.base import Base
 from app.models.bot_setting import BotSetting
 from app.models.order import Order
+from app.models.paper_position import PaperPosition
+from app.models.strategy_config import StrategyConfig
+from app.models.system_setting import SystemSetting
+from app.models.user import User
+from app.models.watchlist_item import WatchlistItem
+from app.models.strategy_set import StrategySet, StrategySetStrategy, StrategySetSymbol
 from app.schemas.bot import BotModeUpdateRequest, BotSettingsUpdateRequest
 from app.schemas.order import PaperOrderRequest
 from app.models.order import Order
 from app.repositories.order_repository import OrderRepository
+from app.repositories.system_setting_repository import SystemSettingRepository
 from app.services.bot_service import BotService
 from app.services.paper_trading_service import PaperTradingService
 from app.services.risk_service import RiskService
@@ -33,6 +40,7 @@ def db_session() -> Session:
         connect_args={"check_same_thread": False},
     )
     BotSetting.__table__.create(bind=engine, checkfirst=True)
+    SystemSetting.__table__.create(bind=engine, checkfirst=True)
     Order.__table__.create(bind=engine, checkfirst=True)
     AuditLog.__table__.create(bind=engine, checkfirst=True)
 
@@ -178,8 +186,9 @@ class TestConfirmationFlow:
 
     def test_live_mode_order_without_confirmation(self, db_session: Session, settings: Settings) -> None:
         """live モードで confirmed=false の注文は確認待ちが返る。"""
-        bs = _seed_defaults(db_session)
-        bs.trading_mode = "live"
+        _seed_defaults(db_session)
+        ss = SystemSettingRepository(db_session).get_latest()
+        ss.trading_mode = "live"
         db_session.commit()
 
         req = PaperOrderRequest(symbol="US.AAPL", side="BUY", order_type="MARKET", qty=10, confirmed=False)
@@ -191,8 +200,9 @@ class TestConfirmationFlow:
     @pytest.mark.skip(reason="BrokerService のモックが必要（OpenD 接続に依存するため）")
     def test_live_mode_order_with_confirmation_proceeds(self, db_session: Session, settings: Settings) -> None:
         """live モードで confirmed=true の注文は確認待ちにならず、価格取得以降のフローに進む。"""
-        bs = _seed_defaults(db_session)
-        bs.trading_mode = "live"
+        _seed_defaults(db_session)
+        ss = SystemSettingRepository(db_session).get_latest()
+        ss.trading_mode = "live"
         db_session.commit()
 
         req = PaperOrderRequest(symbol="US.AAPL", side="BUY", order_type="MARKET", qty=10, confirmed=True)
@@ -206,6 +216,7 @@ class TestConfirmationFlow:
         _seed_defaults(db_session)
         svc = PaperTradingService(db_session, settings)
         svc._fetch_prices = lambda _symbol: (0.0, None, None)  # type: ignore[method-assign]
+        svc._fetch_available_cash = lambda: 0.0  # type: ignore[method-assign]
         before_count = db_session.query(Order).count()
 
         req = PaperOrderRequest(symbol="US.AAPL", side="BUY", order_type="MARKET", qty=10)

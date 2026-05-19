@@ -14,7 +14,13 @@ from app.models.audit_log import AuditLog
 from app.models.bot_setting import BotSetting
 from app.models.order import Order
 from app.models.paper_position import PaperPosition
-from app.services.risk_service import RiskService
+from app.models.strategy_config import StrategyConfig
+from app.models.system_setting import SystemSetting
+from app.models.user import User
+from app.models.watchlist_item import WatchlistItem
+from app.models.strategy_set import StrategySet, StrategySetStrategy, StrategySetSymbol
+from app.repositories.system_setting_repository import SystemSettingRepository
+from app.services.risk_service import RiskService, RuntimeRiskSnapshot
 
 
 @pytest.fixture
@@ -28,6 +34,7 @@ def db_session() -> Session:
     )
     # 必要なテーブルのみ作成
     BotSetting.__table__.create(bind=engine, checkfirst=True)
+    SystemSetting.__table__.create(bind=engine, checkfirst=True)
     PaperPosition.__table__.create(bind=engine, checkfirst=True)
     Order.__table__.create(bind=engine, checkfirst=True)
     AuditLog.__table__.create(bind=engine, checkfirst=True)
@@ -42,12 +49,16 @@ def settings() -> Settings:
     return Settings()
 
 
+def _dummy_broker() -> "DummyBrokerServiceForRisk":
+    return DummyBrokerServiceForRisk()
+
+
 class TestRiskService:
     """RiskService のテスト。"""
 
     def test_emergency_stop_activate_deactivate(self, db_session: Session, settings: Settings) -> None:
         """緊急停止の有効化と解除。"""
-        svc = RiskService(db_session, settings)
+        svc = RiskService(db_session, settings, broker=_dummy_broker())
 
         result = svc.activate_emergency_stop("test stop")
         assert result.activated is True
@@ -59,7 +70,7 @@ class TestRiskService:
 
     def test_emergency_stop_double_activate(self, db_session: Session, settings: Settings) -> None:
         """二重の緊急停止有効化は拒否される。"""
-        svc = RiskService(db_session, settings)
+        svc = RiskService(db_session, settings, broker=_dummy_broker())
         svc.activate_emergency_stop("first")
         result = svc.activate_emergency_stop("second")
         assert result.activated is False
@@ -67,7 +78,7 @@ class TestRiskService:
 
     def test_check_before_order_blocks_on_emergency_stop(self, db_session: Session, settings: Settings) -> None:
         """緊急停止中は注文前チェックが失敗する。"""
-        svc = RiskService(db_session, settings)
+        svc = RiskService(db_session, settings, broker=_dummy_broker())
         svc.activate_emergency_stop("test")
 
         result = svc.check_before_order()
@@ -93,14 +104,14 @@ class TestRiskService:
         db_session.add(order)
         db_session.commit()
 
-        svc = RiskService(db_session, settings)
+        svc = RiskService(db_session, settings, broker=_dummy_broker())
         result = svc.check_before_order()
         assert result.passed is False
         assert "loss limit exceeded" in result.message.lower()
 
     def test_check_before_order_passes_normally(self, db_session: Session, settings: Settings) -> None:
         """通常時は注文前チェックが通過する。"""
-        svc = RiskService(db_session, settings)
+        svc = RiskService(db_session, settings, broker=_dummy_broker())
         result = svc.check_before_order()
         assert result.passed is True
 
@@ -126,7 +137,7 @@ class TestRiskService:
 
     def test_evaluate_positions_no_positions(self, db_session: Session, settings: Settings) -> None:
         """ポジションなしでもエラーにならない。"""
-        svc = RiskService(db_session, settings)
+        svc = RiskService(db_session, settings, broker=_dummy_broker())
         result = svc.evaluate_positions()
         assert len(result.stop_loss_hits) == 0
         assert len(result.take_profit_hits) == 0
@@ -144,7 +155,7 @@ class TestRiskService:
         ))
         db_session.commit()
 
-        svc = RiskService(db_session, settings)
+        svc = RiskService(db_session, settings, broker=_dummy_broker())
         assert svc._has_pending_close("US.AMD") is False
 
     def test_has_pending_close_detects_risk_close_orders(self, db_session: Session, settings: Settings) -> None:
@@ -160,7 +171,7 @@ class TestRiskService:
         ))
         db_session.commit()
 
-        svc = RiskService(db_session, settings)
+        svc = RiskService(db_session, settings, broker=_dummy_broker())
         assert svc._has_pending_close("US.AMD") is True
 
 
@@ -181,7 +192,7 @@ class TestPositionLimit:
         db_session.add(bs)
         db_session.commit()
 
-        svc = RiskService(db_session, settings)
+        svc = RiskService(db_session, settings, broker=_dummy_broker())
         result = svc.check_before_order("US.AAPL", Decimal("1000"))
         assert result.passed is True
 
@@ -197,7 +208,11 @@ class TestPositionLimit:
         db_session.add(PaperPosition(symbol="US.MSFT", qty=5, avg_cost_price=Decimal("300")))
         db_session.commit()
 
-        svc = RiskService(db_session, settings)
+        snapshot = RuntimeRiskSnapshot(broker_positions=[
+            {"code": "US.AAPL", "qty": 10, "cost_price": 100.0, "nominal_price": 100.0, "position_id": "p1"},
+            {"code": "US.MSFT", "qty": 5, "cost_price": 300.0, "nominal_price": 300.0, "position_id": "p2"},
+        ])
+        svc = RiskService(db_session, settings, broker=_dummy_broker(), runtime_snapshot=snapshot)
         result = svc.check_before_order("US.TSLA", Decimal("1000"))
         assert result.passed is False
         assert "position limit" in result.message.lower()
@@ -210,7 +225,7 @@ class TestPositionLimit:
         db_session.add(PaperPosition(symbol="US.MSFT", qty=5, avg_cost_price=Decimal("300")))
         db_session.commit()
 
-        svc = RiskService(db_session, settings)
+        svc = RiskService(db_session, settings, broker=_dummy_broker())
         # 既存の AAPL への追加は許可
         result = svc.check_before_order("US.AAPL", Decimal("500"))
         assert result.passed is True
@@ -222,7 +237,10 @@ class TestPositionLimit:
         db_session.add(PaperPosition(symbol="US.AAPL", qty=10, avg_cost_price=Decimal("100")))
         db_session.commit()
 
-        svc = RiskService(db_session, settings)
+        snapshot = RuntimeRiskSnapshot(broker_positions=[
+            {"code": "US.AAPL", "qty": 10, "cost_price": 100.0, "nominal_price": 100.0, "position_id": "p1"},
+        ])
+        svc = RiskService(db_session, settings, broker=_dummy_broker(), runtime_snapshot=snapshot)
         result = svc.check_before_order("US.GOOG", Decimal("500"))
         assert result.passed is False
 
@@ -234,7 +252,7 @@ class TestPositionLimit:
         db_session.add(PaperPosition(symbol="US.AAPL", qty=0, avg_cost_price=Decimal("0")))
         db_session.commit()
 
-        svc = RiskService(db_session, settings)
+        svc = RiskService(db_session, settings, broker=_dummy_broker())
         result = svc.check_before_order("US.GOOG", Decimal("500"))
         assert result.passed is True
 
@@ -256,7 +274,7 @@ class TestCapitalAllocation:
         db_session.add(bs)
         db_session.commit()
 
-        svc = RiskService(db_session, settings)
+        svc = RiskService(db_session, settings, broker=_dummy_broker())
         result = svc.check_before_order("US.AAPL", Decimal("0"))
         assert result.passed is True
 
@@ -269,7 +287,7 @@ class TestCapitalAllocation:
         db_session.add(bs)
         db_session.commit()
 
-        svc = RiskService(db_session, settings)
+        svc = RiskService(db_session, settings, broker=_dummy_broker())
         result = svc.check_before_order("US.AAPL", Decimal("5000"))
         assert result.passed is True
 
@@ -290,9 +308,16 @@ class DummyBrokerServiceForRisk:
     def get_current_prices(self, symbols: list[str]) -> dict[str, float]:
         return {s: 90.0 for s in symbols}  # 損切ラインを超える価格
 
-    def place_order(self, symbol: str, side: str, order_type: str, qty: int, price: float | None = None) -> dict:
+    def get_positions(self):
+        from app.schemas.broker import BrokerPositionsResponse
+        return BrokerPositionsResponse(
+            status="ok", trading_env="paper", market="US",
+            positions=[], message="",
+        )
+
+    def place_order(self, symbol: str, side: str, order_type: str, qty: int, price: float | None = None, session: str | None = None, **kwargs: object) -> dict:
         self.place_order_calls.append({
-            "symbol": symbol, "side": side, "order_type": order_type, "qty": qty, "price": price,
+            "symbol": symbol, "side": side, "order_type": order_type, "qty": qty, "price": price, "session": session,
         })
         return {"status": "ok", "broker_order_id": "dummy-order-id"}
 
@@ -321,14 +346,16 @@ class TestCreateCloseOrder:
         db_session.add(bs)
         pos = PaperPosition(
             symbol="US.AAPL", qty=10, avg_cost_price=Decimal("100.0"),
-            trading_mode=bs.trading_mode,
+            trading_mode="paper",
         )
         db_session.add(pos)
         db_session.commit()
 
-        svc = RiskService(db_session, Settings(_env_file=None))
         dummy = DummyBrokerServiceForRisk()
-        svc.broker = dummy  # type: ignore[assignment]
+        snapshot = RuntimeRiskSnapshot(broker_positions=[
+            {"code": "US.AAPL", "qty": 10, "cost_price": 100.0, "nominal_price": 90.0, "position_id": "p1"},
+        ])
+        svc = RiskService(db_session, Settings(_env_file=None), broker=dummy, runtime_snapshot=snapshot)
 
         result = svc.evaluate_positions()
         assert len(result.stop_loss_hits) == 1  # 90.0 は -10% → 損切ライン -5% 超え
@@ -346,15 +373,16 @@ class TestCreateCloseOrder:
         db_session.add(bs)
         pos = PaperPosition(
             symbol="US.AAPL", qty=-10, avg_cost_price=Decimal("100.0"),
-            trading_mode=bs.trading_mode,
+            trading_mode="paper",
         )
         db_session.add(pos)
         db_session.commit()
 
-        svc = RiskService(db_session, Settings(_env_file=None))
         dummy = DummyBrokerServiceForRisk()
-        dummy.get_current_prices = lambda symbols: {s: 110.0 for s in symbols}  # 空売りに不利な価格
-        svc.broker = dummy  # type: ignore[assignment]
+        snapshot = RuntimeRiskSnapshot(broker_positions=[
+            {"code": "US.AAPL", "qty": -10, "cost_price": 100.0, "nominal_price": 110.0, "position_id": "p1"},
+        ])
+        svc = RiskService(db_session, Settings(_env_file=None), broker=dummy, runtime_snapshot=snapshot)
 
         result = svc.evaluate_positions()
         assert len(result.stop_loss_hits) == 1  # 110.0 は空売りにとって -10% → 損切ライン -5% 超え
@@ -362,19 +390,20 @@ class TestCreateCloseOrder:
         assert dummy.place_order_calls[0]["side"] == "BUY"
         assert dummy.place_order_calls[0]["qty"] == 10
 
-    def test_trading_mode_read_from_bot_setting(self, db_session: Session) -> None:
-        """RiskService の trading_mode は BotSetting から読み取られる。"""
+    def test_trading_mode_read_from_system_setting(self, db_session: Session) -> None:
+        """RiskService の trading_mode は SystemSetting から読み取られる。"""
         bs = BotSetting(
             max_daily_loss=Decimal("0"),
-            trading_mode="live",
         )
         db_session.add(bs)
         db_session.commit()
+        # system_settings に trading_mode=live を設定
+        ss = SystemSettingRepository(db_session).get_latest()
+        ss.trading_mode = "live"
+        db_session.commit()
 
-        svc = RiskService(db_session, Settings(_env_file=None))
+        svc = RiskService(db_session, Settings(_env_file=None), broker=_dummy_broker())
         assert svc.trading_mode == "live"
-        # BrokerService にも trading_mode が伝播している
-        assert svc.broker._trading_mode == "live"  # type: ignore[attr-defined]
 
     def test_recycle_pending_close_order_on_session_change(
         self,
@@ -383,7 +412,7 @@ class TestCreateCloseOrder:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """ETH向けの未約定リスク注文は RTH 切替時に取消される。"""
-        db_session.add(BotSetting(max_daily_loss=Decimal("0"), trading_mode="paper"))
+        db_session.add(BotSetting(max_daily_loss=Decimal("0")))
         db_session.add(Order(
             symbol="US.AMD",
             side="BUY",
@@ -397,9 +426,8 @@ class TestCreateCloseOrder:
         ))
         db_session.commit()
 
-        svc = RiskService(db_session, settings)
         dummy = DummyBrokerServiceForRisk()
-        svc.broker = dummy  # type: ignore[assignment]
+        svc = RiskService(db_session, settings, broker=dummy)
         monkeypatch.setattr(RiskService, "_is_eth_session_now", staticmethod(lambda: False))
 
         svc._recycle_pending_close_order("US.AMD", current_price=418.5)
