@@ -13,8 +13,8 @@ from app.models.base import Base
 class SystemSetting(Base):
     """システム設定テーブル。証券会社接続、取引市場、通貨、許可注文種別を管理する。
 
-    bot_settings と分離され、絶対に変更されないわけではないが変更頻度の低い
-    インフラ/接続系の設定を集約する。デフォルトは .env にフォールバック。
+    bot_settings と分離され、    絶対に変更されないわけではないが変更頻度の低い
+    インフラ/接続系の設定を集約する。未設定時はコード内デフォルトにフォールバック。
     """
 
     __tablename__ = "system_settings"

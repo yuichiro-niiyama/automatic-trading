@@ -1,19 +1,23 @@
+from types import SimpleNamespace
+
 from app.core.config import Settings
 from app.services.cache_service import market_data_cache
 from app.services.broker_service import BrokerService
 from app.services.moomoo_client import MoomooClient
 
 # Helper to create a BrokerService with mock SDK for tests
-def _make_broker(settings, sdk=None, trading_mode=None):
+def _make_broker(settings, sdk=None, trading_mode=None, db_system=None):
     client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port, sdk=sdk)
-    # Override settings if trading_mode specified
-    if trading_mode:
-        orig = settings.moomoo_trading_env
-        object.__setattr__(settings, 'moomoo_trading_env', trading_mode)
+    if db_system is None and trading_mode:
+        db_system = SimpleNamespace(
+            trading_mode=trading_mode,
+            security_firm="",
+            market="",
+            currency="",
+            allowed_order_types="",
+        )
     from app.services.trading_profile import TradingProfile
-    profile = TradingProfile.create(client, settings)
-    if trading_mode:
-        object.__setattr__(settings, 'moomoo_trading_env', orig)
+    profile = TradingProfile.create(client, settings, db_system=db_system)
     return BrokerService(client, profile)
 
 
@@ -36,8 +40,6 @@ def test_broker_service_returns_ok_when_opend_is_reachable(monkeypatch) -> None:
         _env_file=None,
         MOOMOO_OPEND_HOST="127.0.0.1",
         MOOMOO_OPEND_PORT=11111,
-        MOOMOO_TRADING_ENV="paper",
-        MOOMOO_MARKET="US",
     )
     result = _make_broker(settings).check_opend_status()
 
@@ -479,8 +481,8 @@ def test_broker_service_resolves_account_id_by_trading_env() -> None:
 
 
 def test_broker_service_detects_us_margin_paper_eth_support() -> None:
-    settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="paper")
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    settings = Settings(_env_file=None)
+    service = _make_broker(settings, sdk=DummySdk, trading_mode="paper")  # type: ignore[arg-type]
 
     supported = service.supports_us_margin_paper_eth(
         accounts=[
@@ -491,8 +493,8 @@ def test_broker_service_detects_us_margin_paper_eth_support() -> None:
 
 
 def test_broker_service_detects_no_eth_support_on_normal_paper_account() -> None:
-    settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="paper")
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    settings = Settings(_env_file=None)
+    service = _make_broker(settings, sdk=DummySdk, trading_mode="paper")  # type: ignore[arg-type]
 
     supported = service.supports_us_margin_paper_eth(
         accounts=[
@@ -564,15 +566,16 @@ def test_broker_service_gets_permissions_summary() -> None:
 
 
 def test_broker_service_gets_capabilities_summary() -> None:
-    settings = Settings(
-        _env_file=None,
-        MOOMOO_OPEND_HOST="127.0.0.1",
-        MOOMOO_OPEND_PORT=11111,
-        MOOMOO_MARKET="US",
-        MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+    db_system = SimpleNamespace(
+        trading_mode="paper",
+        security_firm="",
+        market="US",
+        currency="",
+        allowed_order_types="NORMAL",
     )
 
-    result = _make_broker(settings, sdk=DummySdk).get_capabilities(  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk, db_system=db_system).get_capabilities(  # type: ignore[arg-type]
         symbol="US.AAPL",
         price=250.0,
     )
@@ -587,15 +590,16 @@ def test_broker_service_gets_capabilities_summary() -> None:
 
 
 def test_broker_service_capabilities_reports_unsupported_market() -> None:
-    settings = Settings(
-        _env_file=None,
-        MOOMOO_OPEND_HOST="127.0.0.1",
-        MOOMOO_OPEND_PORT=11111,
-        MOOMOO_MARKET="HK",
-        MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+    db_system = SimpleNamespace(
+        trading_mode="paper",
+        security_firm="",
+        market="HK",
+        currency="",
+        allowed_order_types="NORMAL",
     )
 
-    result = _make_broker(settings, sdk=DummySdk).get_capabilities(  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk, db_system=db_system).get_capabilities(  # type: ignore[arg-type]
         symbol="US.AAPL",
         price=250.0,
     )
@@ -669,14 +673,16 @@ def test_broker_service_checks_order_types() -> None:
 
 
 def test_broker_service_rejects_disallowed_order_type_by_config() -> None:
-    settings = Settings(
-        _env_file=None,
-        MOOMOO_OPEND_HOST="127.0.0.1",
-        MOOMOO_OPEND_PORT=11111,
-        MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+    db_system = SimpleNamespace(
+        trading_mode="paper",
+        security_firm="",
+        market="",
+        currency="",
+        allowed_order_types="NORMAL",
     )
 
-    result = _make_broker(settings, sdk=DummySdk).get_trading_info(  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk, db_system=db_system).get_trading_info(  # type: ignore[arg-type]
         symbol="US.AAPL",
         order_type="MARKET",
         price=250.0,
@@ -687,14 +693,16 @@ def test_broker_service_rejects_disallowed_order_type_by_config() -> None:
 
 
 def test_broker_service_order_types_default_uses_allowed_list() -> None:
-    settings = Settings(
-        _env_file=None,
-        MOOMOO_OPEND_HOST="127.0.0.1",
-        MOOMOO_OPEND_PORT=11111,
-        MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
+    settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
+    db_system = SimpleNamespace(
+        trading_mode="paper",
+        security_firm="",
+        market="",
+        currency="",
+        allowed_order_types="NORMAL",
     )
 
-    result = _make_broker(settings, sdk=DummySdk).check_order_types(  # type: ignore[arg-type]
+    result = _make_broker(settings, sdk=DummySdk, db_system=db_system).check_order_types(  # type: ignore[arg-type]
         symbol="US.AAPL",
         price=250.0,
     )
@@ -706,40 +714,58 @@ def test_broker_service_order_types_default_uses_allowed_list() -> None:
 
 
 def test_broker_service_uses_paper_specific_allowed_order_types() -> None:
-    settings = Settings(
-        _env_file=None,
-        MOOMOO_TRADING_ENV="paper",
-        MOOMOO_ALLOWED_ORDER_TYPES="NORMAL,MARKET",
-        MOOMOO_ALLOWED_ORDER_TYPES_PAPER="NORMAL",
+    settings = Settings(_env_file=None)
+    db_system = SimpleNamespace(
+        trading_mode="paper",
+        security_firm="",
+        market="",
+        currency="",
+        allowed_order_types="NORMAL",
     )
 
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk, db_system=db_system)  # type: ignore[arg-type]
     assert service.profile.allowed_order_types == ["NORMAL"]
 
 
 def test_broker_service_uses_live_specific_allowed_order_types() -> None:
-    settings = Settings(
-        _env_file=None,
-        MOOMOO_TRADING_ENV="live",
-        MOOMOO_ALLOWED_ORDER_TYPES="NORMAL",
-        MOOMOO_ALLOWED_ORDER_TYPES_LIVE="NORMAL,MARKET",
+    settings = Settings(_env_file=None)
+    db_system = SimpleNamespace(
+        trading_mode="live",
+        security_firm="",
+        market="",
+        currency="",
+        allowed_order_types="NORMAL,MARKET",
     )
 
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk, db_system=db_system)  # type: ignore[arg-type]
     assert service.profile.allowed_order_types == ["NORMAL", "MARKET"]
 
 
 def test_broker_service_normalizes_real_env_to_live() -> None:
-    settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="real")
+    settings = Settings(_env_file=None)
+    db_system = SimpleNamespace(
+        trading_mode="real",
+        security_firm="",
+        market="",
+        currency="",
+        allowed_order_types="",
+    )
 
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk, db_system=db_system)  # type: ignore[arg-type]
     assert service.profile.trading_mode == "live"
 
 
 def test_broker_service_defaults_unknown_env_to_paper() -> None:
-    settings = Settings(_env_file=None, MOOMOO_TRADING_ENV="unknown")
+    settings = Settings(_env_file=None)
+    db_system = SimpleNamespace(
+        trading_mode="unknown",
+        security_firm="",
+        market="",
+        currency="",
+        allowed_order_types="",
+    )
 
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk, db_system=db_system)  # type: ignore[arg-type]
     assert service.profile.trading_mode == "paper"
 
 
@@ -785,7 +811,6 @@ class TestPlaceOrderSession:
             _env_file=None,
             MOOMOO_OPEND_HOST="127.0.0.1",
             MOOMOO_OPEND_PORT=11111,
-            MOOMOO_TRADING_ENV="paper",
         )
         sdk = PlaceOrderCaptureSdk
         svc = _make_broker(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
@@ -803,7 +828,6 @@ class TestPlaceOrderSession:
             _env_file=None,
             MOOMOO_OPEND_HOST="127.0.0.1",
             MOOMOO_OPEND_PORT=11111,
-            MOOMOO_TRADING_ENV="paper",
         )
         sdk = PlaceOrderCaptureSdk
         svc = _make_broker(settings, sdk=sdk, trading_mode="paper")  # type: ignore[arg-type]
@@ -820,7 +844,6 @@ class TestPlaceOrderSession:
             _env_file=None,
             MOOMOO_OPEND_HOST="127.0.0.1",
             MOOMOO_OPEND_PORT=11111,
-            MOOMOO_TRADING_ENV="paper",
         )
         sdk = PlaceOrderCaptureSdk
         svc = _make_broker(settings, sdk=sdk, trading_mode="paper")  # type: ignore[arg-type]
@@ -837,7 +860,6 @@ class TestPlaceOrderSession:
             _env_file=None,
             MOOMOO_OPEND_HOST="127.0.0.1",
             MOOMOO_OPEND_PORT=11111,
-            MOOMOO_TRADING_ENV="paper",
         )
         sdk = PlaceOrderCaptureSdk
         svc = _make_broker(settings, sdk=sdk)  # type: ignore[arg-type]
@@ -851,7 +873,6 @@ class TestPlaceOrderSession:
             _env_file=None,
             MOOMOO_OPEND_HOST="127.0.0.1",
             MOOMOO_OPEND_PORT=11111,
-            MOOMOO_TRADING_ENV="paper",
         )
         sdk = PlaceOrderCaptureSdk
         svc = _make_broker(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
@@ -859,13 +880,12 @@ class TestPlaceOrderSession:
         calls = PlaceOrderCaptureTradeContext.captured_calls
         assert calls[0]["trd_env"] == sdk.TrdEnv.REAL
 
-    def test_trading_mode_overrides_env_var(self) -> None:
-        """trading_mode パラメータが env var より優先される。"""
+    def test_trading_mode_from_db_system(self) -> None:
+        """trading_mode は DB(system_settings) から解決される。"""
         settings = Settings(
             _env_file=None,
             MOOMOO_OPEND_HOST="127.0.0.1",
             MOOMOO_OPEND_PORT=11111,
-            MOOMOO_TRADING_ENV="paper",
         )
         sdk = PlaceOrderCaptureSdk
         svc = _make_broker(settings, sdk=sdk, trading_mode="live")  # type: ignore[arg-type]
@@ -879,43 +899,44 @@ class TestPlaceOrderSession:
 
 
 def test_broker_service_uses_paper_specific_security_firm() -> None:
-    """paper モードで MOOMOO_SECURITY_FIRM_PAPER が使用される。"""
-    settings = Settings(
-        _env_file=None,
-        MOOMOO_TRADING_ENV="paper",
-        MOOMOO_SECURITY_FIRM="FUTUINC",
-        MOOMOO_SECURITY_FIRM_PAPER="FUTUJP",
+    """paper モードで DB の security_firm が使用される。"""
+    settings = Settings(_env_file=None)
+    db_system = SimpleNamespace(
+        trading_mode="paper",
+        security_firm="FUTUJP",
+        market="",
+        currency="",
+        allowed_order_types="",
     )
 
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk, db_system=db_system)  # type: ignore[arg-type]
     assert service.profile.security_firm == DummySdk.SecurityFirm.FUTUJP
 
 
 def test_broker_service_uses_live_specific_security_firm() -> None:
-    """live モードで MOOMOO_SECURITY_FIRM_LIVE が使用される。"""
-    settings = Settings(
-        _env_file=None,
-        MOOMOO_TRADING_ENV="live",
-        MOOMOO_SECURITY_FIRM="FUTUINC",
-        MOOMOO_SECURITY_FIRM_LIVE="FUTUJP",
+    """live モードで DB の security_firm が使用される。"""
+    settings = Settings(_env_file=None)
+    db_system = SimpleNamespace(
+        trading_mode="live",
+        security_firm="FUTUJP",
+        market="",
+        currency="",
+        allowed_order_types="",
     )
 
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk, db_system=db_system)  # type: ignore[arg-type]
     assert service.profile.security_firm == DummySdk.SecurityFirm.FUTUJP
 
 
-def test_broker_service_falls_back_to_base_security_firm() -> None:
-    """環境別上書きが空の場合は MOOMOO_SECURITY_FIRM が使われる。"""
-    settings = Settings(
-        _env_file=None,
-        MOOMOO_TRADING_ENV="live",
-        MOOMOO_SECURITY_FIRM="FUTUINC",
-        MOOMOO_SECURITY_FIRM_LIVE="",
-        MOOMOO_SECURITY_FIRM_PAPER="",
-    )
+def test_broker_service_falls_back_to_default_security_firm() -> None:
+    """DB 未設定時はモード別デフォルト security_firm が使われる。"""
+    settings = Settings(_env_file=None)
 
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
-    assert service.profile.security_firm == DummySdk.SecurityFirm.FUTUINC
+    live_service = _make_broker(settings, sdk=DummySdk, trading_mode="live")  # type: ignore[arg-type]
+    assert live_service.profile.security_firm == DummySdk.SecurityFirm.FUTUJP
+
+    paper_service = _make_broker(settings, sdk=DummySdk, trading_mode="paper")  # type: ignore[arg-type]
+    assert paper_service.profile.security_firm == DummySdk.SecurityFirm.FUTUINC
 
 
 # ------------------------------------------------------------------
@@ -925,51 +946,61 @@ def test_broker_service_falls_back_to_base_security_firm() -> None:
 
 def test_broker_service_currency_auto_detects_jpy_for_futujp() -> None:
     """FUTUJP の場合は currency が JPY になる。"""
-    settings = Settings(
-        _env_file=None,
-        MOOMOO_TRADING_ENV="live",
-        MOOMOO_SECURITY_FIRM_LIVE="FUTUJP",
+    settings = Settings(_env_file=None)
+    db_system = SimpleNamespace(
+        trading_mode="live",
+        security_firm="FUTUJP",
+        market="",
+        currency="",
+        allowed_order_types="",
     )
 
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk, db_system=db_system)  # type: ignore[arg-type]
     assert service.profile.currency == DummySdk.Currency.JPY
 
 
 def test_broker_service_currency_auto_detects_usd_for_futuinc() -> None:
-    """FUTUJP 以外の場合は currency が USD になる。"""
-    settings = Settings(
-        _env_file=None,
-        MOOMOO_TRADING_ENV="paper",
-        MOOMOO_SECURITY_FIRM="FUTUINC",
+    """FUTUINC の場合は currency が USD になる。"""
+    settings = Settings(_env_file=None)
+    db_system = SimpleNamespace(
+        trading_mode="paper",
+        security_firm="FUTUINC",
+        market="",
+        currency="",
+        allowed_order_types="",
     )
 
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk, db_system=db_system)  # type: ignore[arg-type]
     assert service.profile.currency == DummySdk.Currency.USD
 
 
-def test_broker_service_currency_env_override_takes_priority() -> None:
-    """MOOMOO_CURRENCY_LIVE の明示指定が自動判定より優先される。"""
-    settings = Settings(
-        _env_file=None,
-        MOOMOO_TRADING_ENV="live",
-        MOOMOO_SECURITY_FIRM_LIVE="FUTUJP",
-        MOOMOO_CURRENCY_LIVE="HKD",
+def test_broker_service_currency_db_override_takes_priority() -> None:
+    """DB の currency 明示指定が自動判定より優先される。"""
+    settings = Settings(_env_file=None)
+    db_system = SimpleNamespace(
+        trading_mode="live",
+        security_firm="FUTUJP",
+        market="",
+        currency="HKD",
+        allowed_order_types="",
     )
 
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
-    assert service.profile.currency == DummySdk.Currency.HKD
+    service = _make_broker(settings, sdk=DummySdk, db_system=db_system)  # type: ignore[arg-type]
+    assert service.profile.currency == "HKD"
 
 
-def test_broker_service_currency_paper_env_override() -> None:
-    """MOOMOO_CURRENCY_PAPER の明示指定が paper モードで使われる。"""
-    settings = Settings(
-        _env_file=None,
-        MOOMOO_TRADING_ENV="paper",
-        MOOMOO_SECURITY_FIRM="FUTUINC",
-        MOOMOO_CURRENCY_PAPER="JPY",
+def test_broker_service_currency_paper_db_override() -> None:
+    """paper モードでも DB の currency が使われる。"""
+    settings = Settings(_env_file=None)
+    db_system = SimpleNamespace(
+        trading_mode="paper",
+        security_firm="FUTUINC",
+        market="",
+        currency="JPY",
+        allowed_order_types="",
     )
 
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=DummySdk, db_system=db_system)  # type: ignore[arg-type]
     assert service.profile.currency == DummySdk.Currency.JPY
 
 
@@ -980,8 +1011,9 @@ def test_broker_service_currency_paper_env_override() -> None:
 
 def test_sort_accounts_prioritizes_market_matching_margin() -> None:
     """市場権限ありの CASH が最優先になる（CASH > MARGIN の順）。"""
-    settings = Settings(_env_file=None, MOOMOO_MARKET="US")
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    settings = Settings(_env_file=None)
+    db_system = SimpleNamespace(trading_mode="paper", security_firm="", market="US", currency="", allowed_order_types="")
+    service = _make_broker(settings, sdk=DummySdk, db_system=db_system)  # type: ignore[arg-type]
 
     accounts = [
         {"acc_id": 1, "trd_env": "REAL", "acc_type": "CASH", "trdmarket_auth": ["US"]},
@@ -999,8 +1031,9 @@ def test_sort_accounts_prioritizes_market_matching_margin() -> None:
 
 def test_sort_accounts_prioritizes_market_match_over_type() -> None:
     """市場権限ありの CASH が、市場権限なしの MARGIN より優先される。"""
-    settings = Settings(_env_file=None, MOOMOO_MARKET="US")
-    service = _make_broker(settings, sdk=DummySdk)  # type: ignore[arg-type]
+    settings = Settings(_env_file=None)
+    db_system = SimpleNamespace(trading_mode="paper", security_firm="", market="US", currency="", allowed_order_types="")
+    service = _make_broker(settings, sdk=DummySdk, db_system=db_system)  # type: ignore[arg-type]
 
     accounts = [
         {"acc_id": 1, "trd_env": "REAL", "acc_type": "MARGIN", "trdmarket_auth": ["JP"]},
@@ -1053,10 +1086,8 @@ def test_get_account_information_prefers_funded_account() -> None:
         _env_file=None,
         MOOMOO_OPEND_HOST="127.0.0.1",
         MOOMOO_OPEND_PORT=11111,
-        MOOMOO_TRADING_ENV="live",
-        MOOMOO_MARKET="US",
     )
-    service = _make_broker(settings, sdk=MultiAccountSdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=MultiAccountSdk, trading_mode="live")  # type: ignore[arg-type]
     result = service.get_account_information()
 
     assert result.status == "ok"
@@ -1071,10 +1102,8 @@ def test_get_account_information_stops_at_first_funded_account() -> None:
         _env_file=None,
         MOOMOO_OPEND_HOST="127.0.0.1",
         MOOMOO_OPEND_PORT=11111,
-        MOOMOO_TRADING_ENV="live",
-        MOOMOO_MARKET="US",
     )
-    service = _make_broker(settings, sdk=MultiAccountSdk)  # type: ignore[arg-type]
+    service = _make_broker(settings, sdk=MultiAccountSdk, trading_mode="live")  # type: ignore[arg-type]
     service.get_account_information()
 
     # CASH(200) が優先され、資金発見 → 停止（MARGIN(100) は照会されない）

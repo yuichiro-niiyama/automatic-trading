@@ -64,8 +64,7 @@ GET /api/broker/order-types
 - 指定銘柄、価格で注文種別ごとの利用可否を確認する。
 - `acctradinginfo_query()` を注文種別ごとに実行する。
 - 主なクエリは `symbol`, `price`, `order_types`。
-- `order_types` 未指定時は `MOOMOO_ALLOWED_ORDER_TYPES` の設定値を利用する。
-- `MOOMOO_ALLOWED_ORDER_TYPES_PAPER` / `MOOMOO_ALLOWED_ORDER_TYPES_LIVE` が設定されている場合はそちらを優先する。
+- `order_types` 未指定時は system_settings の `allowed_order_types`、未設定時は `NORMAL,MARKET` を利用する。
 - `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
 注文・ポジション・約定の取得は `/api/trading/*` を使用する。`/api/broker/*` は接続確認と運用前チェック専用。

@@ -16,6 +16,15 @@ RISK_CLOSE_PRICE_DIFF_RATIO = 0.002
 # バリデーション
 MAX_POSITION_PCT = 0.30
 
+# system_settings 未設定時の TradingProfile デフォルト（paper/live 別）
+DEFAULT_TRADING_MODE = "paper"
+DEFAULT_MARKET = "US"
+DEFAULT_ALLOWED_ORDER_TYPES = "NORMAL,MARKET"
+DEFAULT_SECURITY_FIRM_BY_MODE: dict[str, str] = {
+    "paper": "FUTUINC",
+    "live": "FUTUJP",
+}
+
 # 米国株セッション（ET, 分単位）
 US_RTH_OPEN_MIN = 9 * 60 + 30
 US_RTH_CLOSE_MIN = 16 * 60
