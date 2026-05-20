@@ -11,6 +11,7 @@ from sqlalchemy.pool import StaticPool
 from app.core.config import Settings
 from app.models.audit_log import AuditLog
 from app.models.bot_setting import BotSetting
+from app.models.paper_position import PaperPosition
 from app.models.strategy_config import StrategyConfig
 from app.models.system_setting import SystemSetting
 from app.models.user import User
@@ -294,6 +295,38 @@ class TestConfirmationFlow:
         assert resp.status == "REJECTED"
         assert resp.broker_order_id is None
         assert len(broker.place_order_calls) == 0
+
+
+class TestGetBrokerPositions:
+    """TradingService.get_positions の broker 連携テスト。"""
+
+    def test_get_positions_computes_pl_with_decimal_prices(
+        self, db_session: Session, settings: Settings,
+    ) -> None:
+        """nominal_price があるポジションで Decimal/float 混在エラーが起きない。"""
+        PaperPosition.__table__.create(bind=db_session.get_bind(), checkfirst=True)
+        broker = MockTradingBroker()
+        broker.get_positions = lambda: BrokerPositionsResponse(
+            status="ok",
+            trading_env="paper",
+            market="US",
+            positions=[{
+                "code": "US.AAPL",
+                "qty": 10,
+                "cost_price": 250.0,
+                "nominal_price": 255.5,
+            }],
+            message="",
+        )
+        svc = TradingService(db_session, settings, broker=broker)
+        result = svc.get_positions()
+
+        assert result.message == "ok"
+        assert len(result.positions) == 1
+        pos = result.positions[0]
+        assert pos.symbol == "US.AAPL"
+        assert pos.qty == 10
+        assert pos.unrealized_pl == Decimal("55.0")
 
 
 class TestAutoStartSettings:

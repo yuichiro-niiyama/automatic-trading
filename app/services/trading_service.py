@@ -490,6 +490,7 @@ class TradingService:
             qty = float(bp.get("qty", 0) or 0)
             if qty == 0 or not symbol:
                 continue
+            qty_dec = Decimal(str(qty))
             cost = Decimal(str(bp.get("cost_price", 0) or 0))
             nominal_price = self._safe_decimal(bp.get("nominal_price", 0) or 0)
             market_val_raw = self._safe_decimal(bp.get("market_val", 0) or 0)
@@ -498,9 +499,9 @@ class TradingService:
 
             if current_price is not None and current_price > 0:
                 if market_value is None or market_value == 0:
-                    market_value = current_price * abs(qty)
-                unrealized_pl = (current_price - cost) * qty
-                pl_ratio = unrealized_pl / (cost * abs(qty)) if cost > 0 and qty != 0 else Decimal("0")
+                    market_value = current_price * abs(qty_dec)
+                unrealized_pl = (current_price - cost) * qty_dec
+                pl_ratio = unrealized_pl / (cost * abs(qty_dec)) if cost > 0 and qty != 0 else Decimal("0")
                 total_market_value += market_value or Decimal("0")
             else:
                 market_value = None
