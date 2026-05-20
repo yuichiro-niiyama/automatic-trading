@@ -25,7 +25,9 @@ from app.services.cache_service import setting_cache
 from app.services.risk_service import RiskService, RuntimeRiskSnapshot
 from app.services.signal_service import SignalService
 from app.services.trading_mode_policy import TradingModePolicy
+from app.services.trade_analytics_service import TradeAnalyticsService
 from app.services.trading_service import TradingService
+from app.schemas.order import OrderRequest
 
 logger = logging.getLogger(__name__)
 
@@ -425,6 +427,7 @@ class TradingLoop:
             runtime_snapshot=trading_snapshot,
         )
         signal_svc = SignalService(self.settings, profile=broker.profile)
+        analytics = TradeAnalyticsService(db)
         block_auto_entry = bool(bot_setting.auto_close_before_end and self._auto_close_done)
 
         # 全銘柄×全戦略のシグナル評価リクエストを収集し、一括でローソク足取得
@@ -456,6 +459,7 @@ class TradingLoop:
                     "has_long": has_long, "has_short": has_short,
                     "long_ok": long_ok, "short_ok": short_ok,
                     "qty": qty, "strategy_name": st.name,
+                    "strategy_type": strategy_type,
                 })
 
         if eval_requests:
@@ -470,6 +474,23 @@ class TradingLoop:
                     break
                 try:
                     tgt = eval_targets[i]
+                    if result.signal in ("BUY", "SELL"):
+                        minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+                        analytics.record(
+                            f"SIGNAL_{result.signal}",
+                            symbol=tgt["symbol"],
+                            strategy_name=tgt["strategy_name"],
+                            strategy_type=tgt["strategy_type"],
+                            signal=result.signal,
+                            score=result.score,
+                            price=result.latest_price,
+                            trading_mode=trading_svc.trading_mode,
+                            message=result.message,
+                            idempotency_key=TradeAnalyticsService.signal_idempotency_key(
+                                result.signal, tgt["symbol"], tgt["strategy_name"], minute_key,
+                            ),
+                            details={"strategy_name": result.strategy_name},
+                        )
                     self._execute_signal(
                         tgt["symbol"], tgt["pos"], result, tgt["qty"],
                         tgt["has_long"], tgt["has_short"],
@@ -477,6 +498,8 @@ class TradingLoop:
                         trading_svc,
                         paper_eth_mode,
                         block_auto_entry,
+                        strategy_name=tgt["strategy_name"],
+                        strategy_type=tgt["strategy_type"],
                     )
                 except Exception:
                     logger.exception("Error processing signal for %s", tgt.get("symbol", "?"))
@@ -546,6 +569,8 @@ class TradingLoop:
         trading_svc,
         paper_eth_mode: bool = False,
         block_auto_entry: bool = False,
+        strategy_name: str = "",
+        strategy_type: str = "",
     ) -> None:
         """シグナル評価結果に基づいて売買注文を実行する。
 
@@ -561,7 +586,15 @@ class TradingLoop:
             trading_svc: TradingService インスタンス。
             paper_eth_mode: paper かつ ETH 取引許可モードか。
             block_auto_entry: True の場合、シグナル由来の新規注文を抑止する。
+            strategy_name: 発注元の戦略名（分析ログ用）。
+            strategy_type: 発注元の戦略種別（分析ログ用）。
         """
+        order_ctx = {
+            "strategy_name": strategy_name or None,
+            "strategy_type": strategy_type or None,
+            "signal": result.signal,
+        }
+
         now = datetime.now(timezone.utc)
         minute_key = now.strftime("%Y%m%d%H%M")
         if minute_key != self._placed_minute_bucket:
@@ -574,6 +607,20 @@ class TradingLoop:
         if paper_eth_mode and (limit_price is None or limit_price <= 0):
             logger.info("Skip ETH order due to missing latest_price: %s", symbol)
             return
+
+        def _order(side: str, order_qty: float):
+            return trading_svc.place_order(
+                OrderRequest(
+                    symbol=symbol,
+                    side=side,
+                    order_type=order_type,
+                    limit_price=limit_price,
+                    session=session,
+                    qty=order_qty,
+                    confirmed=True,
+                    **order_ctx,
+                )
+            )
 
         if block_auto_entry and result.signal in {"BUY", "SELL"}:
             logger.info("Skip auto %s due to post-auto-close guard: %s", result.signal, symbol)
@@ -591,14 +638,7 @@ class TradingLoop:
                 cover_qty = min(qty, abs(pos.qty))
                 if not _should_place("auto_cover"):
                     return
-                resp = trading_svc.place_order(
-                    OrderRequest(
-                        symbol=symbol, side="BUY", order_type=order_type,
-                        limit_price=limit_price,
-                        session=session,
-                        qty=cover_qty, confirmed=True,
-                    )
-                )
+                resp = _order("BUY", cover_qty)
                 logger.info(
                     "Auto %s COVER(SHORT) qty=%s status=%s: %s",
                     symbol, cover_qty, resp.status, resp.message,
@@ -606,14 +646,7 @@ class TradingLoop:
             elif not has_long:
                 if not _should_place("auto_long"):
                     return
-                resp = trading_svc.place_order(
-                    OrderRequest(
-                        symbol=symbol, side="BUY", order_type=order_type,
-                        limit_price=limit_price,
-                        session=session,
-                        qty=qty, confirmed=True,
-                    )
-                )
+                resp = _order("BUY", qty)
                 logger.info(
                     "Auto %s LONG(BUY) qty=%s status=%s: %s",
                     symbol, qty, resp.status, resp.message,
@@ -624,14 +657,7 @@ class TradingLoop:
                 sell_qty = min(qty, pos.qty)
                 if not _should_place("auto_sell"):
                     return
-                resp = trading_svc.place_order(
-                    OrderRequest(
-                        symbol=symbol, side="SELL", order_type=order_type,
-                        limit_price=limit_price,
-                        session=session,
-                        qty=sell_qty, confirmed=True,
-                    )
-                )
+                resp = _order("SELL", sell_qty)
                 logger.info(
                     "Auto %s SELL(LONG) qty=%s status=%s: %s",
                     symbol, sell_qty, resp.status, resp.message,
@@ -639,14 +665,7 @@ class TradingLoop:
             elif not has_short:
                 if not _should_place("auto_short"):
                     return
-                resp = trading_svc.place_order(
-                    OrderRequest(
-                        symbol=symbol, side="SELL", order_type=order_type,
-                        limit_price=limit_price,
-                        session=session,
-                        qty=qty, confirmed=True,
-                    )
-                )
+                resp = _order("SELL", qty)
                 logger.info(
                     "Auto %s SHORT(SELL) qty=%s status=%s: %s",
                     symbol, qty, resp.status, resp.message,

@@ -38,6 +38,24 @@ tasks:
         desc: pytestを実行します。`python -m pytest` で実行し、コンテナ内でも import パスを安定させます。
         cmd: docker compose exec api python -m pytest -q
 
+    logs:
+        desc: APIコンテナのログを追跡表示します。
+        cmd: docker compose logs -f api
+
+    verify:signals:
+        desc: 監視銘柄×全戦略のシグナル・フィルタ判定を一覧表示します。
+        cmd: docker compose exec api python scripts/verify_signals.py
+
+    adjust:filters:
+        desc: 共通フィルタ（volume_multiplier / max_atr_pct / trend_window）を一括更新します。
+        cmd: docker compose exec api python scripts/adjust_filters.py
+
+    analytics:tuning:
+        desc: 自動収集した取引分析データの調整案を表示します（任意・既定30日）。日数は DAYS= で指定。
+        vars:
+            DAYS: '{{.DAYS | default "30"}}'
+        cmd: docker compose exec api python scripts/analyze_tuning_data.py --days {{.DAYS}}
+
     ai:
         desc: Launch Claude Code via local DeepSeek proxy
         cmds:

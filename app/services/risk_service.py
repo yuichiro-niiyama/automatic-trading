@@ -18,6 +18,7 @@ from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
 from app.repositories.system_setting_repository import SystemSettingRepository
 from app.services.audit_service import AuditService
+from app.services.trade_analytics_service import TradeAnalyticsService
 from app.services.broker_order_helpers import filter_open_orders, map_moomoo_status
 from app.services.cache_service import setting_cache
 from app.services.notification_service import NotificationEvent, NotificationService
@@ -84,6 +85,7 @@ class RiskService:
         self.trading_mode = system_setting.trading_mode
         self.position_repo = PaperPositionRepository(db, trading_mode=self.trading_mode)
         self.audit = AuditService(db)
+        self.analytics = TradeAnalyticsService(db)
         self.broker = broker or BrokerFactory.create(settings, db_system=system_setting)
         self.mode_policy = TradingModePolicy(self.trading_mode, self.broker)
         self.notification = NotificationService()
@@ -319,10 +321,24 @@ class RiskService:
                         "cost": float(pos.avg_cost_price), "current": current_price,
                         "change_pct": round(change_pct, 2), "threshold_pct": sl_pct,
                     })
-                    self.audit.log("STOP_LOSS_TRIGGERED", "position", pos.position_id, {
+                    sl_details = {
                         "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
                         "price": current_price, "change_pct": round(change_pct, 2),
-                    })
+                    }
+                    self.audit.log("STOP_LOSS_TRIGGERED", "position", pos.position_id, sl_details)
+                    self.analytics.record(
+                        "STOP_LOSS_TRIGGERED",
+                        symbol=pos.symbol,
+                        side="SELL" if pos_type == "long" else "BUY",
+                        qty=abs(pos.qty),
+                        price=current_price,
+                        change_pct=round(change_pct, 2),
+                        trading_mode=self.trading_mode,
+                        idempotency_key=TradeAnalyticsService.exit_idempotency_key(
+                            "STOP_LOSS_TRIGGERED", str(pos.position_id),
+                        ),
+                        details=sl_details,
+                    )
                     self.notification.notify(
                         NotificationEvent.STOP_LOSS_TRIGGERED,
                         f"Stop loss [{pos_type}]: {pos.symbol} {abs(pos.qty)}株 @ {current_price} ({round(change_pct, 2)}%)",
@@ -339,10 +355,24 @@ class RiskService:
                         "cost": float(pos.avg_cost_price), "current": current_price,
                         "change_pct": round(change_pct, 2), "threshold_pct": tp_pct,
                     })
-                    self.audit.log("TAKE_PROFIT_TRIGGERED", "position", pos.position_id, {
+                    tp_details = {
                         "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
                         "price": current_price, "change_pct": round(change_pct, 2),
-                    })
+                    }
+                    self.audit.log("TAKE_PROFIT_TRIGGERED", "position", pos.position_id, tp_details)
+                    self.analytics.record(
+                        "TAKE_PROFIT_TRIGGERED",
+                        symbol=pos.symbol,
+                        side="SELL" if pos_type == "long" else "BUY",
+                        qty=abs(pos.qty),
+                        price=current_price,
+                        change_pct=round(change_pct, 2),
+                        trading_mode=self.trading_mode,
+                        idempotency_key=TradeAnalyticsService.exit_idempotency_key(
+                            "TAKE_PROFIT_TRIGGERED", str(pos.position_id),
+                        ),
+                        details=tp_details,
+                    )
                     self.notification.notify(
                         NotificationEvent.TAKE_PROFIT_TRIGGERED,
                         f"Take profit [{pos_type}]: {pos.symbol} {abs(pos.qty)}株 @ {current_price} (+{round(change_pct, 2)}%)",

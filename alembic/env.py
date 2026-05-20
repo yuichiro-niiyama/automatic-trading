@@ -11,6 +11,7 @@ from app.models.strategy_config import StrategyConfig
 from app.models.user import User
 from app.models.watchlist_item import WatchlistItem
 from app.models.strategy_set import StrategySet, StrategySetStrategy, StrategySetSymbol
+from app.models.trade_analytics_event import TradeAnalyticsEvent
 
 config = context.config
 settings = get_settings()

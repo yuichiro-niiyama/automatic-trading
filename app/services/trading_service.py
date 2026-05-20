@@ -23,6 +23,7 @@ from app.schemas.position import (
     PositionSyncResponse,
 )
 from app.services.audit_service import AuditService
+from app.services.trade_analytics_service import TradeAnalyticsService
 from app.services.broker_order_helpers import (
     broker_row_to_response,
     filter_open_orders,
@@ -76,6 +77,7 @@ class TradingService:
         self.validator = OrderValidationService()
         self.risk_service = risk_service or RiskService(db, settings, broker=self.broker)
         self.audit = AuditService(db)
+        self.analytics = TradeAnalyticsService(db)
         self.notification = NotificationService()
         self.runtime_snapshot = runtime_snapshot
 
@@ -101,6 +103,7 @@ class TradingService:
         investment_amount = Decimal(str(current_price)) * Decimal(str(request.qty))
         risk = self.risk_service.check_before_order(request.symbol, investment_amount)
         if not risk.passed:
+            self._record_order_rejected(request, risk.message)
             self.notification.notify(
                 NotificationEvent.ORDER_REJECTED,
                 f"{request.symbol} {request.side} rejected: {risk.message}",
@@ -122,6 +125,7 @@ class TradingService:
             existing_pending_qty=pending_qty,
         )
         if not validation.valid:
+            self._record_order_rejected(request, validation.message)
             self.notification.notify(
                 NotificationEvent.ORDER_REJECTED,
                 f"{request.symbol} {request.side} validation failed: {validation.message}",
@@ -143,17 +147,51 @@ class TradingService:
             return self._build_rejected_response(request, f"Broker rejected: {result['message']}")
 
         broker_order_id = result["broker_order_id"]
-        self.audit.log("ORDER_CREATED", "order", broker_order_id, {
+        order_details = {
             "symbol": request.symbol,
             "side": request.side,
             "order_type": request.order_type,
             "qty": float(request.qty),
             "broker_order_id": broker_order_id,
             "trading_mode": self.trading_mode,
-        })
+            "strategy_name": request.strategy_name,
+            "strategy_type": request.strategy_type,
+            "signal": request.signal,
+        }
+        self.audit.log("ORDER_CREATED", "order", broker_order_id, order_details)
+        self.analytics.record(
+            "ORDER_CREATED",
+            symbol=request.symbol,
+            strategy_name=request.strategy_name,
+            strategy_type=request.strategy_type,
+            signal=request.signal,
+            side=request.side,
+            qty=request.qty,
+            price=current_price,
+            trading_mode=self.trading_mode,
+            broker_order_id=broker_order_id,
+            idempotency_key=TradeAnalyticsService.order_idempotency_key("ORDER_CREATED", broker_order_id),
+            details=order_details,
+        )
 
         synced = self._fetch_order_response(broker_order_id)
         if synced is not None:
+            if synced.status in ("FILLED", "PARTIAL"):
+                fill_price = float(synced.filled_price) if synced.filled_price else current_price
+                self.analytics.record(
+                    "ORDER_FILLED",
+                    symbol=request.symbol,
+                    strategy_name=request.strategy_name,
+                    strategy_type=request.strategy_type,
+                    signal=request.signal,
+                    side=request.side,
+                    qty=synced.filled_qty or request.qty,
+                    price=fill_price,
+                    trading_mode=self.trading_mode,
+                    broker_order_id=broker_order_id,
+                    idempotency_key=TradeAnalyticsService.order_idempotency_key("ORDER_FILLED", broker_order_id),
+                    details={"status": synced.status},
+                )
             return synced
 
         return OrderResponse(
@@ -532,6 +570,26 @@ class TradingService:
             except (ValueError, TypeError):
                 return 0.0
         return 0.0
+
+    def _record_order_rejected(self, request: OrderRequest, message: str) -> None:
+        """拒否注文を分析ログに記録する。"""
+        minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+        reject_key = (
+            f"ORDER_REJECTED:{request.symbol}:{request.side}:{minute_key}:"
+            f"{request.strategy_name or ''}:{message[:80]}"
+        )
+        self.analytics.record(
+            "ORDER_REJECTED",
+            symbol=request.symbol,
+            strategy_name=request.strategy_name,
+            strategy_type=request.strategy_type,
+            signal=request.signal,
+            side=request.side,
+            qty=request.qty,
+            trading_mode=self.trading_mode,
+            idempotency_key=reject_key,
+            message=message,
+        )
 
     @staticmethod
     def _build_rejected_response(request: OrderRequest, message: str) -> OrderResponse:

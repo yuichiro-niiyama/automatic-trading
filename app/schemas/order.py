@@ -35,6 +35,21 @@ class OrderRequest(BaseModel):
         examples=["ETH"],
         pattern="^(RTH|ETH|ALL|NONE)$",
     )
+    strategy_name: str | None = Field(
+        default=None,
+        description="発注元の戦略名。分析ログ用。",
+        examples=["VWAPリバージョン (5分足) - 5万円"],
+    )
+    strategy_type: str | None = Field(
+        default=None,
+        description="発注元の戦略種別。分析ログ用。",
+        examples=["vwap_reversion"],
+    )
+    signal: str | None = Field(
+        default=None,
+        description="発注トリガーのシグナル。分析ログ用。",
+        examples=["BUY"],
+    )
 
 
 class OrderResponse(BaseModel):

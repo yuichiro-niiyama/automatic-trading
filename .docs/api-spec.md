@@ -364,6 +364,20 @@ POST /api/backtest/compare
 - Body: `symbol`, `strategy_type`, `short_windows[]`, `long_windows[]`, `ktype`。
 - レスポンス: `results[]`（総リターン降順）。
 
+## 取引分析（チューニング用）
+
+GET /api/analytics/events
+
+- チューニング用に蓄積したイベントを新しい順に返す。
+- クエリ: `event_type`, `symbol`, `strategy_name`, `days`（デフォルト 7）, `limit`（デフォルト 200, 最大 1000）。
+- イベント種別: `SIGNAL_BUY`, `SIGNAL_SELL`, `ORDER_CREATED`, `ORDER_FILLED`, `ORDER_REJECTED`, `STOP_LOSS_TRIGGERED`, `TAKE_PROFIT_TRIGGERED`。
+
+GET /api/analytics/tuning-summary
+
+- 銘柄・戦略別の損切/利確/シグナル集計と簡易調整提案（`recommendation`）を返す。
+- クエリ: `days`（デフォルト 30, 最大 365）。
+- **データは Bot 運用中に自動記録** される（`idempotency_key` で重複除外）。管理 UI からの参照を想定。
+
 ## 通知・監査
 
 GET /api/audit-logs

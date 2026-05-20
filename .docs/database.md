@@ -116,6 +116,30 @@ Bot のリスク設定・自動運転設定・緊急停止状態を一元管理�
 
 UNIQUE(symbol, trading_mode)。銘柄別の自動売買対象フラグのみ保持する。ポジション数量・原価は moomoo SDK を正とする。
 
+## trade_analytics_events
+
+| Column | Type | Constraint |
+|---|---|---|
+| id | UUID | PK |
+| event_type | VARCHAR(50) | NOT NULL, INDEXED |
+| symbol | VARCHAR(20) | NULLABLE, INDEXED |
+| strategy_name | VARCHAR(100) | NULLABLE, INDEXED |
+| strategy_type | VARCHAR(50) | NULLABLE |
+| signal | VARCHAR(10) | NULLABLE |
+| side | VARCHAR(10) | NULLABLE |
+| qty | NUMERIC(14,4) | NULLABLE |
+| price | NUMERIC(14,4) | NULLABLE |
+| change_pct | NUMERIC(8,2) | NULLABLE |
+| score | NUMERIC(5,3) | NULLABLE |
+| trading_mode | VARCHAR(10) | NULLABLE |
+| broker_order_id | VARCHAR(50) | NULLABLE |
+| idempotency_key | VARCHAR(200) | NULLABLE, UNIQUE（重複記録防止） |
+| message | VARCHAR(500) | NULLABLE |
+| details | JSONB | NULLABLE |
+| created_at | TIMESTAMPTZ | NOT NULL, INDEXED |
+
+戦略・銘柄チューニング用のイベントログ。取引ループ・注文・リスク管理から継続的に蓄積する。
+
 ## audit_logs
 
 | Column | Type | Constraint |
@@ -137,6 +161,7 @@ strategy_configs ---< 戦略マスタ（戦略セットから参照）
 strategy_sets ---< strategy_set_strategies >--- strategy_configs
 strategy_sets ---< strategy_set_symbols >--- watchlist_items
 paper_positions --- auto_trade フラグ (symbol + trading_mode で一意)
+trade_analytics_events ---< チューニング用イベントログ
 audit_logs ---< 操作監査ログ
 ```
 

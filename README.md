@@ -31,7 +31,14 @@ task restart   # 再起動
 task migrate   # alembic upgrade head
 task test      # pytest
 task logs      # APIログ表示
+
+# 任意（データ収集は Bot 運用で自動）
+task analytics:tuning            # 調整案表示（例: DAYS=60）。API でも同内容を取得可
+task verify:signals              # シグナル診断
+task adjust:filters              # フィルタ一括更新
 ```
+
+取引分析データは **Bot 起動中に自動記録** されます。集計は `GET /api/analytics/tuning-summary`（将来の管理 UI 用）または `task analytics:tuning` で確認できます。
 
 ## エンドポイント
 
@@ -92,11 +99,13 @@ tests/           # テスト
 
 コンテナ内で実行する（`docker compose exec api python scripts/<name>.py`）。
 
-| スクリプト | 用途 |
+| Task / API | 用途 |
 |---|---|
-| `scripts/verify_signals.py` | 全銘柄×全戦略のシグナル＋フィルタ判定を一覧表示。シグナルが出ない原因の診断に使う |
-| `scripts/adjust_filters.py` | 共通フィルタパラメータ（volume_multiplier / max_atr_pct / trend_window）を一括変更する |
-| `scripts/setup_daytrade_pro.py` | デイトレプロ設定（高ボラ銘柄＋VWAP/ORB戦略＋小額リスク設定）を初期化する |
+| （自動）Bot 運用 | シグナル・注文・損切利確を `trade_analytics_events` に記録 |
+| `GET /api/analytics/tuning-summary` | 銘柄・戦略別の調整案（管理 UI 向け） |
+| `task analytics:tuning` | 上記と同内容をターミナル表示（任意） |
+| `task verify:signals` | 全銘柄×全戦略のシグナル＋フィルタ判定を一覧表示 |
+| `task adjust:filters` | 共通フィルタ（volume_multiplier / max_atr_pct / trend_window）を一括変更 |
 
 ## ドキュメント
 
