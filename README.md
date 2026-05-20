@@ -33,6 +33,7 @@ task test      # pytest
 task logs      # APIログ表示
 
 # 任意（データ収集は Bot 運用で自動）
+task analytics:clear           # 分析データのみリセット（新規集計の開始前に1回）
 task analytics:tuning            # 調整案表示（例: DAYS=60）。API でも同内容を取得可
 task verify:signals              # シグナル診断
 task adjust:filters              # フィルタ一括更新

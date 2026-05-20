@@ -50,6 +50,10 @@ tasks:
         desc: 共通フィルタ（volume_multiplier / max_atr_pct / trend_window）を一括更新します。
         cmd: docker compose exec api python scripts/adjust_filters.py
 
+    analytics:clear:
+        desc: チューニング用分析データのみ削除します（監査ログ・注文履歴は残す）。新規集計開始前に1回。
+        cmd: docker compose exec db psql -U postgres -d trading -c "TRUNCATE trade_analytics_events;"
+
     analytics:tuning:
         desc: 自動収集した取引分析データの調整案を表示します（任意・既定30日）。日数は DAYS= で指定。
         vars:
