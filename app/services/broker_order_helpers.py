@@ -3,12 +3,19 @@
 import logging
 from datetime import datetime, timezone
 from decimal import Decimal
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.core.trading_constants import MOOMOO_ORDER_STATUS_MAP, OPEN_ORDER_STATUSES
 from app.schemas.order import OrderResponse
 
 logger = logging.getLogger(__name__)
+
+ET = ZoneInfo("America/New_York")
+_MOOMOO_TIME_FORMATS = (
+    "%Y-%m-%d %H:%M:%S.%f",
+    "%Y-%m-%d %H:%M:%S",
+)
 
 
 def map_moomoo_status(moomoo_status: str) -> str:
@@ -30,16 +37,43 @@ def session_label(session: str) -> str:
     return session
 
 
-def parse_moomoo_create_time(create_time_str: str) -> datetime | None:
-    """moomoo create_time 文字列を ET timezone 付き datetime に変換する。"""
-    if not create_time_str:
+def parse_moomoo_time(value: Any) -> datetime | None:
+    """moomoo の日時フィールドを ET timezone 付き datetime に変換する。
+
+    SDK の create_time / updated_time は US 株では ET 基準の文字列
+    （例: ``2021-09-06 10:17:52`` または ``2021-09-06 10:17:52.465``）で返る。
+    """
+    if value is None:
         return None
+
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=ET)
+        return value.astimezone(ET)
+
+    text = str(value).strip()
+    if not text or text.lower() in {"nat", "none", "nan"}:
+        return None
+
+    for fmt in _MOOMOO_TIME_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=ET)
+        except ValueError:
+            continue
+
     try:
-        dt = datetime.strptime(create_time_str, "%Y-%m-%d %H:%M:%S.%f")
-        return dt.replace(tzinfo=ZoneInfo("America/New_York"))
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=ET)
+        return parsed.astimezone(ET)
     except ValueError:
-        logger.warning("create_time のパースに失敗: %s", create_time_str)
+        logger.warning("moomoo 日時のパースに失敗: %s", value)
         return None
+
+
+def parse_moomoo_create_time(create_time_str: str) -> datetime | None:
+    """後方互換の create_time パーサ。"""
+    return parse_moomoo_time(create_time_str)
 
 
 def broker_row_to_response(row: dict) -> OrderResponse | None:
@@ -61,7 +95,8 @@ def broker_row_to_response(row: dict) -> OrderResponse | None:
     price = float(row.get("price", 0) or 0)
     dealt_qty = Decimal(str(row.get("dealt_qty", 0) or 0))
     dealt_avg = float(row.get("dealt_avg_price", 0) or 0)
-    order_time = parse_moomoo_create_time(str(row.get("create_time", "")))
+    created_at = parse_moomoo_time(row.get("create_time"))
+    updated_at = parse_moomoo_time(row.get("updated_time")) or created_at
     session = str(row.get("session", ""))
 
     return OrderResponse(
@@ -75,8 +110,8 @@ def broker_row_to_response(row: dict) -> OrderResponse | None:
         filled_price=Decimal(str(dealt_avg)) if dealt_avg > 0 else None,
         status=internal_status,
         message=f"{moomoo_status} [{session_label(session)}]",
-        created_at=order_time,
-        updated_at=order_time or datetime.now(timezone.utc),
+        created_at=created_at,
+        updated_at=updated_at,
     )
 
 

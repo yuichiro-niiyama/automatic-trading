@@ -68,26 +68,7 @@ GET /api/broker/order-types
 - `MOOMOO_ALLOWED_ORDER_TYPES_PAPER` / `MOOMOO_ALLOWED_ORDER_TYPES_LIVE` が設定されている場合はそちらを優先する。
 - `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
 
-GET /api/broker/positions
-
-- 現在の保有ポジション一覧を取得する。
-- `position_list_query()` を利用する。
-- 読み取り専用で、注文送信やポジション変更は行わない。
-- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
-
-GET /api/broker/orders
-
-- 当日注文または履歴注文を取得する。
-- `history=false` の場合は `order_list_query()`、`history=true` の場合は `history_order_list_query()` を利用する。
-- 読み取り専用で、注文作成、変更、キャンセルは行わない。
-- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
-
-GET /api/broker/executions
-
-- 当日約定または履歴約定を取得する。
-- `history=false` の場合は `deal_list_query()`、`history=true` の場合は `history_deal_list_query()` を利用する。
-- 読み取り専用で、注文送信やポジション変更は行わない。
-- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
+注文・ポジション・約定の取得は `/api/trading/*` を使用する。`/api/broker/*` は接続確認と運用前チェック専用。
 
 ## Market Data
 
@@ -253,64 +234,56 @@ DELETE /api/strategy-sets/{set_id}/symbols/{item_id}
 
 - セットから監視銘柄を外す（WatchlistItem自体は削除されない）。
 
-## シグナル
+## 取引（paper/live 共通）
 
-GET /api/signals/evaluate
+**環境選択**: 全 `/api/trading/*` エンドポイントは `system_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境を使用する。注文・ポジション情報は **moomoo SDK を正** とし、ローカル DB には保存しない。
 
-- 指定銘柄に対して有効な戦略を適用し、一次判定と二次判定（AI信頼度スコア）の結果を返す。
-- 対応戦略タイプ: `rsi`, `macd`, `squeeze_breakout`, `ema_pullback`, `vwap_reversion`, `orb_breakout`（後方互換のため `sma_crossover`, `bollinger` も維持）。
-- クエリ: `symbol`（必須）, `strategy_type`（既定 `sma_crossover`）, `ktype`（既定 `K_DAY`）。
-- レスポンス: `SignalConfidence` — `SignalResult` の全フィールド（`rsi_value`, `bb_*`, `macd_*`, `vwap_value`, `orb_high`, `orb_low`, `ema_value`, `score` など）に加え、`confidence_score`, `ai_reasoning`, `ai_available` を含む。
-- 全戦略の BUY/SELL 出力には共通フィルタ（出来高 1.5 倍、ATR%≤3%、同足 EMA50 トレンド一致）が自動適用される。同銘柄で複数戦略のシグナルが立った場合は信頼度スコアで 1 本に集約され、対立は HOLD に倒される。
-
-## 紙取引（paper/live 共通）
-
-**環境選択**: 全 `/api/paper/*` エンドポイントは `system_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境を使用する。注文・ポジション情報は **moomoo SDK を正** とし、ローカル DB には保存しない。
-
-POST /api/paper/orders
+POST /api/trading/orders
 
 - 注文を発行し、バリデーション → リスクチェック → moomoo 発注を実行する。
 - Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), `qty`, `limit_price` (LIMIT時必須), `session`（任意, `RTH/ETH/ALL/NONE`）, `confirmed`（live モード時に true 必須）。
 - live モード時、`confirmed: false` では発注されず `CONFIRMATION_REQUIRED` が返る。
 - バリデーション: 資金余力、ポジション上限、broker 未決済注文による二重発注チェック。
 
-DELETE /api/paper/orders/{broker_order_id}
+DELETE /api/trading/orders/{broker_order_id}
 
 - moomoo の `broker_order_id` を指定して注文をキャンセルする。
 - キャンセル可能なのは PENDING または PARTIAL 状態の注文のみ。
 
-GET /api/paper/orders
+GET /api/trading/orders
 
-- 当日注文を moomoo からリアルタイム取得し、新しい順で返す。
+- moomoo から注文一覧を取得し、新しい順で返す。
+- クエリ: `history`（履歴注文）, `start_date`, `end_date`, `open_only`（未決済のみ）。
 
-POST /api/paper/orders/evaluate
+GET /api/trading/executions
 
-- moomoo から未決済注文を再取得して返す。
+- moomoo から当日約定または履歴約定を取得する。
+- クエリ: `history`, `start_date`, `end_date`。
 
-GET /api/paper/positions
+GET /api/trading/positions
 
 - moomoo から保有ポジションと資金サマリを取得する。
 - `auto_trade_enabled` は DB の `paper_positions` フラグをマージする。
 
-PATCH /api/paper/positions/{symbol}/auto-trade
+PATCH /api/trading/positions/{symbol}/auto-trade
 
 - 指定銘柄の自動売買対象フラグを更新する。
 
-POST /api/paper/sync-positions
+POST /api/trading/sync-positions
 
 - broker 保有銘柄に対応する `auto_trade` フラグ行を DB に確保する。
 
-POST /api/paper/check-risk
+POST /api/trading/check-risk
 
 - 全保有ポジションを現在価格で評価し、損切・利確の閾値（BotSetting の stop_loss_pct / take_profit_pct）に達したものを自動決済する。
 - 日次実現損益と最大損失上限も返す。
 
-POST /api/paper/emergency-stop
+POST /api/trading/emergency-stop
 
 - 緊急停止を有効化し、全保有ポジションを成行決済する。以降の新規注文はリジェクトされる。
 - クエリ: `reason`（停止理由）, `activate`（true=有効化, false=解除）。
 
-POST /api/paper/close-all-positions
+POST /api/trading/close-all-positions
 
 - 保有中の全ポジションを成行決済する。市場終了前の手仕舞いに使用。
 - クエリ: `reason`（決済理由、デフォルト "session_close"）。

@@ -3,7 +3,7 @@
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
@@ -13,6 +13,7 @@ from app.factories.broker_factory import BrokerFactory
 from app.interfaces.broker_gateway import BrokerGateway
 from app.repositories.paper_position_repository import PaperPositionRepository
 from app.repositories.system_setting_repository import SystemSettingRepository
+from app.schemas.broker import BrokerExecutionsResponse
 from app.schemas.order import CancelOrderResponse, OrderRequest, OrderResponse
 from app.schemas.position import (
     PaperPositionResponse,
@@ -25,6 +26,7 @@ from app.services.audit_service import AuditService
 from app.services.broker_order_helpers import (
     broker_row_to_response,
     filter_open_orders,
+    is_open_order_status,
     map_moomoo_status,
     pending_qty_for_symbol,
 )
@@ -171,23 +173,59 @@ class TradingService:
         """moomoo からポジションと口座情報を取得し、auto_trade フラグをマージする。"""
         return self._get_broker_positions()
 
-    def get_orders(self) -> list[OrderResponse]:
-        """moomoo から当日注文一覧を取得する。"""
-        broker_resp = self.broker.get_orders(history=False)
+    def get_orders(
+        self,
+        history: bool = False,
+        start_date: date | None = None,
+        end_date: date | None = None,
+        open_only: bool = False,
+    ) -> list[OrderResponse]:
+        """moomoo から注文一覧を取得する。
+
+        Args:
+            history: true の場合は履歴注文を取得する。
+            start_date: 履歴取得の開始日。
+            end_date: 履歴取得の終了日。
+            open_only: true の場合は未決済注文のみ返す。
+
+        Returns:
+            新しい順に並べた OrderResponse のリスト。
+        """
+        broker_resp = self.broker.get_orders(
+            history=history,
+            start_date=start_date.isoformat() if start_date else None,  # type: ignore[arg-type]
+            end_date=end_date.isoformat() if end_date else None,  # type: ignore[arg-type]
+        )
         if broker_resp.status != "ok":
             return []
 
         results: list[OrderResponse] = []
         for bo in broker_resp.orders:
             resp = broker_row_to_response(bo)
-            if resp is not None:
-                results.append(resp)
+            if resp is None:
+                continue
+            if open_only and not is_open_order_status(resp.status):
+                continue
+            results.append(resp)
 
         results.sort(
             key=lambda r: r.created_at or datetime.min.replace(tzinfo=timezone.utc),
             reverse=True,
         )
         return results
+
+    def get_executions(
+        self,
+        history: bool = False,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> BrokerExecutionsResponse:
+        """moomoo から約定一覧を取得する。"""
+        return self.broker.get_executions(
+            history=history,
+            start_date=start_date.isoformat() if start_date else None,  # type: ignore[arg-type]
+            end_date=end_date.isoformat() if end_date else None,  # type: ignore[arg-type]
+        )
 
     def evaluate_pending_orders(self) -> list[OrderResponse]:
         """moomoo から未決済注文を再取得して返す。"""

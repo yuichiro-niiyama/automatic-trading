@@ -1,5 +1,6 @@
-"""紙取引 API エンドポイント（paper/live 共通。注文・ポジションは moomoo を正とする）。"""
+"""取引 API エンドポイント（paper/live 共通。注文・ポジションは moomoo を正とする）。"""
 
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
@@ -7,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
+from app.schemas.broker import BrokerExecutionsResponse
 from app.schemas.order import CancelOrderResponse, OrderRequest, OrderResponse
 from app.schemas.position import (
     PaperPositionSummaryResponse,
@@ -17,14 +19,21 @@ from app.schemas.position import (
 from app.services.risk_service import EmergencyStopResult, RiskCheckResult
 from app.services.trading_service import TradingService
 
-router = APIRouter(prefix="/paper")
+router = APIRouter(prefix="/trading")
+
+
+def _parse_date(value: str | None) -> date | None:
+    """YYYY-MM-DD 文字列を date に変換する。"""
+    if not value:
+        return None
+    return date.fromisoformat(value)
 
 
 @router.post(
     "/orders",
     response_model=OrderResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="注文を発行（paper/live 共通）",
+    summary="注文を発行",
     description=(
         "paper/live 共通の注文 API。moomoo へ発注し、ステータスを broker から取得します。"
         "live モードでは confirmed=true が必須です。"
@@ -43,35 +52,66 @@ def place_order(
 @router.get(
     "/orders",
     response_model=list[OrderResponse],
-    summary="注文一覧を取得（paper/live 共通）",
-    description="moomoo から当日注文をリアルタイム取得します。",
+    summary="注文一覧を取得",
+    description=(
+        "moomoo から注文一覧を取得します。"
+        "history=true で履歴注文、open_only=true で未決済のみ返します。"
+    ),
 )
 def list_orders(
+    history: Annotated[
+        bool,
+        Query(description="false=当日注文、true=履歴注文。", examples=[False]),
+    ] = False,
+    start_date: Annotated[
+        str | None,
+        Query(description="履歴取得の開始日（YYYY-MM-DD）。", examples=["2026-05-01"]),
+    ] = None,
+    end_date: Annotated[
+        str | None,
+        Query(description="履歴取得の終了日（YYYY-MM-DD）。", examples=["2026-05-20"]),
+    ] = None,
+    open_only: Annotated[
+        bool,
+        Query(description="true の場合、PENDING/PARTIAL のみ返す。", examples=[False]),
+    ] = False,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> list[OrderResponse]:
     """注文一覧を moomoo から取得する。"""
-    return TradingService(db, settings).get_orders()
+    return TradingService(db, settings).get_orders(
+        history=history,
+        start_date=_parse_date(start_date),
+        end_date=_parse_date(end_date),
+        open_only=open_only,
+    )
 
 
-@router.post(
-    "/orders/evaluate",
-    response_model=list[OrderResponse],
-    summary="未決済注文を再取得",
-    description="moomoo から未決済注文を再取得して返します。",
+@router.delete(
+    "/orders/{broker_order_id}",
+    response_model=CancelOrderResponse,
+    summary="注文をキャンセル",
+    description=(
+        "moomoo の broker_order_id を指定して注文をキャンセルします。"
+        "キャンセル可能なのは PENDING または PARTIAL 状態の注文のみです。"
+    ),
 )
-def evaluate_pending_orders(
+def cancel_order(
+    broker_order_id: Annotated[str, Path(description="moomoo 注文 ID。", examples=["ORD-00123456"])],
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
-) -> list[OrderResponse]:
-    """未決済注文を moomoo から再取得する。"""
-    return TradingService(db, settings).evaluate_pending_orders()
+) -> CancelOrderResponse:
+    """注文をキャンセルする。"""
+    try:
+        return TradingService(db, settings).cancel_order(broker_order_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get(
     "/positions",
     response_model=PaperPositionSummaryResponse,
-    summary="ポジション一覧を取得（paper/live 共通）",
+    summary="ポジション一覧を取得",
     description=(
         "moomoo から保有ポジションと資金サマリを取得します。"
         "auto_trade フラグは DB 設定をマージします。"
@@ -150,27 +190,6 @@ def toggle_emergency_stop(
     return svc.deactivate_emergency_stop()
 
 
-@router.delete(
-    "/orders/{broker_order_id}",
-    response_model=CancelOrderResponse,
-    summary="注文をキャンセル",
-    description=(
-        "moomoo の broker_order_id を指定して注文をキャンセルします。"
-        "キャンセル可能なのは PENDING または PARTIAL 状態の注文のみです。"
-    ),
-)
-def cancel_order(
-    broker_order_id: Annotated[str, Path(description="moomoo 注文 ID。", examples=["ORD-00123456"])],
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(get_settings),
-) -> CancelOrderResponse:
-    """注文をキャンセルする。"""
-    try:
-        return TradingService(db, settings).cancel_order(broker_order_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
 @router.post(
     "/close-all-positions",
     summary="全ポジションを決済",
@@ -203,3 +222,39 @@ def sync_positions(
 ) -> PositionSyncResponse:
     """broker 銘柄の auto_trade フラグ行を確保する。"""
     return TradingService(db, settings).sync_positions()
+
+
+@router.get(
+    "/executions",
+    response_model=BrokerExecutionsResponse,
+    summary="約定一覧を取得",
+    description=(
+        "moomoo から当日約定または履歴約定を取得します。"
+        "読み取り専用で、注文送信やポジション変更は行いません。"
+    ),
+)
+def list_executions(
+    history: Annotated[
+        bool,
+        Query(description="false=当日約定、true=履歴約定。", examples=[False]),
+    ] = False,
+    start_date: Annotated[
+        str | None,
+        Query(description="履歴取得の開始日（YYYY-MM-DD）。", examples=["2026-05-01"]),
+    ] = None,
+    end_date: Annotated[
+        str | None,
+        Query(description="履歴取得の終了日（YYYY-MM-DD）。", examples=["2026-05-20"]),
+    ] = None,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> BrokerExecutionsResponse:
+    """約定一覧を moomoo から取得する。"""
+    result = TradingService(db, settings).get_executions(
+        history=history,
+        start_date=_parse_date(start_date),
+        end_date=_parse_date(end_date),
+    )
+    if result.status != "ok":
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
+    return result

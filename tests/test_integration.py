@@ -115,7 +115,7 @@ class TestValidationBoundaries:
     def test_paper_order_invalid_side_rejected(self) -> None:
         """無効な売買方向は 422（Pydantic バリデーション、BrokerService 未到達）。"""
         resp = client.post(
-            "/api/paper/orders",
+            "/api/trading/orders",
             json={"symbol": "US.AAPL", "side": "INVALID", "order_type": "MARKET", "qty": 10},
         )
         assert resp.status_code == 422
@@ -123,7 +123,7 @@ class TestValidationBoundaries:
     def test_paper_order_missing_quantity_rejected(self) -> None:
         """数量指定なしは 422。"""
         resp = client.post(
-            "/api/paper/orders",
+            "/api/trading/orders",
             json={"symbol": "US.AAPL", "side": "BUY", "order_type": "MARKET"},
         )
         assert resp.status_code == 422
@@ -182,11 +182,11 @@ class TestRiskIntegrationRequiresOpenD:
             db.add(bs)
             db.commit()
 
-            resp = client.post("/api/paper/emergency-stop?reason=integration test&activate=true")
+            resp = client.post("/api/trading/emergency-stop?reason=integration test&activate=true")
             assert resp.json()["activated"] is True
 
             resp = client.post(
-                "/api/paper/orders",
+                "/api/trading/orders",
                 json={"symbol": "US.AAPL", "side": "BUY", "order_type": "MARKET", "qty": 10},
             )
             assert resp.json()["status"] == "REJECTED"
@@ -203,7 +203,7 @@ class TestRiskIntegrationRequiresOpenD:
             db.commit()
 
             resp = client.post(
-                "/api/paper/orders",
+                "/api/trading/orders",
                 json={"symbol": "US.MSFT", "side": "BUY", "order_type": "MARKET", "qty": 10},
             )
             assert resp.json()["status"] == "REJECTED"
@@ -213,7 +213,7 @@ class TestRiskIntegrationRequiresOpenD:
 
     def test_emergency_stop_deactivate_when_not_active(self) -> None:
         """緊急停止が無効の状態で解除してもエラーにならない。"""
-        resp = client.post("/api/paper/emergency-stop?reason=test&activate=false")
+        resp = client.post("/api/trading/emergency-stop?reason=test&activate=false")
         assert resp.status_code == 200
         assert resp.json()["activated"] is False
 
@@ -229,7 +229,7 @@ class TestPaperTradingRequiresOpenD:
     def test_order_rejected_when_no_price(self) -> None:
         """価格を取得できない銘柄はリジェクトされる。"""
         resp = client.post(
-            "/api/paper/orders",
+            "/api/trading/orders",
             json={"symbol": "US.NONEXISTENT", "side": "BUY", "order_type": "MARKET", "qty": 10},
         )
         assert resp.status_code == 201
@@ -246,7 +246,7 @@ class TestPaperTradingRequiresOpenD:
             db.add(pos)
             db.commit()
 
-            resp = client.post("/api/paper/emergency-stop?reason=test&activate=true")
+            resp = client.post("/api/trading/emergency-stop?reason=test&activate=true")
             assert resp.json()["activated"] is True
 
             bot_repo = BotSettingRepository(db)

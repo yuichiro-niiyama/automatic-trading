@@ -47,7 +47,7 @@ live モードでの発注は二段階確認が必要。
 
 1. **確認リクエスト**（`confirmed: false`）
    ```
-   POST /api/paper/orders
+   POST /api/trading/orders
    {
      "symbol": "US.AAPL",
      "side": "BUY",
@@ -60,7 +60,7 @@ live モードでの発注は二段階確認が必要。
 
 2. **確定リクエスト**（`confirmed: true`）
    ```
-   POST /api/paper/orders
+   POST /api/trading/orders
    {
      "symbol": "US.AAPL",
      "side": "BUY",
@@ -76,7 +76,7 @@ live モードでの発注は二段階確認が必要。
 ### 緊急停止の発動
 
 ```
-POST /api/paper/emergency-stop?reason=market_crash&activate=true
+POST /api/trading/emergency-stop?reason=market_crash&activate=true
 ```
 
 - 全ポジションが成行決済される。
@@ -86,13 +86,13 @@ POST /api/paper/emergency-stop?reason=market_crash&activate=true
 ### 緊急停止の解除
 
 ```
-POST /api/paper/emergency-stop?activate=false
+POST /api/trading/emergency-stop?activate=false
 ```
 
 ### 全ポジション手動決済
 
 ```
-POST /api/positions/close-all
+POST /api/trading/close-all-positions
 ```
 
 ## 5. デイトレプロ設定（小額資金向け）
@@ -171,16 +171,16 @@ US.MARA: candles=200 BUY->BUY | vol[OK ...] | atr[OK ...] | trend[OK ...]
 ## 6. 監視項目
 
 - Bot 状態: `GET /api/bot/status` で trading_mode, daily_realized_pl, emergency_stop を定期確認
-- 注文一覧: `GET /api/paper/orders` で未決済・約定状況を確認
-- ポジション: `GET /api/paper/positions` で保有状況と含み損益を確認
-- 損切・利確: `POST /api/paper/check-risk` で閾値判定を手動実行可能
+- 注文一覧: `GET /api/trading/orders` で未決済・約定状況を確認
+- ポジション: `GET /api/trading/positions` で保有状況と含み損益を確認
+- 損切・利確: `POST /api/trading/check-risk` で閾値判定を手動実行可能
 
 ## 7. トラブルシューティング
 
 | 症状 | 確認項目 | 対処 |
 |------|----------|------|
 | 注文が通らない | Bot 状態、緊急停止 | GET /api/bot/status |
-| 二重発注の疑い | 注文一覧 | GET /api/paper/orders |
-| 想定外のポジション | ポジション一覧 | GET /api/paper/positions |
+| 二重発注の疑い | 注文一覧 | GET /api/trading/orders |
+| 想定外のポジション | ポジション一覧 | GET /api/trading/positions |
 | OpenD 切断 | Broker 状態 | GET /api/broker/status |
 | 損失拡大 | 日次損益 | GET /api/bot/status → 緊急停止 |
