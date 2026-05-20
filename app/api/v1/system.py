@@ -24,15 +24,18 @@ router = APIRouter(prefix="/system")
     summary="システム設定の取得",
     description="証券会社、取引市場、通貨、許可注文種別など現在のシステム設定を返します。",
 )
-def get_system_settings(db: Session = Depends(get_db)) -> SystemSettingsResponse:
+def get_system_settings(db: Session = Depends(get_db), settings: Settings = Depends(get_settings)) -> SystemSettingsResponse:
     """システム設定を取得する。"""
+    from app.factories.broker_factory import BrokerFactory
+
     setting = SystemSettingRepository(db).get_latest()
+    profile = BrokerFactory.create_from_db(db, settings).profile
     return SystemSettingsResponse(
         trading_mode=setting.trading_mode,
-        security_firm=setting.security_firm,
-        market=setting.market,
-        currency=setting.currency,
-        allowed_order_types=setting.allowed_order_types,
+        security_firm=profile.security_firm_str,
+        market=profile.market_str,
+        currency=profile.currency_str,
+        allowed_order_types=",".join(profile.allowed_order_types),
     )
 
 
@@ -70,19 +73,25 @@ def update_system_settings(
         setting.allowed_order_types = body.allowed_order_types
 
     repo.update(setting)
+    from app.factories.broker_factory import BrokerFactory
+    from app.services.cache_service import market_data_cache, setting_cache
+
+    market_data_cache.invalidate_prefix("broker:")
+    setting_cache.invalidate("system_setting")
+    profile = BrokerFactory.create_from_db(db, settings).profile
     audit.log("SYSTEM_SETTINGS_UPDATED", "system_setting", str(setting.id), {
         "trading_mode": setting.trading_mode,
-        "security_firm": setting.security_firm,
-        "market": setting.market,
-        "currency": setting.currency,
-        "allowed_order_types": setting.allowed_order_types,
+        "security_firm": profile.security_firm_str,
+        "market": profile.market_str,
+        "currency": profile.currency_str,
+        "allowed_order_types": ",".join(profile.allowed_order_types),
     })
 
     return SystemSettingsUpdateResponse(
         message="System settings updated.",
         trading_mode=setting.trading_mode,
-        security_firm=setting.security_firm,
-        market=setting.market,
-        currency=setting.currency,
-        allowed_order_types=setting.allowed_order_types,
+        security_firm=profile.security_firm_str,
+        market=profile.market_str,
+        currency=profile.currency_str,
+        allowed_order_types=",".join(profile.allowed_order_types),
     )

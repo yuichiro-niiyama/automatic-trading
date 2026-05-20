@@ -1268,11 +1268,6 @@ class BrokerService(BrokerGateway):
             if self._is_matching_trade_env(account.get("trd_env"), target_env):
                 return acc_id
 
-        # 3) fallback: 先頭の有効 acc_id
-        for account in sorted_accounts:
-            acc_id = self._to_positive_int(account.get("acc_id"))
-            if acc_id is not None:
-                return acc_id
         return None
 
     def _sort_accounts_by_priority(

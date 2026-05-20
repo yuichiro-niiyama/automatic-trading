@@ -38,12 +38,13 @@ class TradingProfile:
         settings: Settings,
         db_system: Any | None = None,
     ) -> "TradingProfile":
-        """DB(system_settings) > 環境別.env > 共通.env > デフォルト の優先順位で解決する。
+        """接続設定を解決する。
 
-        Args:
-            client: moomoo SDK ラッパー。
-            settings: アプリケーション設定。
-            db_system: SystemSetting ORM オブジェクト（None の場合は .env のみ）。
+        優先順位:
+        - trading_mode: DB > 共通 env
+        - security_firm / currency / allowed_order_types:
+          モード別 env > DB > 共通 env（paper/live で接続先が変わるため）
+        - market: DB > 共通 env
         """
         sdk = client.sdk
 
@@ -57,15 +58,12 @@ class TradingProfile:
 
         # --- security_firm ---
         db_firm = str(getattr(db_system, "security_firm", "") or "").strip() if db_system else ""
-        if db_firm:
-            firm_str = db_firm.upper()
-        else:
-            if trading_mode == "live":
-                firm_str = (settings.moomoo_security_firm_live or "").strip().upper()
-            else:
-                firm_str = (settings.moomoo_security_firm_paper or "").strip().upper()
-            if not firm_str:
-                firm_str = (settings.moomoo_security_firm or "").strip().upper()
+        mode_firm = (
+            (settings.moomoo_security_firm_live or "").strip().upper()
+            if trading_mode == "live"
+            else (settings.moomoo_security_firm_paper or "").strip().upper()
+        )
+        firm_str = mode_firm or db_firm.upper() or (settings.moomoo_security_firm or "").strip().upper()
         if firm_str:
             security_firm = getattr(sdk.SecurityFirm, firm_str, sdk.SecurityFirm.FUTUINC)
         else:
@@ -82,15 +80,14 @@ class TradingProfile:
 
         # --- currency ---
         db_currency = str(getattr(db_system, "currency", "") or "").strip() if db_system else ""
-        if db_currency:
-            currency_str = db_currency.upper()
-        else:
-            if trading_mode == "live":
-                currency_str = (settings.moomoo_currency_live or "").strip().upper()
-            else:
-                currency_str = (settings.moomoo_currency_paper or "").strip().upper()
-            if not currency_str:
-                currency_str = "JPY" if firm_str == "FUTUJP" else "USD"
+        mode_currency = (
+            (settings.moomoo_currency_live or "").strip().upper()
+            if trading_mode == "live"
+            else (settings.moomoo_currency_paper or "").strip().upper()
+        )
+        currency_str = mode_currency or db_currency.upper()
+        if not currency_str:
+            currency_str = "JPY" if firm_str == "FUTUJP" else "USD"
         if hasattr(sdk, "Currency") and hasattr(sdk.Currency, currency_str):
             currency = getattr(sdk.Currency, currency_str)
         else:
@@ -98,15 +95,12 @@ class TradingProfile:
 
         # --- allowed_order_types ---
         db_types = str(getattr(db_system, "allowed_order_types", "") or "").strip() if db_system else ""
-        if db_types:
-            types_str = db_types
-        else:
-            if trading_mode == "live":
-                types_str = (settings.moomoo_allowed_order_types_live or "").strip()
-            else:
-                types_str = (settings.moomoo_allowed_order_types_paper or "").strip()
-            if not types_str:
-                types_str = settings.moomoo_allowed_order_types or "NORMAL,MARKET"
+        mode_types = (
+            (settings.moomoo_allowed_order_types_live or "").strip()
+            if trading_mode == "live"
+            else (settings.moomoo_allowed_order_types_paper or "").strip()
+        )
+        types_str = mode_types or db_types or (settings.moomoo_allowed_order_types or "NORMAL,MARKET")
         allowed = [t.strip().upper() for t in types_str.split(",") if t.strip()] or ["NORMAL"]
 
         return cls(

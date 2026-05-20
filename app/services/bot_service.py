@@ -17,7 +17,7 @@ from app.schemas.bot import (
     BotStatusResponse,
 )
 from app.services.audit_service import AuditService
-from app.services.cache_service import setting_cache
+from app.services.cache_service import market_data_cache, setting_cache
 from app.services.pnl_service import PnlService
 
 
@@ -44,12 +44,13 @@ class BotService:
         bot_setting = self.bot_setting_repo.get_latest()
         system_setting = self.system_setting_repo.get_latest()
         daily_pl = self._compute_daily_realized_pl()
+        connection = self._resolved_connection_settings(system_setting)
 
         return BotStatusResponse(
             trading_mode=system_setting.trading_mode,
-            security_firm=system_setting.security_firm,
-            market=system_setting.market,
-            currency=system_setting.currency,
+            security_firm=connection["security_firm"],
+            market=connection["market"],
+            currency=connection["currency"],
             emergency_stop_active=bot_setting.emergency_stop_active,
             emergency_stop_reason=bot_setting.emergency_stop_reason,
             daily_realized_pl=daily_pl,
@@ -90,6 +91,7 @@ class BotService:
         if request.trading_mode == "paper" and previous_mode == "live":
             system_setting.trading_mode = "paper"
             self.system_setting_repo.update(system_setting)
+            self._invalidate_mode_caches()
             self.audit.log("MODE_CHANGE", "system_setting", str(system_setting.id), {
                 "previous_mode": previous_mode, "new_mode": "paper",
             })
@@ -119,6 +121,7 @@ class BotService:
 
             system_setting.trading_mode = "live"
             self.system_setting_repo.update(system_setting)
+            self._invalidate_mode_caches()
             self.audit.log("MODE_CHANGE", "system_setting", str(system_setting.id), {
                 "previous_mode": previous_mode, "new_mode": "live",
             })
@@ -246,3 +249,21 @@ class BotService:
     def _compute_daily_realized_pl(self) -> Decimal:
         """本取引日の実現損益を moomoo 履歴から算出する。"""
         return PnlService(self.db, self.settings)._compute_realized_pl()
+
+    @staticmethod
+    def _invalidate_mode_caches() -> None:
+        """paper/live 切替後に broker キャッシュと設定キャッシュを破棄する。"""
+        market_data_cache.invalidate_prefix("broker:")
+        setting_cache.invalidate("system_setting")
+        setting_cache.invalidate("bot_setting")
+
+    def _resolved_connection_settings(self, system_setting) -> dict[str, str]:
+        """TradingProfile 解決後の接続設定を返す。"""
+        from app.factories.broker_factory import BrokerFactory
+
+        profile = BrokerFactory.create_from_db(self.db, self.settings).profile
+        return {
+            "security_firm": profile.security_firm_str,
+            "market": profile.market_str,
+            "currency": profile.currency_str,
+        }

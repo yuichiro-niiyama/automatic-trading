@@ -488,6 +488,7 @@ class TradingService:
         total_assets = None
         account_market_val = None
         account_unrealized_pl = None
+        summary_message = "ok"
         account = self.broker.get_account_information()
         if account.status == "ok" and account.funds:
             funds = account.funds[0]
@@ -495,6 +496,10 @@ class TradingService:
             total_assets = self._safe_decimal(funds.get("total_assets"))
             account_market_val = self._safe_decimal(funds.get("market_val"))
             account_unrealized_pl = self._safe_decimal(funds.get("unrealized_pl"))
+        elif account.status != "ok":
+            summary_message = account.message or "Broker account fetch failed."
+        elif not account.funds:
+            summary_message = "Broker account funds are empty."
 
         pos_responses.sort(key=lambda p: p.symbol)
         return PaperPositionSummaryResponse(
@@ -504,7 +509,7 @@ class TradingService:
             total_assets=total_assets,
             account_market_val=account_market_val,
             account_unrealized_pl=account_unrealized_pl,
-            message="ok",
+            message=summary_message,
         )
 
     def _fetch_prices(self, symbol: str) -> tuple[float, float | None, float | None]:
