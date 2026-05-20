@@ -7,7 +7,6 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.models.order import Order
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.system_setting_repository import SystemSettingRepository
 from app.schemas.bot import (
@@ -19,6 +18,7 @@ from app.schemas.bot import (
 )
 from app.services.audit_service import AuditService
 from app.services.cache_service import setting_cache
+from app.services.pnl_service import PnlService
 
 
 @dataclass
@@ -244,23 +244,5 @@ class BotService:
         return (today_start_et + timedelta(hours=offset)).replace(tzinfo=timezone.utc)
 
     def _compute_daily_realized_pl(self) -> Decimal:
-        """本取引日に約定した売り注文から実現損益を概算する。取引日は ET 4:00 区切り。
-
-        Returns:
-            本取引日の実現損益（概算）。
-        """
-        if self._trading_mode is None:
-            self._trading_mode = self.system_setting_repo.get_latest().trading_mode
-        today_start = self._market_day_start()
-        filled_orders = self.db.query(Order).filter(
-            Order.status == "FILLED",
-            Order.updated_at >= today_start,
-            Order.side == "SELL",
-            Order.trading_mode == self._trading_mode,
-        ).all()
-
-        pl = Decimal("0")
-        for o in filled_orders:
-            if o.filled_price is not None and o.price is not None and o.price > 0:
-                pl += (o.filled_price - o.price) * o.filled_qty
-        return pl
+        """本取引日の実現損益を moomoo 履歴から算出する。"""
+        return PnlService(self.db, self.settings)._compute_realized_pl()

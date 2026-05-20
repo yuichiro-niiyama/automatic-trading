@@ -4,9 +4,7 @@
 横断的に検証する。OpenD に依存するテストはスキップされる。
 """
 
-import uuid
 from collections.abc import Generator
-from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
@@ -18,7 +16,6 @@ from sqlalchemy.pool import StaticPool
 from app.core.database import get_db
 from app.main import app
 from app.models.bot_setting import BotSetting
-from app.models.order import Order
 from app.models.paper_position import PaperPosition
 from app.models.system_setting import SystemSetting
 from app.models.watchlist_item import WatchlistItem
@@ -41,7 +38,7 @@ engine = create_engine(
 )
 TestingSessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 
-for table_cls in [WatchlistItem, Order, PaperPosition, BotSetting, SystemSetting]:
+for table_cls in [WatchlistItem, PaperPosition, BotSetting, SystemSetting]:
     table_cls.__table__.create(bind=engine, checkfirst=True)
 
 
@@ -62,7 +59,7 @@ def _clean_all() -> Generator[None, None, None]:
     """全テストテーブルをクリーンアップする。"""
     db = TestingSessionLocal()
     try:
-        for table_cls in [Order, PaperPosition, WatchlistItem, BotSetting, SystemSetting]:
+        for table_cls in [PaperPosition, WatchlistItem, BotSetting, SystemSetting]:
             db.execute(delete(table_cls))
         db.commit()
     finally:
@@ -198,21 +195,11 @@ class TestRiskIntegrationRequiresOpenD:
             db.close()
 
     def test_daily_loss_limit_blocks_orders(self) -> None:
-        """日次損失が上限を超えると新規注文がブロックされる。"""
+        """日次損失が上限を超えると新規注文がブロックされる（moomoo 実現損益ベース）。"""
         db = next(override_get_db())
         try:
             bs = BotSetting(max_daily_loss=Decimal("100"), take_profit_pct=Decimal("10"), stop_loss_pct=Decimal("5"))
             db.add(bs)
-
-            order = Order(
-                id=uuid.uuid4(),
-                symbol="US.AAPL", side="SELL", order_type="MARKET",
-                qty=10, price=Decimal("150.0"), filled_qty=10, filled_price=Decimal("130.0"),
-                status="FILLED",
-                created_at=datetime.now(timezone.utc),
-                updated_at=datetime.now(timezone.utc),
-            )
-            db.add(order)
             db.commit()
 
             resp = client.post(
@@ -255,7 +242,7 @@ class TestPaperTradingRequiresOpenD:
         try:
             bs = BotSetting(max_daily_loss=Decimal("1000"), take_profit_pct=Decimal("10"), stop_loss_pct=Decimal("5"))
             db.add(bs)
-            pos = PaperPosition(symbol="US.AAPL", qty=10, avg_cost_price=Decimal("150.0"))
+            pos = PaperPosition(symbol="US.AAPL", auto_trade_enabled=True)
             db.add(pos)
             db.commit()
 

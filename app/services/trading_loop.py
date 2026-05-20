@@ -18,19 +18,19 @@ from app.repositories.strategy_set_repository import (
     StrategySetSymbolRepository,
 )
 from app.repositories.watchlist_repository import WatchlistRepository
-from app.schemas.order import PaperOrderRequest
-from app.services.broker_service import BrokerService
-from app.services.moomoo_client import MoomooClient
-from app.services.trading_profile import TradingProfile
+from app.core.trading_constants import AUTO_SCHEDULE_INTERVAL_SEC, DEFAULT_CYCLE_INTERVAL_SEC, USMarketSession
+from app.factories.broker_factory import BrokerFactory
+from app.services.broker_order_helpers import filter_open_orders
 from app.services.cache_service import setting_cache
-from app.services.paper_trading_service import PaperTradingService
 from app.services.risk_service import RiskService, RuntimeRiskSnapshot
 from app.services.signal_service import SignalService
+from app.services.trading_mode_policy import TradingModePolicy
+from app.services.trading_service import TradingService
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CYCLE_INTERVAL = 10
-AUTO_SCHEDULE_INTERVAL = 30  # スケジューラーの確認間隔（秒）
+DEFAULT_CYCLE_INTERVAL = DEFAULT_CYCLE_INTERVAL_SEC
+AUTO_SCHEDULE_INTERVAL = AUTO_SCHEDULE_INTERVAL_SEC
 JST = timezone(timedelta(hours=9))
 
 
@@ -54,6 +54,8 @@ class TradingLoop:
         self._task: asyncio.Task | None = None
         self._scheduler_task: asyncio.Task | None = None
         self._auto_close_done = False
+        self._placed_minute_keys: set[str] = set()
+        self._placed_minute_bucket = ""
 
     @property
     def is_running(self) -> bool:
@@ -226,7 +228,7 @@ class TradingLoop:
             db: この操作で使用する SQLAlchemy セッション。
         """
         try:
-            svc = PaperTradingService(db, self.settings)
+            svc = TradingService(db, self.settings)
             result = svc.close_all_positions(reason="auto_session_close")
             logger.info(
                 "Auto-close: %s closed, %s failed. Symbols: %s",
@@ -278,27 +280,13 @@ class TradingLoop:
 
     @staticmethod
     def _is_rth() -> bool:
-        """現在が米国通常取引時間（RTH 9:30-16:00 ET）かを返す。"""
-        from datetime import datetime, timezone
-        from zoneinfo import ZoneInfo
-        et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
-        if et.weekday() >= 5:
-            return False
-        total = et.hour * 60 + et.minute
-        return 9 * 60 + 30 <= total < 16 * 60
+        """現在が米国通常取引時間（RTH）かを返す。"""
+        return USMarketSession.is_rth()
 
     @staticmethod
     def _is_eth() -> bool:
-        """現在が米国拡張時間（ETH: 4:00-9:30 / 16:00-20:00 ET）かを返す。"""
-        from datetime import datetime, timezone
-        from zoneinfo import ZoneInfo
-        et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
-        if et.weekday() >= 5:
-            return False
-        total = et.hour * 60 + et.minute
-        in_pre = 4 * 60 <= total < 9 * 60 + 30
-        in_after = 16 * 60 <= total < 20 * 60
-        return in_pre or in_after
+        """現在が米国拡張時間（ETH）かを返す。"""
+        return USMarketSession.is_eth()
 
     def _execute_cycle(self, db) -> None:
         """1サイクルの取引処理。
@@ -368,9 +356,7 @@ class TradingLoop:
             return
 
         # moomoo から最新ポジションを直接取得（ローカルDB不使用）
-        client = MoomooClient(self.settings.moomoo_opend_host, self.settings.moomoo_opend_port)
-        profile = TradingProfile.create(client, self.settings, db_system=system_setting)
-        broker = BrokerService(client, profile)
+        broker = BrokerFactory.create(self.settings, db_system=system_setting)
         broker_resp = broker.get_positions()
         positions_all: dict[str, SimpleNamespace] = {}
         price_by_symbol: dict[str, float] = {}
@@ -405,16 +391,15 @@ class TradingLoop:
             except Exception:
                 total_assets_decimal = None
 
+        mode_policy = TradingModePolicy(system_setting.trading_mode, broker)
         paper_eth_mode = False
         if system_setting.trading_mode == "paper":
-            if self._is_rth():
+            if USMarketSession.is_rth():
                 paper_eth_mode = False
+            elif mode_policy.allows_paper_eth_trading() and USMarketSession.is_eth():
+                paper_eth_mode = True
             else:
-                paper_eth_allowed = broker.supports_us_margin_paper_eth(accounts=account.accounts if account.status == "ok" else None)
-                if paper_eth_allowed and self._is_eth():
-                    paper_eth_mode = True
-                else:
-                    return
+                return
 
         risk_snapshot = RuntimeRiskSnapshot(
             broker_positions=broker_positions_rows,
@@ -422,18 +407,24 @@ class TradingLoop:
             excluded_symbols=excluded_symbols,
         )
         risk_svc = RiskService(db, self.settings, broker=broker, runtime_snapshot=risk_snapshot)
-        trading_snapshot = PaperTradingService.RuntimeTradingSnapshot(
+        open_orders_resp = broker.get_orders(history=False)
+        open_order_rows = (
+            filter_open_orders(open_orders_resp.orders)
+            if open_orders_resp.status == "ok" else []
+        )
+        trading_snapshot = TradingService.RuntimeTradingSnapshot(
             price_by_symbol=price_by_symbol,
             available_cash=available_cash,
+            open_order_rows=open_order_rows,
         )
-        trading_svc = PaperTradingService(
+        trading_svc = TradingService(
             db,
             self.settings,
             broker=broker,
             risk_service=risk_svc,
             runtime_snapshot=trading_snapshot,
         )
-        signal_svc = SignalService(self.settings, profile=profile)
+        signal_svc = SignalService(self.settings, profile=broker.profile)
         block_auto_entry = bool(bot_setting.auto_close_before_end and self._auto_close_done)
 
         # 全銘柄×全戦略のシグナル評価リクエストを収集し、一括でローソク足取得
@@ -542,8 +533,8 @@ class TradingLoop:
             ))
         return result
 
-    @staticmethod
     def _execute_signal(
+        self,
         symbol: str,
         pos,
         result,
@@ -567,12 +558,16 @@ class TradingLoop:
             has_short: 空売りポジション保有中か。
             long_ok: 信用買いが許可されているか。
             short_ok: 信用売りが許可されているか。
-            trading_svc: PaperTradingService インスタンス。
+            trading_svc: TradingService インスタンス。
             paper_eth_mode: paper かつ ETH 取引許可モードか。
             block_auto_entry: True の場合、シグナル由来の新規注文を抑止する。
         """
         now = datetime.now(timezone.utc)
         minute_key = now.strftime("%Y%m%d%H%M")
+        if minute_key != self._placed_minute_bucket:
+            self._placed_minute_bucket = minute_key
+            self._placed_minute_keys.clear()
+
         order_type = "NORMAL" if paper_eth_mode else "MARKET"
         session = "ETH" if paper_eth_mode else None
         limit_price = float(result.latest_price) if (paper_eth_mode and result.latest_price and result.latest_price > 0) else None
@@ -584,17 +579,24 @@ class TradingLoop:
             logger.info("Skip auto %s due to post-auto-close guard: %s", result.signal, symbol)
             return
 
+        def _should_place(action_key: str) -> bool:
+            key = f"{action_key}_{symbol}_{minute_key}"
+            if key in self._placed_minute_keys:
+                return False
+            self._placed_minute_keys.add(key)
+            return True
+
         if result.signal == "BUY" and long_ok:
             if has_short:
                 cover_qty = min(qty, abs(pos.qty))
-                idem_key = f"auto_cover_{symbol}_{minute_key}"
+                if not _should_place("auto_cover"):
+                    return
                 resp = trading_svc.place_order(
-                    PaperOrderRequest(
+                    OrderRequest(
                         symbol=symbol, side="BUY", order_type=order_type,
                         limit_price=limit_price,
                         session=session,
                         qty=cover_qty, confirmed=True,
-                        idempotency_key=idem_key, strategy_name=result.strategy_name,
                     )
                 )
                 logger.info(
@@ -602,14 +604,14 @@ class TradingLoop:
                     symbol, cover_qty, resp.status, resp.message,
                 )
             elif not has_long:
-                idem_key = f"auto_long_{symbol}_{minute_key}"
+                if not _should_place("auto_long"):
+                    return
                 resp = trading_svc.place_order(
-                    PaperOrderRequest(
+                    OrderRequest(
                         symbol=symbol, side="BUY", order_type=order_type,
                         limit_price=limit_price,
                         session=session,
                         qty=qty, confirmed=True,
-                        idempotency_key=idem_key, strategy_name=result.strategy_name,
                     )
                 )
                 logger.info(
@@ -620,14 +622,14 @@ class TradingLoop:
         elif result.signal == "SELL" and short_ok:
             if has_long:
                 sell_qty = min(qty, pos.qty)
-                idem_key = f"auto_sell_{symbol}_{minute_key}"
+                if not _should_place("auto_sell"):
+                    return
                 resp = trading_svc.place_order(
-                    PaperOrderRequest(
+                    OrderRequest(
                         symbol=symbol, side="SELL", order_type=order_type,
                         limit_price=limit_price,
                         session=session,
                         qty=sell_qty, confirmed=True,
-                        idempotency_key=idem_key, strategy_name=result.strategy_name,
                     )
                 )
                 logger.info(
@@ -635,14 +637,14 @@ class TradingLoop:
                     symbol, sell_qty, resp.status, resp.message,
                 )
             elif not has_short:
-                idem_key = f"auto_short_{symbol}_{minute_key}"
+                if not _should_place("auto_short"):
+                    return
                 resp = trading_svc.place_order(
-                    PaperOrderRequest(
+                    OrderRequest(
                         symbol=symbol, side="SELL", order_type=order_type,
                         limit_price=limit_price,
                         session=session,
                         qty=qty, confirmed=True,
-                        idempotency_key=idem_key, strategy_name=result.strategy_name,
                     )
                 )
                 logger.info(

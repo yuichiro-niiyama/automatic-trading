@@ -48,5 +48,4 @@ class PnlSummaryResponse(BaseModel):
     account_growth: Decimal | None = Field(default=None, description="損益合計（資産総額 - 基準元本）。moomooベース。", examples=["88.14"])
     realized_pl_account: Decimal | None = Field(default=None, description="実現損益（損益合計 - 評価損益）。moomoo口座ベース。", examples=["71.89"])
     by_symbol: list[SymbolPerformance] = Field(description="銘柄別パフォーマンス。")
-    by_strategy: list[dict] = Field(description="戦略別パフォーマンス。")
 

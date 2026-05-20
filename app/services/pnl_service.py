@@ -6,13 +6,11 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.models.order import Order
+from app.core.trading_constants import USMarketSession
+from app.factories.broker_factory import BrokerFactory
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.system_setting_repository import SystemSettingRepository
 from app.schemas.pnl import DailyPnlResponse, PnlSummaryResponse, SymbolPerformance
-from app.services.broker_service import BrokerService
-from app.services.moomoo_client import MoomooClient
-from app.services.trading_profile import TradingProfile
 
 
 class PnlService:
@@ -25,11 +23,9 @@ class PnlService:
         self.trading_mode = system_setting.trading_mode
         self._system_setting = system_setting
 
-    def _make_broker(self) -> BrokerService:
-        """TradingProfile を使用して BrokerService を生成する。"""
-        client = MoomooClient(self.settings.moomoo_opend_host, self.settings.moomoo_opend_port)
-        profile = TradingProfile.create(client, self.settings, db_system=self._system_setting)
-        return BrokerService(client, profile)
+    def _make_broker(self):
+        """TradingProfile を使用して BrokerGateway を生成する。"""
+        return BrokerFactory.create(self.settings, db_system=self._system_setting)
 
     def _get_base_capital(self) -> Decimal:
         """Bot設定から基準元本を取得する。未設定の場合はデフォルト。"""
@@ -112,33 +108,10 @@ class PnlService:
         )
 
     def compute_for_date(self, target: date) -> DailyPnlResponse:
-        """指定取引日の実現損益＋含み損益を計算して返す。
-
-        取引日は ET 4:00 〜 翌4:00 を区切りとする。
-
-        Args:
-            target: 取得したい取引日付（ET基準）。
-
-        Returns:
-            DailyPnlResponse。
-        """
-        day_start, day_end = self._market_day_bounds(target)
-
-        filled = self.db.query(Order).filter(
-            Order.status == "FILLED",
-            Order.updated_at >= day_start,
-            Order.updated_at < day_end,
-            Order.side == "SELL",
-            Order.trading_mode == self.trading_mode,
-        ).all()
-
-        realized = Decimal("0")
-        for o in filled:
-            if o.filled_price is not None and o.price is not None and o.filled_qty > 0:
-                realized += (o.filled_price - o.price) * o.filled_qty
-
+        """指定取引日の実現損益＋含み損益を moomoo 履歴から計算して返す。"""
+        closed = self._collect_closed_trades_from_broker_orders(start_date=target, end_date=target)
+        realized = sum((Decimal(str(t["realized_pl"])) for t in closed), Decimal("0"))
         unrealized = self._compute_unrealized_pl()
-
         return DailyPnlResponse(
             date=target,
             realized_pl=realized,
@@ -198,7 +171,6 @@ class PnlService:
             account_growth=account_growth,
             realized_pl_account=realized_account,
             by_symbol=by_sym,
-            by_strategy=self._group_by_strategy(closed_trades),
         )
 
 
@@ -291,101 +263,9 @@ class PnlService:
         end_et = start_et + timedelta(days=1)
         return start_et.astimezone(timezone.utc), end_et.astimezone(timezone.utc)
 
-    def _get_filled_orders(self, start: datetime) -> list[Order]:
-        """指定日時以降の FILLED 注文を取得する。
-
-        Args:
-            start: 検索開始日時（UTC）。
-
-        Returns:
-            該当する Order のリスト。
-        """
-        return self.db.query(Order).filter(
-            Order.status == "FILLED",
-            Order.updated_at >= start,
-            Order.trading_mode == self.trading_mode,
-        ).order_by(Order.updated_at.asc(), Order.created_at.asc()).all()
-
-    def _collect_closed_trades(self, orders: list[Order]) -> list[dict[str, object]]:
-        """約定注文からクローズ取引単位の損益を抽出する。
-
-        Args:
-            orders: FILLED 注文のリスト（BUY/SELL 両方）。
-
-        Returns:
-            クローズ取引情報のリスト。
-        """
-        position_qty: dict[str, int] = {}
-        position_avg: dict[str, Decimal] = {}
-        closed: list[dict[str, object]] = []
-
-        for o in orders:
-            qty = int(o.filled_qty or 0)
-            if qty <= 0:
-                continue
-            if o.side not in {"BUY", "SELL"}:
-                continue
-
-            exec_price = o.filled_price or o.price or o.limit_price
-            if exec_price is None or exec_price <= 0:
-                continue
-            price = Decimal(str(exec_price))
-
-            symbol = o.symbol
-            current_qty = int(position_qty.get(symbol, 0))
-            current_avg = position_avg.get(symbol, Decimal("0"))
-            remaining = qty
-
-            if o.side == "BUY":
-                if current_qty < 0:
-                    close_qty = min(abs(current_qty), remaining)
-                    realized = (current_avg - price) * close_qty
-                    closed.append({
-                        "symbol": symbol,
-                        "strategy_name": o.strategy_name or "unknown",
-                        "realized_pl": realized,
-                    })
-                    current_qty += close_qty
-                    remaining -= close_qty
-                if remaining > 0:
-                    if current_qty > 0:
-                        total_cost = current_avg * current_qty + price * remaining
-                        current_qty += remaining
-                        current_avg = total_cost / current_qty
-                    else:
-                        current_qty = remaining
-                        current_avg = price
-            else:  # SELL
-                if current_qty > 0:
-                    close_qty = min(current_qty, remaining)
-                    realized = (price - current_avg) * close_qty
-                    closed.append({
-                        "symbol": symbol,
-                        "strategy_name": o.strategy_name or "unknown",
-                        "realized_pl": realized,
-                    })
-                    current_qty -= close_qty
-                    remaining -= close_qty
-                if remaining > 0:
-                    if current_qty < 0:
-                        total_cost = current_avg * abs(current_qty) + price * remaining
-                        current_qty -= remaining
-                        current_avg = total_cost / abs(current_qty)
-                    else:
-                        current_qty = -remaining
-                        current_avg = price
-
-            if current_qty == 0:
-                current_avg = Decimal("0")
-            position_qty[symbol] = current_qty
-            position_avg[symbol] = current_avg
-
-        return closed
-
     @staticmethod
     def _group_by_symbol(trades: list[dict[str, object]]) -> list[SymbolPerformance]:
         """クローズ取引を銘柄別に集計する。"""
-
         groups: dict[str, list[dict[str, object]]] = {}
         for t in trades:
             symbol = str(t.get("symbol", ""))
@@ -408,28 +288,6 @@ class PnlService:
                 total_realized_pl=realized,
                 avg_profit_per_trade=(realized / total) if total > 0 else Decimal("0"),
             ))
-        return result
-
-    @staticmethod
-    def _group_by_strategy(trades: list[dict[str, object]]) -> list[dict]:
-        """クローズ取引を戦略別に集計する。"""
-        groups: dict[str, list[dict[str, object]]] = {}
-        for t in trades:
-            key = str(t.get("strategy_name") or "unknown")
-            groups.setdefault(key, []).append(t)
-
-        result: list[dict] = []
-        for strategy, strat_trades in sorted(groups.items()):
-            realized = sum((Decimal(str(t.get("realized_pl", 0))) for t in strat_trades), Decimal("0"))
-            wins = sum(1 for t in strat_trades if Decimal(str(t.get("realized_pl", 0))) > 0)
-            total = len(strat_trades)
-            result.append({
-                "strategy_name": strategy,
-                "total_trades": total,
-                "winning_trades": wins,
-                "win_rate": round(wins / total, 4) if total > 0 else 0,
-                "total_realized_pl": realized,
-            })
         return result
 
     def _compute_realized_pl(self) -> Decimal:
@@ -501,7 +359,7 @@ class PnlService:
                     in_start = start_date is None or trade_date >= start_date
                     in_end = end_date is None or trade_date <= end_date
                     if in_start and in_end:
-                        closed.append({"symbol": symbol, "strategy_name": "unknown", "realized_pl": realized})
+                        closed.append({"symbol": symbol, "realized_pl": realized})
                     current_qty += close_qty
                     remaining -= close_qty
                 if remaining > 0:
@@ -519,7 +377,7 @@ class PnlService:
                     in_start = start_date is None or trade_date >= start_date
                     in_end = end_date is None or trade_date <= end_date
                     if in_start and in_end:
-                        closed.append({"symbol": symbol, "strategy_name": "unknown", "realized_pl": realized})
+                        closed.append({"symbol": symbol, "realized_pl": realized})
                     current_qty -= close_qty
                     remaining -= close_qty
                 if remaining > 0:

@@ -1,8 +1,21 @@
+"""moomoo/OpenD 連携サービス（BrokerGateway 実装）。"""
+
 import math
 import socket
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from app.core.trading_constants import (
+    BROKER_ACCOUNT_CACHE_TTL_SEC,
+    BROKER_ACCOUNT_ID_CACHE_TTL_SEC,
+    BROKER_CURRENT_PRICE_CACHE_TTL_SEC,
+    BROKER_OPEND_CONNECT_TIMEOUT_SEC,
+    BROKER_ORDERS_HISTORY_CACHE_TTL_SEC,
+    BROKER_ORDERS_TODAY_CACHE_TTL_SEC,
+    BROKER_POSITIONS_CACHE_TTL_SEC,
+    BROKER_POSITIONS_NON_EMPTY_FALLBACK_TTL_SEC,
+)
+from app.interfaces.broker_gateway import BrokerGateway
 from app.schemas.broker import (
     BrokerAccountResponse,
     BrokerCapabilitiesResponse,
@@ -22,12 +35,8 @@ from app.services.moomoo_client import MoomooClient
 from app.services.trading_profile import TradingProfile
 
 
-class BrokerService:
-    """moomoo/OpenD 連携を担当するサービス。
-
-    API 層から OpenD への接続確認やマーケットデータ取得を呼び出すための窓口です。
-    現段階では安全性を優先し、注文送信や口座操作は扱いません。
-    """
+class BrokerService(BrokerGateway):
+    """moomoo/OpenD 経由の口座・注文・マーケットデータ取得を担当する BrokerGateway 実装。"""
 
     def __init__(self, client: MoomooClient, profile: TradingProfile) -> None:
         """MoomooClient と TradingProfile を受け取ってサービスを初期化する。
@@ -39,12 +48,12 @@ class BrokerService:
 
         self.client = client
         self.profile = profile
-        self._positions_cache_ttl_sec = 1.0
-        self._account_cache_ttl_sec = 2.0
-        self._positions_non_empty_fallback_ttl_sec = 8.0
-        self._account_id_cache_ttl_sec = 300.0
-        self._orders_today_cache_ttl_sec = 1.0
-        self._orders_history_cache_ttl_sec = 10.0
+        self._positions_cache_ttl_sec = BROKER_POSITIONS_CACHE_TTL_SEC
+        self._account_cache_ttl_sec = BROKER_ACCOUNT_CACHE_TTL_SEC
+        self._positions_non_empty_fallback_ttl_sec = BROKER_POSITIONS_NON_EMPTY_FALLBACK_TTL_SEC
+        self._account_id_cache_ttl_sec = BROKER_ACCOUNT_ID_CACHE_TTL_SEC
+        self._orders_today_cache_ttl_sec = BROKER_ORDERS_TODAY_CACHE_TTL_SEC
+        self._orders_history_cache_ttl_sec = BROKER_ORDERS_HISTORY_CACHE_TTL_SEC
 
     def check_opend_status(self) -> BrokerStatusResponse:
         """OpenD の TCP ポートに接続できるかを確認する。
@@ -57,7 +66,7 @@ class BrokerService:
 
         try:
             # ここでは接続できるかだけを確認し、OpenD へコマンドは送らない。
-            with socket.create_connection((host, port), timeout=3):
+            with socket.create_connection((host, port), timeout=BROKER_OPEND_CONNECT_TIMEOUT_SEC):
                 return BrokerStatusResponse(
                     status="ok",
                     host=host,

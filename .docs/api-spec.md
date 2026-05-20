@@ -263,70 +263,42 @@ GET /api/signals/evaluate
 - レスポンス: `SignalConfidence` — `SignalResult` の全フィールド（`rsi_value`, `bb_*`, `macd_*`, `vwap_value`, `orb_high`, `orb_low`, `ema_value`, `score` など）に加え、`confidence_score`, `ai_reasoning`, `ai_available` を含む。
 - 全戦略の BUY/SELL 出力には共通フィルタ（出来高 1.5 倍、ATR%≤3%、同足 EMA50 トレンド一致）が自動適用される。同銘柄で複数戦略のシグナルが立った場合は信頼度スコアで 1 本に集約され、対立は HOLD に倒される。
 
-## 紙取引（paper-trade）
+## 紙取引（paper/live 共通）
 
-**環境選択**: 全 paper-trade API は `system_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境を使用する。paper モードでも moomoo OpenD の SIMULATE 環境経由で注文が執行される（ローカル完結ではない）。
-
-**注文セッション**:
-- live: 既定で `session=Session.ALL`。
-- paper: 既定はセッション未指定（RTH相当）。
-- ただし US margin paper 口座（`sim_acc_type=STOCK_AND_OPTION`）で ETH が許可される場合、シグナル売買・損切利確ともに `session=ETH` + `NORMAL` 注文で発行する。
+**環境選択**: 全 `/api/paper/*` エンドポイントは `system_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境を使用する。注文・ポジション情報は **moomoo SDK を正** とし、ローカル DB には保存しない。
 
 POST /api/paper/orders
 
-- 模擬注文を発行し、バリデーションと約定シミュレーションを一括実行する。
-- Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), `qty`, `limit_price` (LIMIT時必須), `session`（任意, `RTH/ETH/ALL/NONE`）, `confirmed`（live モード時に true 必須）, `idempotency_key`（重複発注防止用の冪等性キー）, `strategy_name`（戦略名）。
+- 注文を発行し、バリデーション → リスクチェック → moomoo 発注を実行する。
+- Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), `qty`, `limit_price` (LIMIT時必須), `session`（任意, `RTH/ETH/ALL/NONE`）, `confirmed`（live モード時に true 必須）。
 - live モード時、`confirmed: false` では発注されず `CONFIRMATION_REQUIRED` が返る。
-- paper モードでは `confirmed` は無視される。
-- `idempotency_key` を指定すると同一キーの重複発注が防止される（既存注文が返る）。
-- バリデーション: 資金余力、ポジション上限、二重発注、保有数量をチェック。
-- MARKET 注文は即時約定、LIMIT 注文は条件一致時に約定、条件不一致時は PENDING。
-- 部分約定時は `PARTIAL` ステータス、`filled_qty` < `qty` となり、未約定残は再評価可能。
+- バリデーション: 資金余力、ポジション上限、broker 未決済注文による二重発注チェック。
 
-DELETE /api/paper/orders/{order_id}
+DELETE /api/paper/orders/{broker_order_id}
 
-- 指定注文をキャンセルする。
+- moomoo の `broker_order_id` を指定して注文をキャンセルする。
 - キャンセル可能なのは PENDING または PARTIAL 状態の注文のみ。
-- FILLED / CANCELED / REJECTED 状態の注文はキャンセル不可。
 
 GET /api/paper/orders
 
-- 発行済みの全注文を**新しい順**で返す。
-- **デフォルトは moomoo からリアルタイム取得する。** `order_list_query()` を使用。
-- moomoo の `create_time` を基準に降順ソート。
-- クエリ: `source`（`broker`=デフォルト、moomooから直接取得。`local`=ローカルDBから取得）。
+- 当日注文を moomoo からリアルタイム取得し、新しい順で返す。
 
 POST /api/paper/orders/evaluate
 
-- PENDING 状態の全注文を現在価格で再評価し、条件を満たせば約定させる。
+- moomoo から未決済注文を再取得して返す。
 
 GET /api/paper/positions
 
-- 保有中の全ポジションと資金サマリを返す。
-- **デフォルトは moomoo から直接取得し、moomooアプリと同一の値を表示する。**
-- クエリ: `source`（`broker`=デフォルト、moomoo直接取得。`local`=DB+現在価格）。
-- `positions` は `symbol` 昇順で返す。
-- 各ポジション: `id`, `symbol`, `qty`（正=買い/負=空売り）, `avg_cost_price`, `current_price`（moomoo nominal_price）, `market_value`（時価評価額）, `unrealized_pl`（評価損益）, `pl_ratio`（評価損益率）, `today_pl_val`（本日損益）, `pending_qty`（未約定数量）, `auto_trade_enabled`（自動売買対象フラグ）, `updated_at`。
-- レスポンス: `positions[]`, `total_market_value`, `available_cash`（預り金）, `total_assets`（資産総額）, `account_market_val`（口座時価評価額）, `account_unrealized_pl`（口座評価損益）, `message`。
+- moomoo から保有ポジションと資金サマリを取得する。
+- `auto_trade_enabled` は DB の `paper_positions` フラグをマージする。
 
 PATCH /api/paper/positions/{symbol}/auto-trade
 
 - 指定銘柄の自動売買対象フラグを更新する。
-- Body: `auto_trade_enabled`（true=自動売買対象、false=自動売買対象外）。
-- `false` の銘柄は、取引ループの自動発注および自動損切/利確の対象外となる。
-- レスポンス: `symbol`, `auto_trade_enabled`, `message`。
 
 POST /api/paper/sync-positions
 
-- moomoo のポジションでローカルDBの `paper_positions` を上書き同期する。
-- moomoo に存在しないローカルポジションは削除される（moomoo が正）。
-- レスポンス: `status`, `added[]`, `updated[]`, `removed[]`（各アイテムは `symbol`, `action`, `old_qty`, `new_qty`, `old_cost_price`, `new_cost_price`）。
-
-POST /api/paper/sync-orders
-
-- moomoo の当日注文を取得し、ローカルDBの `orders` テーブルと同期する。
-- 未登録の注文は新規作成、既存注文はステータス・約定数量を更新する。
-- レスポンス: `status`, `created[]`, `updated[]`, `unchanged_count`。
+- broker 保有銘柄に対応する `auto_trade` フラグ行を DB に確保する。
 
 POST /api/paper/check-risk
 
@@ -361,7 +333,7 @@ GET /api/pnl/summary
 
 - 指定期間の損益サマリを返す。
 - クエリ: `period`（week / month / all）。
-- レスポンス: `realized_pl`, `unrealized_pl`, `total_pl`, `total_trades`, `total_wins`, `win_rate`, `total_assets`, `account_growth`, `realized_pl_account`, `by_symbol[]`, `by_strategy[]`。
+- レスポンス: `realized_pl`, `unrealized_pl`, `total_pl`, `total_trades`, `total_wins`, `win_rate`, `total_assets`, `account_growth`, `realized_pl_account`, `by_symbol[]`。
 
 GET /api/pnl/by-symbol
 

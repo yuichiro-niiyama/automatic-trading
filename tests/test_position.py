@@ -1,7 +1,5 @@
 """PaperPositionRepository のユニットテスト。"""
 
-from decimal import Decimal
-
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -28,119 +26,77 @@ def db_session() -> Session:
 
 
 class TestPaperPositionRepository:
-    """PaperPositionRepository のテスト。"""
+    """PaperPositionRepository（auto_trade フラグ）のテスト。"""
 
-    def test_upsert_creates_new_position(self, db_session: Session) -> None:
-        """新規ポジションが作成される。"""
+    def test_ensure_symbol_creates_flag_row(self, db_session: Session) -> None:
+        """銘柄フラグ行が新規作成される。"""
         repo = PaperPositionRepository(db_session)
-        pos = repo.upsert("US.AAPL", 10, Decimal("150.0000"))
+        pos = repo.ensure_symbol("US.AAPL")
         assert pos.symbol == "US.AAPL"
-        assert pos.qty == 10
-        assert pos.avg_cost_price == Decimal("150.0000")
+        assert pos.auto_trade_enabled is True
+        assert pos.trading_mode == "paper"
 
-    def test_upsert_buy_adds_to_position(self, db_session: Session) -> None:
-        """買い増しで平均取得単価が加重平均で再計算される。"""
+    def test_ensure_symbol_is_idempotent(self, db_session: Session) -> None:
+        """同一銘柄の ensure は既存行を返す。"""
         repo = PaperPositionRepository(db_session)
-        repo.upsert("US.AAPL", 10, Decimal("100.0000"))  # qty=10, avg=100
-        pos = repo.upsert("US.AAPL", 10, Decimal("200.0000"))  # qty=20, avg=(100*10+200*10)/20=150
-        assert pos.qty == 20
-        assert pos.avg_cost_price == Decimal("150.0000")
+        first = repo.ensure_symbol("US.AAPL")
+        second = repo.ensure_symbol("US.AAPL")
+        assert first.id == second.id
 
-    def test_upsert_sell_preserves_avg_cost(self, db_session: Session) -> None:
-        """一部売却時は平均取得単価が変わらない（原価は売却価格ではなく avg_cost で減算される）。"""
+    def test_set_auto_trade_enabled_updates_flag(self, db_session: Session) -> None:
+        """auto_trade フラグを更新できる。"""
         repo = PaperPositionRepository(db_session)
-        repo.upsert("US.AAPL", 20, Decimal("100.0000"))  # qty=20, avg=100
-        pos = repo.upsert("US.AAPL", -10, Decimal("150.0000"))  # 10株売却@150、avgは100のまま
-        assert pos.qty == 10
-        assert pos.avg_cost_price == Decimal("100.0000")
+        repo.ensure_symbol("US.AAPL")
+        pos = repo.set_auto_trade_enabled("US.AAPL", False)
+        assert pos.auto_trade_enabled is False
 
-    def test_upsert_sell_to_zero_resets_avg(self, db_session: Session) -> None:
-        """全株売却で avg_cost_price が 0 になる。"""
+    def test_set_auto_trade_enabled_creates_missing_row(self, db_session: Session) -> None:
+        """未登録銘柄でもフラグ行を作成して更新できる。"""
         repo = PaperPositionRepository(db_session)
-        repo.upsert("US.AAPL", 10, Decimal("100.0000"))
-        pos = repo.upsert("US.AAPL", -10, Decimal("150.0000"))  # 全株売却
-        assert pos.qty == 0
-        assert pos.avg_cost_price == Decimal("0")
+        pos = repo.set_auto_trade_enabled("US.MSFT", False)
+        assert pos.symbol == "US.MSFT"
+        assert pos.auto_trade_enabled is False
 
-    def test_upsert_buy_sell_buy_sequence(self, db_session: Session) -> None:
-        """買い→売り→買い のシーケンスで正しく計算される。"""
+    def test_get_auto_trade_disabled_symbols(self, db_session: Session) -> None:
+        """無効化された銘柄集合を返す。"""
         repo = PaperPositionRepository(db_session)
+        repo.set_auto_trade_enabled("US.AAPL", True)
+        repo.set_auto_trade_enabled("US.MSFT", False)
+        repo.set_auto_trade_enabled("US.NVDA", False)
 
-        # 1. 20株 @ 100 購入
-        pos = repo.upsert("US.NVDA", 20, Decimal("100.0000"))
-        assert pos.qty == 20
-        assert pos.avg_cost_price == Decimal("100.0000")
+        disabled = repo.get_auto_trade_disabled_symbols()
+        assert disabled == {"US.MSFT", "US.NVDA"}
 
-        # 2. 10株 @ 110 売却（avg は 100 のまま）
-        pos = repo.upsert("US.NVDA", -10, Decimal("110.0000"))
-        assert pos.qty == 10
-        assert pos.avg_cost_price == Decimal("100.0000")
-
-        # 3. 10株 @ 120 買い増し（avg = (100*10 + 120*10) / 20 = 110）
-        pos = repo.upsert("US.NVDA", 10, Decimal("120.0000"))
-        assert pos.qty == 20
-        assert pos.avg_cost_price == Decimal("110.0000")
-
-    def test_get_all_excludes_zero_qty(self, db_session: Session) -> None:
-        """qty=0 のポジションは get_all で返されない。"""
+    def test_get_all_returns_mode_scoped_rows(self, db_session: Session) -> None:
+        """trading_mode でスコープされた全行を返す。"""
         repo = PaperPositionRepository(db_session)
-        repo.upsert("US.AAPL", 10, Decimal("100.0000"))
-        repo.upsert("US.AAPL", -10, Decimal("110.0000"))  # qty=0
-        repo.upsert("US.MSFT", 5, Decimal("300.0000"))
+        repo.ensure_symbol("US.AAPL")
+        repo.ensure_symbol("US.MSFT")
 
         positions = repo.get_all()
-        assert len(positions) == 1
-        assert positions[0].symbol == "US.MSFT"
+        assert len(positions) == 2
+        assert {p.symbol for p in positions} == {"US.AAPL", "US.MSFT"}
 
     def test_get_by_symbol(self, db_session: Session) -> None:
-        """銘柄コードでポジションを取得できる。"""
+        """銘柄コードでフラグ行を取得できる。"""
         repo = PaperPositionRepository(db_session)
-        repo.upsert("US.AAPL", 10, Decimal("150.0000"))
+        repo.ensure_symbol("US.AAPL")
 
         pos = repo.get_by_symbol("US.AAPL")
         assert pos is not None
-        assert pos.qty == 10
+        assert pos.symbol == "US.AAPL"
 
         assert repo.get_by_symbol("US.MSFT") is None
 
+    def test_trading_mode_isolation(self, db_session: Session) -> None:
+        """paper / live でフラグ行が分離される。"""
+        paper_repo = PaperPositionRepository(db_session, trading_mode="paper")
+        live_repo = PaperPositionRepository(db_session, trading_mode="live")
 
-class TestSetPosition:
-    """set_position / remove_position のテスト。"""
+        paper_repo.set_auto_trade_enabled("US.AAPL", False)
+        live_repo.set_auto_trade_enabled("US.AAPL", True)
 
-    def test_set_position_creates_new(self, db_session: Session) -> None:
-        """新規ポジションが作成される。"""
-        repo = PaperPositionRepository(db_session)
-        pos = repo.set_position("US.NVDA", 10, Decimal("121.50"))
-        assert pos.symbol == "US.NVDA"
-        assert pos.qty == 10
-        assert pos.avg_cost_price == Decimal("121.50")
-
-    def test_set_position_overwrites_existing(self, db_session: Session) -> None:
-        """既存ポジションが上書きされる（増分ではない）。"""
-        repo = PaperPositionRepository(db_session)
-        repo.set_position("US.NVDA", 20, Decimal("121.50"))
-        pos = repo.set_position("US.NVDA", 15, Decimal("133.33"))
-        assert pos.qty == 15
-        assert pos.avg_cost_price == Decimal("133.33")
-
-    def test_set_position_allows_zero_qty(self, db_session: Session) -> None:
-        """qty=0 も設定可能。"""
-        repo = PaperPositionRepository(db_session)
-        pos = repo.set_position("US.NVDA", 0, Decimal("0"))
-        assert pos.qty == 0
-
-    def test_remove_position_zeros_out(self, db_session: Session) -> None:
-        """既存ポジションがゼロクリアされる。"""
-        repo = PaperPositionRepository(db_session)
-        repo.set_position("US.NVDA", 10, Decimal("121.50"))
-        pos = repo.remove_position("US.NVDA")
-        assert pos is not None
-        assert pos.qty == 0
-        assert pos.avg_cost_price == Decimal("0")
-        # get_all に含まれない
-        assert len(repo.get_all()) == 0
-
-    def test_remove_position_returns_none_for_missing(self, db_session: Session) -> None:
-        """存在しないシンボルは None が返る。"""
-        repo = PaperPositionRepository(db_session)
-        assert repo.remove_position("US.NONE") is None
+        assert paper_repo.get_by_symbol("US.AAPL") is not None
+        assert live_repo.get_by_symbol("US.AAPL") is not None
+        assert paper_repo.get_by_symbol("US.AAPL").auto_trade_enabled is False
+        assert live_repo.get_by_symbol("US.AAPL").auto_trade_enabled is True

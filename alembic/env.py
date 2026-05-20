@@ -6,7 +6,6 @@ from sqlalchemy import engine_from_config, pool
 from app.core.config import get_settings
 from app.models.base import Base
 from app.models.bot_setting import BotSetting
-from app.models.order import Order
 from app.models.paper_position import PaperPosition
 from app.models.strategy_config import StrategyConfig
 from app.models.user import User

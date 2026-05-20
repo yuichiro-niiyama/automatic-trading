@@ -1,16 +1,19 @@
 """システム設定 API エンドポイント（証券会社・市場・通貨などの接続設定）。"""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.repositories.system_setting_repository import SystemSettingRepository
+from app.schemas.bot import BotModeUpdateRequest
 from app.schemas.system import (
     SystemSettingsResponse,
     SystemSettingsUpdateRequest,
     SystemSettingsUpdateResponse,
 )
 from app.services.audit_service import AuditService
+from app.services.bot_service import BotService
 
 router = APIRouter(prefix="/system")
 
@@ -42,14 +45,21 @@ def get_system_settings(db: Session = Depends(get_db)) -> SystemSettingsResponse
 def update_system_settings(
     body: SystemSettingsUpdateRequest,
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> SystemSettingsUpdateResponse:
     """システム設定を更新する。"""
     repo = SystemSettingRepository(db)
     setting = repo.get_latest()
     audit = AuditService(db)
 
-    if body.trading_mode is not None:
-        setting.trading_mode = body.trading_mode
+    if body.trading_mode is not None and body.trading_mode != setting.trading_mode:
+        mode_result = BotService(db, settings).update_mode(
+            BotModeUpdateRequest(trading_mode=body.trading_mode, confirmed=body.confirmed)
+        )
+        if mode_result.current_mode != body.trading_mode:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=mode_result.message)
+        setting = repo.get_latest()
+
     if body.security_firm is not None:
         setting.security_firm = body.security_firm
     if body.market is not None:

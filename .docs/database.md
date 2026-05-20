@@ -103,28 +103,6 @@ Bot のリスク設定・自動運転設定・緊急停止状態を一元管理�
 | watchlist_item_id | UUID | FK → watchlist_items.id CASCADE |
 | enabled | BOOLEAN | NOT NULL, DEFAULT true |
 
-## orders
-
-| Column | Type | Constraint |
-|---|---|---|
-| id | UUID | PK |
-| broker_order_id | VARCHAR(100) | NULLABLE |
-| idempotency_key | VARCHAR(100) | NULLABLE, UNIQUE |
-| strategy_name | VARCHAR(100) | NULLABLE |
-| trading_mode | VARCHAR(10) | NOT NULL, DEFAULT 'paper' |
-| symbol | VARCHAR(20) | NOT NULL |
-| side | VARCHAR(10) | NOT NULL |
-| order_type | VARCHAR(20) | NOT NULL, DEFAULT 'MARKET' |
-| qty | NUMERIC(12,4) | NOT NULL |
-| price | NUMERIC(12,4) | NULLABLE |
-| limit_price | NUMERIC(12,4) | NULLABLE |
-| filled_qty | NUMERIC(12,4) | NOT NULL, DEFAULT 0 |
-| filled_price | NUMERIC(12,4) | NULLABLE |
-| status | VARCHAR(20) | NOT NULL, DEFAULT 'PENDING' |
-| message | VARCHAR(500) | NULLABLE |
-| created_at | TIMESTAMPTZ | NOT NULL |
-| updated_at | TIMESTAMPTZ | NOT NULL |
-
 ## paper_positions
 
 | Column | Type | Constraint |
@@ -132,12 +110,10 @@ Bot のリスク設定・自動運転設定・緊急停止状態を一元管理�
 | id | UUID | PK |
 | symbol | VARCHAR(20) | NOT NULL |
 | trading_mode | VARCHAR(10) | NOT NULL, DEFAULT 'paper' |
-| qty | INTEGER | NOT NULL, DEFAULT 0 |
-| avg_cost_price | NUMERIC(12,4) | NOT NULL, DEFAULT 0 |
 | auto_trade_enabled | BOOLEAN | NOT NULL, DEFAULT true |
 | updated_at | TIMESTAMPTZ | NOT NULL |
 
-UNIQUE(symbol, trading_mode)。paper/live モード別に独立したポジション管理を行う。
+UNIQUE(symbol, trading_mode)。銘柄別の自動売買対象フラグのみ保持する。ポジション数量・原価は moomoo SDK を正とする。
 
 ## audit_logs
 
@@ -159,7 +135,8 @@ watchlist_items ---< 監視銘柄マスタ（戦略セットから参照）
 strategy_configs ---< 戦略マスタ（戦略セットから参照）
 strategy_sets ---< strategy_set_strategies >--- strategy_configs
 strategy_sets ---< strategy_set_symbols >--- watchlist_items
-orders ---< 注文ライフサイクル (PENDING→FILLED/CANCELED/REJECTED)
-paper_positions ---< 模擬ポジション (symbol + trading_mode で一意)
+paper_positions --- auto_trade フラグ (symbol + trading_mode で一意)
 audit_logs ---< 操作監査ログ
 ```
+
+注文・ポジション数量は **moomoo SDK** からリアルタイム取得する（DB に `orders` テーブルは存在しない）。

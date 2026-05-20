@@ -1,4 +1,8 @@
+"""注文前バリデーションサービス。"""
+
 from dataclasses import dataclass, field
+
+from app.core.trading_constants import MAX_POSITION_PCT
 
 
 @dataclass
@@ -13,9 +17,7 @@ class ValidationResult:
 
 
 class OrderValidationService:
-    """紙取引の注文前バリデーションを担当するサービス。"""
-
-    MAX_POSITION_PCT = 0.30  # 1銘柄あたり資金の30%まで
+    """paper/live 共通の注文前バリデーションを担当するサービス。"""
 
     def validate(
         self,
@@ -47,7 +49,6 @@ class OrderValidationService:
         Returns:
             チェック結果を含む ValidationResult（valid=True/False, message, checks）。
         """
-
         checks: list[dict[str, object]] = []
 
         # 1. 資金余力チェック
@@ -63,7 +64,7 @@ class OrderValidationService:
         checks.append({"check": "buying_power", "result": "pass", "required": required, "available": available_cash})
 
         # 2. ポジション上限チェック（絶対値で評価。空売り側も同様）
-        max_qty = max(1, int(available_cash * self.MAX_POSITION_PCT / price))
+        max_qty = max(1, int(available_cash * MAX_POSITION_PCT / price))
         new_total = abs(current_position_qty) + qty
         if new_total > max_qty and side == "BUY" and current_position_qty >= 0:
             return ValidationResult(

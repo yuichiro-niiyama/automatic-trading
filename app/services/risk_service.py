@@ -8,21 +8,21 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
-from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.models.order import Order
+from app.core.trading_constants import RISK_CLOSE_PRICE_DIFF_RATIO, RISK_REJECTED_COOLDOWN_SEC, USMarketSession
+from app.factories.broker_factory import BrokerFactory
+from app.interfaces.broker_gateway import BrokerGateway
 from app.repositories.bot_setting_repository import BotSettingRepository
-from app.repositories.system_setting_repository import SystemSettingRepository
-from app.repositories.order_repository import OrderRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
+from app.repositories.system_setting_repository import SystemSettingRepository
 from app.services.audit_service import AuditService
-from app.services.broker_service import BrokerService
-from app.services.moomoo_client import MoomooClient
-from app.services.trading_profile import TradingProfile
+from app.services.broker_order_helpers import filter_open_orders, map_moomoo_status
 from app.services.cache_service import setting_cache
 from app.services.notification_service import NotificationEvent, NotificationService
+from app.services.pnl_service import PnlService
+from app.services.trading_mode_policy import TradingModePolicy
 
 
 @dataclass
@@ -36,6 +36,16 @@ class RiskCheckResult:
     daily_realized_pl: Decimal = Decimal("0")
     max_daily_loss: Decimal = Decimal("0")
     emergency_stop_active: bool = False
+
+
+@dataclass
+class CloseOrderResult:
+    """リスク決済注文の結果。"""
+
+    symbol: str
+    status: str
+    broker_order_id: str | None = None
+    message: str = ""
 
 
 @dataclass
@@ -57,22 +67,15 @@ class RuntimeRiskSnapshot:
 
 
 class RiskService:
-    """紙取引のリスク管理を担当するサービス。"""
+    """paper/live 共通のリスク管理サービス。"""
 
     def __init__(
         self,
         db: Session,
         settings: Settings,
-        broker: BrokerService | None = None,
+        broker: BrokerGateway | None = None,
         runtime_snapshot: RuntimeRiskSnapshot | None = None,
     ) -> None:
-        """
-        Args:
-            db: SQLAlchemy セッション。
-            settings: アプリケーション設定。
-            broker: 共有利用する BrokerService。未指定時は新規生成。
-            runtime_snapshot: 同一サイクル内で共有する broker データ。
-        """
         self.db = db
         self.settings = settings
         self.bot_setting_repo = BotSettingRepository(db)
@@ -80,16 +83,12 @@ class RiskService:
         system_setting = self.system_setting_repo.get_latest()
         self.trading_mode = system_setting.trading_mode
         self.position_repo = PaperPositionRepository(db, trading_mode=self.trading_mode)
-        self.order_repo = OrderRepository(db)
         self.audit = AuditService(db)
-        if broker:
-            self.broker = broker
-        else:
-            client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
-            profile = TradingProfile.create(client, settings, db_system=system_setting)
-            self.broker = BrokerService(client, profile)
+        self.broker = broker or BrokerFactory.create(settings, db_system=system_setting)
+        self.mode_policy = TradingModePolicy(self.trading_mode, self.broker)
         self.notification = NotificationService()
         self.runtime_snapshot = runtime_snapshot
+        self._rejected_close_at: dict[str, datetime] = {}
 
     # ------------------------------------------------------------------
     # moomoo 直参照ヘルパー
@@ -459,131 +458,60 @@ class RiskService:
             pass
         return Decimal("0")
 
-    # 米国市場の取引日: プレマーケット開始(4:00 ET) を区切りとする
-    # サマータイム: 3月第2日曜〜11月第1日曜は EDT(UTC-4), それ以外は EST(UTC-5)
+    def _compute_daily_realized_pl(self) -> Decimal:
+        """本取引日の実現損益を moomoo 履歴から算出する。"""
+        return PnlService(self.db, self.settings)._compute_realized_pl()
 
-    @classmethod
-    def _et_offset_hours(cls) -> int:
-        """米国東部時間のUTCオフセット時間を返す（EDT=4, EST=5）。"""
-        from zoneinfo import ZoneInfo
-        et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
-        return int(et.utcoffset().total_seconds() // 3600)
+    def _fetch_open_orders(self) -> list[dict]:
+        """moomoo から未決済注文行を取得する。"""
+        resp = self.broker.get_orders(history=False)
+        if resp.status != "ok":
+            return []
+        return filter_open_orders(resp.orders)
 
-    @classmethod
-    def _market_day_start(cls) -> datetime:
-        """直近の取引日開始（ET 4:00）をUTCで返す。
-
-        Returns:
-            ET 4:00 のUTC時刻。現在時刻が4:00 ET以前なら前日扱い。
-        """
-        from zoneinfo import ZoneInfo
-        et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
-        offset = cls._et_offset_hours()
-        today_start_et = et.replace(hour=4, minute=0, second=0, microsecond=0)
-        if et < today_start_et:
-            today_start_et -= timedelta(days=1)
-        return (today_start_et + timedelta(hours=offset)).replace(tzinfo=timezone.utc)
+    def _close_side_for_position(self, pos: SimpleNamespace) -> str:
+        return "SELL" if pos.qty > 0 else "BUY"
 
     def _has_pending_close(self, symbol: str) -> bool:
-        """指定銘柄に未決済のリスク決済注文が既に存在するか。
+        """指定銘柄に未決済の決済方向注文があるか。"""
+        pos = next((p for p in self._fetch_broker_positions() if p.symbol == symbol), None)
+        if pos is None:
+            return False
+        close_side = self._close_side_for_position(pos)
+        for row in self._fetch_open_orders():
+            if str(row.get("code", "")) != symbol:
+                continue
+            if str(row.get("trd_side", "")).upper() == close_side:
+                return True
+        return False
 
-        Args:
-            symbol: 確認する銘柄コード。
+    def _has_recent_rejected_close(self, symbol: str) -> bool:
+        """直近の REJECTED 決済クールダウン中か。"""
+        rejected_at = self._rejected_close_at.get(symbol)
+        if rejected_at is None:
+            return False
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=RISK_REJECTED_COOLDOWN_SEC)
+        return rejected_at >= cutoff
 
-        Returns:
-            既存のリスク決済注文（PENDING/PARTIAL）があれば True。
-        """
-        return self.db.query(Order).filter(
-            Order.symbol == symbol,
-            Order.status.in_(("PENDING", "PARTIAL")),
-            Order.trading_mode == self.trading_mode,
-            or_(
-                Order.strategy_name.like("Stop Loss%"),
-                Order.strategy_name.like("Take Profit%"),
-                Order.strategy_name == "Risk Close",
-            ),
-        ).count() > 0
-
-    def _has_recent_rejected_close(self, symbol: str, cooldown_seconds: int = 120) -> bool:
-        """直近で同銘柄の REJECTED リスク決済注文があるかを返す。
-
-        Args:
-            symbol: 確認する銘柄コード。
-            cooldown_seconds: REJECTED 判定のクールダウン秒数。
-
-        Returns:
-            クールダウン期間内の REJECTED リスク決済注文があれば True。
-        """
-        cutoff = datetime.now(timezone.utc) - timedelta(seconds=cooldown_seconds)
-        return self.db.query(Order).filter(
-            Order.symbol == symbol,
-            Order.status == "REJECTED",
-            Order.trading_mode == self.trading_mode,
-            Order.updated_at >= cutoff,
-            or_(
-                Order.strategy_name.like("Stop Loss%"),
-                Order.strategy_name.like("Take Profit%"),
-                Order.strategy_name == "Risk Close",
-            ),
-        ).count() > 0
-
-    def _compute_daily_realized_pl(self) -> Decimal:
-        """本取引日に約定した売り注文から実現損益を概算する。取引日は ET 4:00 区切り。
-
-        Returns:
-            本取引日の実現損益（概算）。
-        """
-        today_start = self._market_day_start()
-        filled_orders = self.db.query(Order).filter(
-            Order.status == "FILLED",
-            Order.updated_at >= today_start,
-            Order.side == "SELL",
-            Order.trading_mode == self.trading_mode,
-        ).all()
-
-        pl = Decimal("0")
-        for o in filled_orders:
-            if o.filled_price is not None and o.price is not None and o.price > 0:
-                pl += (o.filled_price - o.price) * o.filled_qty
-        return pl
-
-    def _create_close_order(self, pos: SimpleNamespace, current_price: float, label: str = "Risk Close") -> Order:
-        """ポジション決済の成行注文を moomoo 経由で発行する。
-
-        買いポジション（qty>0）は SELL、空売り（qty<0）は BUY で決済する。
-
-        Args:
-            pos: 決済するポジション（SimpleNamespace）。
-            current_price: 現在価格。
-            label: 注文の戦略名として記録されるラベル。
-
-        Returns:
-            作成された Order。
-        """
+    def _create_close_order(
+        self, pos: SimpleNamespace, current_price: float, label: str = "Risk Close",
+    ) -> CloseOrderResult:
+        """ポジション決済注文を moomoo 経由で発行する。"""
         if pos.qty > 0:
             side = "SELL"
-            qty = pos.qty
-            qty_delta_sign = -1  # 買い決済は数量を減らす
+            qty = abs(pos.qty)
         else:
             side = "BUY"
             qty = abs(pos.qty)
-            qty_delta_sign = 1  # 空売り決済は数量を増やす（マイナスを減らす）
 
-        order_type, limit_price, session, unsupported_eth = self._resolve_close_order_params(current_price)
+        order_type, limit_price, session, unsupported_eth = self.mode_policy.resolve_close_order_params(current_price)
         if unsupported_eth:
-            order = Order(
+            self._rejected_close_at[pos.symbol] = datetime.now(timezone.utc)
+            return CloseOrderResult(
                 symbol=pos.symbol,
-                side=side,
-                order_type="MARKET",
-                qty=qty,
-                price=pos.avg_cost_price,
-                trading_mode=self.trading_mode,
-                strategy_name=label,
                 status="REJECTED",
                 message="Broker rejected: paper account does not support ETH stop-loss/take-profit close.",
             )
-            self.order_repo.create(order)
-            return order
 
         result = self.broker.place_order(
             symbol=pos.symbol,
@@ -594,131 +522,66 @@ class RiskService:
             session=session,
         )
         if result["status"] != "ok":
-            order = Order(
+            self._rejected_close_at[pos.symbol] = datetime.now(timezone.utc)
+            return CloseOrderResult(
                 symbol=pos.symbol,
-                side=side,
-                order_type=order_type,
-                qty=qty,
-                price=pos.avg_cost_price,
-                trading_mode=self.trading_mode,
-                strategy_name=label,
                 status="REJECTED",
                 message=f"Broker rejected: {result['message']}",
             )
-            self.order_repo.create(order)
-            return order
 
-        order = Order(
-            symbol=pos.symbol,
-            side=side,
-            order_type=order_type,
-            qty=qty,
-            price=pos.avg_cost_price,
-            broker_order_id=result["broker_order_id"],
-            trading_mode=self.trading_mode,
-            strategy_name=label,
-            status="PENDING",
-            message="Risk management close.",
-        )
-        self.order_repo.create(order)
-
-        # moomoo からステータス同期
-        rows = self.broker.sync_order_status(broker_order_id=result["broker_order_id"])
+        broker_order_id = result["broker_order_id"]
+        rows = self.broker.sync_order_status(broker_order_id=broker_order_id)
+        status = "PENDING"
+        message = "Risk management close."
         if rows and rows[0].get("status") != "error":
-            row = rows[0]
-            dealt_qty = int(row.get("dealt_qty", 0) or 0)
-            dealt_avg = float(row.get("dealt_avg_price", 0) or 0)
-            moomoo_status = str(row.get("order_status", ""))
+            status = map_moomoo_status(str(rows[0].get("order_status", "")))
+            message = f"Broker status: {rows[0].get('order_status', '')}"
 
-            if dealt_qty > 0:
-                order.filled_qty = dealt_qty
-                order.filled_price = Decimal(str(dealt_avg)) if dealt_avg > 0 else order.filled_price
-                order.status = "FILLED" if moomoo_status == "FILLED_ALL" else "PARTIAL"
-                order.message = f"Broker status: {moomoo_status}"
-
-                # 決済の upsert: 買い決済は qty_delta 負、空売り決済は qty_delta 正
-                filled_qty_delta = dealt_qty * qty_delta_sign
-                self.position_repo.upsert(order.symbol, filled_qty_delta, Decimal(str(dealt_avg)))
-            else:
-                order.message = f"Broker status: {moomoo_status}"
-
-        self.order_repo.update(order)
-        return order
-
-    def _resolve_close_order_params(self, current_price: float) -> tuple[str, float | None, str | None, bool]:
-        """現在セッションに応じた決済注文パラメータを返す。
-
-        Args:
-            current_price: 現在価格。
-
-        Returns:
-            (order_type, limit_price, session, unsupported_eth)。
-            unsupported_eth=True の場合は ETH 決済非対応を表す。
-        """
-        if self.trading_mode == "paper" and self._is_eth_session_now():
-            if self.broker.supports_us_margin_paper_eth():
-                return "NORMAL", (current_price if current_price > 0 else None), "ETH", False
-            return "MARKET", None, None, True
-        return "MARKET", None, None, False
+        return CloseOrderResult(
+            symbol=pos.symbol,
+            status=status,
+            broker_order_id=broker_order_id,
+            message=message,
+        )
 
     def _recycle_pending_close_order(self, symbol: str, current_price: float) -> None:
-        """セッション不整合や価格乖離のある未約定リスク決済注文を取消する。
-
-        Args:
-            symbol: 対象銘柄コード。
-            current_price: 現在価格。
-        """
-        order = self.db.query(Order).filter(
-            Order.symbol == symbol,
-            Order.status.in_(("PENDING", "PARTIAL")),
-            Order.trading_mode == self.trading_mode,
-            or_(
-                Order.strategy_name.like("Stop Loss%"),
-                Order.strategy_name.like("Take Profit%"),
-                Order.strategy_name == "Risk Close",
-            ),
-        ).order_by(Order.updated_at.desc()).first()
-        if order is None:
+        """セッション不整合や価格乖離のある未約定決済注文を取消する。"""
+        pos = next((p for p in self._fetch_broker_positions() if p.symbol == symbol), None)
+        if pos is None:
+            return
+        close_side = self._close_side_for_position(pos)
+        pending_row = None
+        for row in self._fetch_open_orders():
+            if str(row.get("code", "")) != symbol:
+                continue
+            if str(row.get("trd_side", "")).upper() == close_side:
+                pending_row = row
+                break
+        if pending_row is None:
             return
 
-        desired_order_type, desired_limit_price, _session, unsupported_eth = self._resolve_close_order_params(current_price)
+        desired_order_type, desired_limit_price, _session, unsupported_eth = (
+            self.mode_policy.resolve_close_order_params(current_price)
+        )
         if unsupported_eth:
             return
 
-        should_replace = desired_order_type != order.order_type
+        existing_type = str(pending_row.get("order_type", "NORMAL"))
+        should_replace = desired_order_type != existing_type
         if not should_replace and desired_order_type == "NORMAL" and current_price > 0:
-            existing_limit = float(order.limit_price) if order.limit_price is not None else 0.0
+            existing_limit = float(pending_row.get("price", 0) or 0)
             if existing_limit <= 0:
                 should_replace = True
             else:
                 diff_ratio = abs(existing_limit - current_price) / current_price
-                should_replace = diff_ratio >= 0.002
+                should_replace = diff_ratio >= RISK_CLOSE_PRICE_DIFF_RATIO
 
         if not should_replace:
             return
 
-        if order.broker_order_id:
-            cancel = self.broker.cancel_order(order.broker_order_id)
+        broker_order_id = str(pending_row.get("order_id", ""))
+        if broker_order_id:
+            cancel = self.broker.cancel_order(broker_order_id)
             if cancel.get("status") != "ok":
                 return
 
-        order.status = "CANCELED"
-        order.message = "Canceled stale risk close order for session/price refresh."
-        self.order_repo.update(order)
-
-    @staticmethod
-    def _is_eth_session_now() -> bool:
-        """現在が米国拡張時間（ETH: 4:00-9:30 / 16:00-20:00 ET）かを返す。
-
-        Returns:
-            ETH セッション中であれば True。
-        """
-        from zoneinfo import ZoneInfo
-
-        et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
-        if et.weekday() >= 5:
-            return False
-        total = et.hour * 60 + et.minute
-        in_pre = 4 * 60 <= total < 9 * 60 + 30
-        in_after = 16 * 60 <= total < 20 * 60
-        return in_pre or in_after

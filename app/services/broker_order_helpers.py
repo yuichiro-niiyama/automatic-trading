@@ -1,0 +1,121 @@
+"""moomoo 注文行の変換・未決済数量計算ヘルパー。"""
+
+import logging
+from datetime import datetime, timezone
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+from app.core.trading_constants import MOOMOO_ORDER_STATUS_MAP, OPEN_ORDER_STATUSES
+from app.schemas.order import OrderResponse
+
+logger = logging.getLogger(__name__)
+
+
+def map_moomoo_status(moomoo_status: str) -> str:
+    """moomoo order_status を内部ステータスへ変換する。"""
+    return MOOMOO_ORDER_STATUS_MAP.get(moomoo_status, "PENDING")
+
+
+def session_label(session: str) -> str:
+    """注文セッションを表示ラベルへ変換する。"""
+    normalized = (session or "").upper()
+    if normalized == "RTH":
+        return "立会"
+    if normalized == "ALL":
+        return "全セッション"
+    if normalized == "ETH":
+        return "立会+市場前•後"
+    if normalized == "NONE":
+        return "指定なし"
+    return session
+
+
+def parse_moomoo_create_time(create_time_str: str) -> datetime | None:
+    """moomoo create_time 文字列を ET timezone 付き datetime に変換する。"""
+    if not create_time_str:
+        return None
+    try:
+        dt = datetime.strptime(create_time_str, "%Y-%m-%d %H:%M:%S.%f")
+        return dt.replace(tzinfo=ZoneInfo("America/New_York"))
+    except ValueError:
+        logger.warning("create_time のパースに失敗: %s", create_time_str)
+        return None
+
+
+def broker_row_to_response(row: dict) -> OrderResponse | None:
+    """moomoo 注文行を OrderResponse に変換する。
+
+    Args:
+        row: moomoo order_list_query の1行。
+
+    Returns:
+        変換成功時は OrderResponse。order_id が無い場合は None。
+    """
+    broker_order_id = str(row.get("order_id", ""))
+    if not broker_order_id:
+        return None
+
+    moomoo_status = str(row.get("order_status", ""))
+    internal_status = map_moomoo_status(moomoo_status)
+    qty = Decimal(str(row.get("qty", 0) or 0))
+    price = float(row.get("price", 0) or 0)
+    dealt_qty = Decimal(str(row.get("dealt_qty", 0) or 0))
+    dealt_avg = float(row.get("dealt_avg_price", 0) or 0)
+    order_time = parse_moomoo_create_time(str(row.get("create_time", "")))
+    session = str(row.get("session", ""))
+
+    return OrderResponse(
+        broker_order_id=broker_order_id,
+        symbol=str(row.get("code", "")),
+        side=str(row.get("trd_side", "")),
+        order_type=str(row.get("order_type", "NORMAL")),
+        qty=qty,
+        limit_price=Decimal(str(price)) if price > 0 else None,
+        filled_qty=dealt_qty,
+        filled_price=Decimal(str(dealt_avg)) if dealt_avg > 0 else None,
+        status=internal_status,
+        message=f"{moomoo_status} [{session_label(session)}]",
+        created_at=order_time,
+        updated_at=order_time or datetime.now(timezone.utc),
+    )
+
+
+def is_open_order_status(status: str) -> bool:
+    """未決済ステータスか。"""
+    return status in OPEN_ORDER_STATUSES
+
+
+def pending_qty_for_symbol(orders: list[dict], symbol: str, side: str) -> int:
+    """同一銘柄・方向の未約定数量を集計する。
+
+    Args:
+        orders: moomoo 注文行のリスト。
+        symbol: 銘柄コード。
+        side: BUY または SELL。
+
+    Returns:
+        未約定数量の合計。
+    """
+    total = 0
+    for row in orders:
+        if str(row.get("code", "")) != symbol:
+            continue
+        if str(row.get("trd_side", "")).upper() != side.upper():
+            continue
+        status = map_moomoo_status(str(row.get("order_status", "")))
+        if not is_open_order_status(status):
+            continue
+        qty = int(float(row.get("qty", 0) or 0))
+        dealt = int(float(row.get("dealt_qty", 0) or 0))
+        total += max(0, qty - dealt)
+    return total
+
+
+def filter_open_orders(orders: list[dict]) -> list[dict]:
+    """未決済注文のみ返す。"""
+    result: list[dict] = []
+    for row in orders:
+        status = map_moomoo_status(str(row.get("order_status", "")))
+        if is_open_order_status(status):
+            result.append(row)
+    return result

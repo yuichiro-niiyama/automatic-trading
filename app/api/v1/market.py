@@ -1,12 +1,12 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.database import get_db
+from app.factories.broker_factory import BrokerFactory
 from app.schemas.market import MarketCandlesResponse, MarketSnapshotResponse
-from app.services.broker_service import BrokerService
-from app.services.moomoo_client import MoomooClient
-from app.services.trading_profile import TradingProfile
 
 router = APIRouter(prefix="/market")
 
@@ -45,20 +45,13 @@ def market_snapshots(
             examples=["US.AAPL", "US.MSFT"],
         ),
     ],
+    db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> MarketSnapshotResponse:
-    """指定銘柄のスナップショットを取得する。
-
-    Swagger では `symbols` に `US.AAPL` を入れて実行できます。複数銘柄を確認したい場合は、
-    リクエスト URL 上で `symbols=US.AAPL&symbols=US.MSFT` のように指定します。
-    """
-
-    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
-    profile = TradingProfile.create(client, settings)
-    result = BrokerService(client, profile).get_market_snapshot(symbols)
+    """指定銘柄のスナップショットを取得する。"""
+    result = BrokerFactory.create_from_db(db, settings).get_market_snapshot(symbols)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
-
     return result
 
 
@@ -100,14 +93,13 @@ def market_candles(
         ),
     ] = "K_1M",
     count: Annotated[int, Query(description="取得件数。1-1000", ge=1, le=1000, examples=[100])] = 100,
+    db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> MarketCandlesResponse:
     """指定銘柄のローソク足を取得する。"""
-
-    client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
-    profile = TradingProfile.create(client, settings)
-    result = BrokerService(client, profile).get_market_candles(symbol=symbol, ktype=ktype, count=count)
+    result = BrokerFactory.create_from_db(db, settings).get_market_candles(
+        symbol=symbol, ktype=ktype, count=count,
+    )
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
-
     return result

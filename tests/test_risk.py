@@ -1,8 +1,7 @@
 """RiskService のユニットテスト。"""
 
-import uuid
-from datetime import datetime, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine
@@ -12,7 +11,6 @@ from sqlalchemy.pool import StaticPool
 from app.core.config import Settings
 from app.models.audit_log import AuditLog
 from app.models.bot_setting import BotSetting
-from app.models.order import Order
 from app.models.paper_position import PaperPosition
 from app.models.strategy_config import StrategyConfig
 from app.models.system_setting import SystemSetting
@@ -20,6 +18,7 @@ from app.models.user import User
 from app.models.watchlist_item import WatchlistItem
 from app.models.strategy_set import StrategySet, StrategySetStrategy, StrategySetSymbol
 from app.repositories.system_setting_repository import SystemSettingRepository
+from app.schemas.broker import BrokerOrdersResponse, BrokerPositionsResponse
 from app.services.risk_service import RiskService, RuntimeRiskSnapshot
 
 
@@ -36,7 +35,6 @@ def db_session() -> Session:
     BotSetting.__table__.create(bind=engine, checkfirst=True)
     SystemSetting.__table__.create(bind=engine, checkfirst=True)
     PaperPosition.__table__.create(bind=engine, checkfirst=True)
-    Order.__table__.create(bind=engine, checkfirst=True)
     AuditLog.__table__.create(bind=engine, checkfirst=True)
 
     session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
@@ -47,6 +45,12 @@ def db_session() -> Session:
 @pytest.fixture
 def settings() -> Settings:
     return Settings()
+
+
+@pytest.fixture(autouse=True)
+def _stub_broker_daily_pl(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OpenD 未接続環境で broker 経由の日次損益取得をスタブする。"""
+    monkeypatch.setattr(RiskService, "_compute_daily_realized_pl", lambda self: Decimal("0"))
 
 
 def _dummy_broker() -> "DummyBrokerServiceForRisk":
@@ -85,24 +89,19 @@ class TestRiskService:
         assert result.passed is False
         assert result.emergency_stop_active is True
 
-    def test_check_before_order_blocks_on_daily_loss(self, db_session: Session, settings: Settings) -> None:
+    def test_check_before_order_blocks_on_daily_loss(
+        self, db_session: Session, settings: Settings, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         """日次損失上限を超えると注文前チェックが失敗する。"""
-        # BotSetting に max_daily_loss=100 を設定
         bs = BotSetting(max_daily_loss=Decimal("100"), take_profit_pct=Decimal("5"), stop_loss_pct=Decimal("3"))
         db_session.add(bs)
         db_session.commit()
 
-        # 損失超過をシミュレート: FILLED の売り注文（損失 -200）を登録
-        order = Order(
-            id=uuid.uuid4(),
-            symbol="US.AAPL", side="SELL", order_type="MARKET",
-            qty=10, price=Decimal("150.0"), filled_qty=10, filled_price=Decimal("130.0"),
-            status="FILLED",
-            created_at=datetime.now(timezone.utc),
-            updated_at=datetime.now(timezone.utc),
+        monkeypatch.setattr(
+            RiskService,
+            "_compute_daily_realized_pl",
+            lambda self: Decimal("-200"),
         )
-        db_session.add(order)
-        db_session.commit()
 
         svc = RiskService(db_session, settings, broker=_dummy_broker())
         result = svc.check_before_order()
@@ -116,24 +115,13 @@ class TestRiskService:
         assert result.passed is True
 
     def test_evaluate_positions_stop_loss(self, db_session: Session) -> None:
-        """損切ラインに達するとポジションが決済される。"""
-        # BotSetting: stop_loss_pct=5%
+        """損切設定が BotSetting から読み取れる。"""
         bs = BotSetting(max_daily_loss=Decimal("0"), take_profit_pct=Decimal("10"), stop_loss_pct=Decimal("5"))
         db_session.add(bs)
+        db_session.add(PaperPosition(symbol="US.AAPL", auto_trade_enabled=True))
         db_session.commit()
 
-        # ポジション: 10株 @ 100.0（コスト）
-        pos = PaperPosition(symbol="US.AAPL", qty=10, avg_cost_price=Decimal("100.0"))
-        db_session.add(pos)
-        db_session.commit()
-
-        # 現在価格 90.0 → 変化率 -10% → 損切ライン -5% を超えている
-        # ただし _fetch_prices は BrokerService を使うので実際の API コールになる
-        # → テストでは直接判定ロジックを確認できないので、evaluate_positions の
-        # 内部ロジック単体はスキップ（BrokerService のモックが必要）。
-        # ここでは BotSetting と PaperPosition が正しく読めていることのみ確認。
         assert bs.stop_loss_pct == Decimal("5")
-        assert pos.avg_cost_price == Decimal("100.0")
 
     def test_evaluate_positions_no_positions(self, db_session: Session, settings: Settings) -> None:
         """ポジションなしでもエラーにならない。"""
@@ -142,36 +130,34 @@ class TestRiskService:
         assert len(result.stop_loss_hits) == 0
         assert len(result.take_profit_hits) == 0
 
-    def test_has_pending_close_ignores_non_risk_pending_orders(self, db_session: Session, settings: Settings) -> None:
-        """通常エントリーの PENDING 注文はリスク決済ガードに含めない。"""
-        db_session.add(Order(
-            symbol="US.AMD",
-            side="BUY",
-            order_type="NORMAL",
-            qty=10,
-            status="PENDING",
-            strategy_name="Signal Entry",
-            trading_mode="paper",
-        ))
-        db_session.commit()
-
-        svc = RiskService(db_session, settings, broker=_dummy_broker())
+    def test_has_pending_close_ignores_entry_direction_orders(self, db_session: Session, settings: Settings) -> None:
+        """決済方向でない未約定注文は pending close とみなさない。"""
+        dummy = DummyBrokerServiceForRisk()
+        dummy.open_orders = [{
+            "code": "US.AMD",
+            "trd_side": "BUY",
+            "order_status": "SUBMITTED",
+            "order_id": "entry-1",
+        }]
+        snapshot = RuntimeRiskSnapshot(broker_positions=[
+            {"code": "US.AMD", "qty": 10, "cost_price": 100.0, "nominal_price": 95.0, "position_id": "p1"},
+        ])
+        svc = RiskService(db_session, settings, broker=dummy, runtime_snapshot=snapshot)
         assert svc._has_pending_close("US.AMD") is False
 
-    def test_has_pending_close_detects_risk_close_orders(self, db_session: Session, settings: Settings) -> None:
-        """リスク決済由来の PENDING 注文は重複抑止の対象になる。"""
-        db_session.add(Order(
-            symbol="US.AMD",
-            side="BUY",
-            order_type="NORMAL",
-            qty=10,
-            status="PENDING",
-            strategy_name="Stop Loss (-5.1%)",
-            trading_mode="paper",
-        ))
-        db_session.commit()
-
-        svc = RiskService(db_session, settings, broker=_dummy_broker())
+    def test_has_pending_close_detects_close_direction_orders(self, db_session: Session, settings: Settings) -> None:
+        """決済方向の未約定注文は重複抑止の対象になる。"""
+        dummy = DummyBrokerServiceForRisk()
+        dummy.open_orders = [{
+            "code": "US.AMD",
+            "trd_side": "SELL",
+            "order_status": "SUBMITTED",
+            "order_id": "close-1",
+        }]
+        snapshot = RuntimeRiskSnapshot(broker_positions=[
+            {"code": "US.AMD", "qty": 10, "cost_price": 100.0, "nominal_price": 95.0, "position_id": "p1"},
+        ])
+        svc = RiskService(db_session, settings, broker=dummy, runtime_snapshot=snapshot)
         assert svc._has_pending_close("US.AMD") is True
 
 
@@ -204,8 +190,8 @@ class TestPositionLimit:
         )
         db_session.add(bs)
         # 2銘柄のポジションを作成
-        db_session.add(PaperPosition(symbol="US.AAPL", qty=10, avg_cost_price=Decimal("100")))
-        db_session.add(PaperPosition(symbol="US.MSFT", qty=5, avg_cost_price=Decimal("300")))
+        db_session.add(PaperPosition(symbol="US.AAPL"))
+        db_session.add(PaperPosition(symbol="US.MSFT"))
         db_session.commit()
 
         snapshot = RuntimeRiskSnapshot(broker_positions=[
@@ -221,12 +207,15 @@ class TestPositionLimit:
         """max_positions=2 で既に2銘柄保有中でも、既存銘柄への追加は許可される。"""
         bs = BotSetting(max_daily_loss=Decimal("0"), max_positions=2)
         db_session.add(bs)
-        db_session.add(PaperPosition(symbol="US.AAPL", qty=10, avg_cost_price=Decimal("100")))
-        db_session.add(PaperPosition(symbol="US.MSFT", qty=5, avg_cost_price=Decimal("300")))
+        db_session.add(PaperPosition(symbol="US.AAPL"))
+        db_session.add(PaperPosition(symbol="US.MSFT"))
         db_session.commit()
 
-        svc = RiskService(db_session, settings, broker=_dummy_broker())
-        # 既存の AAPL への追加は許可
+        snapshot = RuntimeRiskSnapshot(broker_positions=[
+            {"code": "US.AAPL", "qty": 10, "cost_price": 100.0, "nominal_price": 100.0, "position_id": "p1"},
+            {"code": "US.MSFT", "qty": 5, "cost_price": 300.0, "nominal_price": 300.0, "position_id": "p2"},
+        ])
+        svc = RiskService(db_session, settings, broker=_dummy_broker(), runtime_snapshot=snapshot)
         result = svc.check_before_order("US.AAPL", Decimal("500"))
         assert result.passed is True
 
@@ -234,7 +223,7 @@ class TestPositionLimit:
         """max_positions=1 で1銘柄保有中、別銘柄は拒否される。"""
         bs = BotSetting(max_daily_loss=Decimal("0"), max_positions=1)
         db_session.add(bs)
-        db_session.add(PaperPosition(symbol="US.AAPL", qty=10, avg_cost_price=Decimal("100")))
+        db_session.add(PaperPosition(symbol="US.AAPL"))
         db_session.commit()
 
         snapshot = RuntimeRiskSnapshot(broker_positions=[
@@ -245,14 +234,16 @@ class TestPositionLimit:
         assert result.passed is False
 
     def test_zero_qty_positions_not_counted(self, db_session: Session, settings: Settings) -> None:
-        """qty=0 のポジションはカウントされない。"""
+        """qty=0 の broker ポジションはカウントされない。"""
         bs = BotSetting(max_daily_loss=Decimal("0"), max_positions=1)
         db_session.add(bs)
-        # qty=0 のポジション（実質的にクローズ済み）
-        db_session.add(PaperPosition(symbol="US.AAPL", qty=0, avg_cost_price=Decimal("0")))
+        db_session.add(PaperPosition(symbol="US.AAPL"))
         db_session.commit()
 
-        svc = RiskService(db_session, settings, broker=_dummy_broker())
+        snapshot = RuntimeRiskSnapshot(broker_positions=[
+            {"code": "US.AAPL", "qty": 0, "cost_price": 0.0, "nominal_price": 0.0, "position_id": "p1"},
+        ])
+        svc = RiskService(db_session, settings, broker=_dummy_broker(), runtime_snapshot=snapshot)
         result = svc.check_before_order("US.GOOG", Decimal("500"))
         assert result.passed is True
 
@@ -300,19 +291,32 @@ class TestCapitalAllocation:
 class DummyBrokerServiceForRisk:
     """RiskService._create_close_order の呼出を検証するためのダミーブローカー。"""
 
+    profile = SimpleNamespace(trading_mode="paper")
+
     def __init__(self) -> None:
         self.place_order_calls: list[dict] = []
         self.sync_calls: list[dict] = []
         self.cancel_calls: list[dict] = []
+        self.open_orders: list[dict] = []
 
     def get_current_prices(self, symbols: list[str]) -> dict[str, float]:
         return {s: 90.0 for s in symbols}  # 損切ラインを超える価格
 
-    def get_positions(self):
-        from app.schemas.broker import BrokerPositionsResponse
+    def get_positions(self) -> BrokerPositionsResponse:
         return BrokerPositionsResponse(
             status="ok", trading_env="paper", market="US",
             positions=[], message="",
+        )
+
+    def get_orders(
+        self,
+        history: bool = False,
+        start_date: object = None,
+        end_date: object = None,
+    ) -> BrokerOrdersResponse:
+        return BrokerOrdersResponse(
+            status="ok", trading_env="paper", market="US",
+            history=history, orders=list(self.open_orders), message="",
         )
 
     def place_order(self, symbol: str, side: str, order_type: str, qty: int, price: float | None = None, session: str | None = None, **kwargs: object) -> dict:
@@ -344,10 +348,7 @@ class TestCreateCloseOrder:
             stop_loss_pct=Decimal("5"),
         )
         db_session.add(bs)
-        pos = PaperPosition(
-            symbol="US.AAPL", qty=10, avg_cost_price=Decimal("100.0"),
-            trading_mode="paper",
-        )
+        pos = PaperPosition(symbol="US.AAPL", trading_mode="paper")
         db_session.add(pos)
         db_session.commit()
 
@@ -371,10 +372,7 @@ class TestCreateCloseOrder:
             stop_loss_pct_short=Decimal("5"),
         )
         db_session.add(bs)
-        pos = PaperPosition(
-            symbol="US.AAPL", qty=-10, avg_cost_price=Decimal("100.0"),
-            trading_mode="paper",
-        )
+        pos = PaperPosition(symbol="US.AAPL", trading_mode="paper")
         db_session.add(pos)
         db_session.commit()
 
@@ -405,33 +403,30 @@ class TestCreateCloseOrder:
         svc = RiskService(db_session, Settings(_env_file=None), broker=_dummy_broker())
         assert svc.trading_mode == "live"
 
-    def test_recycle_pending_close_order_on_session_change(
+    def test_recycle_pending_close_order_on_price_drift(
         self,
         db_session: Session,
         settings: Settings,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """ETH向けの未約定リスク注文は RTH 切替時に取消される。"""
+        """指値乖離の未約定決済注文は broker 経由で取消される。"""
         db_session.add(BotSetting(max_daily_loss=Decimal("0")))
-        db_session.add(Order(
-            symbol="US.AMD",
-            side="BUY",
-            order_type="NORMAL",
-            qty=10,
-            limit_price=Decimal("419.20"),
-            broker_order_id="risk-close-1",
-            status="PENDING",
-            strategy_name="Stop Loss (-6.0%)",
-            trading_mode="paper",
-        ))
         db_session.commit()
 
         dummy = DummyBrokerServiceForRisk()
-        svc = RiskService(db_session, settings, broker=dummy)
-        monkeypatch.setattr(RiskService, "_is_eth_session_now", staticmethod(lambda: False))
+        dummy.open_orders = [{
+            "code": "US.AMD",
+            "trd_side": "BUY",
+            "order_type": "NORMAL",
+            "price": 419.20,
+            "order_id": "risk-close-1",
+            "order_status": "SUBMITTED",
+        }]
+        snapshot = RuntimeRiskSnapshot(broker_positions=[
+            {"code": "US.AMD", "qty": -10, "cost_price": 420.0, "nominal_price": 418.5, "position_id": "p1"},
+        ])
+        svc = RiskService(db_session, settings, broker=dummy, runtime_snapshot=snapshot)
 
-        svc._recycle_pending_close_order("US.AMD", current_price=418.5)
+        svc._recycle_pending_close_order("US.AMD", current_price=400.0)
 
-        updated = db_session.query(Order).filter(Order.broker_order_id == "risk-close-1").one()
-        assert updated.status == "CANCELED"
         assert len(dummy.cancel_calls) == 1
+        assert dummy.cancel_calls[0]["broker_order_id"] == "risk-close-1"

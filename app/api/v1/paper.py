@@ -1,4 +1,4 @@
-import uuid
+"""紙取引 API エンドポイント（paper/live 共通。注文・ポジションは moomoo を正とする）。"""
 
 from typing import Annotated
 
@@ -7,88 +7,82 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
-from app.schemas.order import CancelOrderResponse, PaperOrderRequest, PaperOrderResponse
+from app.schemas.order import CancelOrderResponse, OrderRequest, OrderResponse
 from app.schemas.position import (
-    OrderSyncResponse,
     PaperPositionSummaryResponse,
     PositionAutoTradeToggleRequest,
     PositionAutoTradeToggleResponse,
     PositionSyncResponse,
 )
-from app.services.paper_trading_service import PaperTradingService
-from app.services.risk_service import RiskCheckResult, EmergencyStopResult
+from app.services.risk_service import EmergencyStopResult, RiskCheckResult
+from app.services.trading_service import TradingService
 
 router = APIRouter(prefix="/paper")
 
 
 @router.post(
     "/orders",
-    response_model=PaperOrderResponse,
+    response_model=OrderResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="模擬注文を発行",
+    summary="注文を発行（paper/live 共通）",
     description=(
-        "紙取引の注文を受け付け、バリデーションと約定シミュレーションを実行します。"
-        "MARKET 注文は即時約定、LIMIT 注文は条件一致時に約定します。"
+        "paper/live 共通の注文 API。moomoo へ発注し、ステータスを broker から取得します。"
+        "live モードでは confirmed=true が必須です。"
         "緊急停止中または日次損失上限超過時はリジェクトされます。"
     ),
 )
-def place_paper_order(
-    body: PaperOrderRequest,
+def place_order(
+    body: OrderRequest,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
-) -> PaperOrderResponse:
-    """模擬注文を発行し、約定判定まで一括実行する。"""
-    return PaperTradingService(db, settings).place_order(body)
+) -> OrderResponse:
+    """注文を発行する。"""
+    return TradingService(db, settings).place_order(body)
 
 
 @router.get(
     "/orders",
-    response_model=list[PaperOrderResponse],
-    summary="模擬注文一覧を取得",
-    description=(
-        "発行済みの全模擬注文を新しい順に返します。"
-        "デフォルトは moomoo からリアルタイム取得します。"
-        "source=local でローカルDBから取得します。"
-    ),
+    response_model=list[OrderResponse],
+    summary="注文一覧を取得（paper/live 共通）",
+    description="moomoo から当日注文をリアルタイム取得します。",
 )
-def list_paper_orders(
+def list_orders(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
-) -> list[PaperOrderResponse]:
-    """模擬注文の一覧を moomoo からリアルタイム取得する。"""
-    return PaperTradingService(db, settings).get_orders(source="broker")
+) -> list[OrderResponse]:
+    """注文一覧を moomoo から取得する。"""
+    return TradingService(db, settings).get_orders()
 
 
 @router.post(
     "/orders/evaluate",
-    response_model=list[PaperOrderResponse],
-    summary="未決済注文を再評価",
-    description="PENDING 状態の全注文を現在価格で再評価し、条件を満たせば約定させます。",
+    response_model=list[OrderResponse],
+    summary="未決済注文を再取得",
+    description="moomoo から未決済注文を再取得して返します。",
 )
 def evaluate_pending_orders(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
-) -> list[PaperOrderResponse]:
-    """未決済の指値注文を現在価格で再評価する。"""
-    return PaperTradingService(db, settings).evaluate_pending_orders()
+) -> list[OrderResponse]:
+    """未決済注文を moomoo から再取得する。"""
+    return TradingService(db, settings).evaluate_pending_orders()
 
 
 @router.get(
     "/positions",
     response_model=PaperPositionSummaryResponse,
-    summary="模擬ポジション一覧を取得",
+    summary="ポジション一覧を取得（paper/live 共通）",
     description=(
-        "保有中の全ポジションと資金サマリを返します。"
-        "デフォルトは moomoo から直接取得し、moomooアプリと同一の値を表示します。"
-        "source=local でローカルDBから取得します（デバッグ用）。"
+        "moomoo から保有ポジションと資金サマリを取得します。"
+        "auto_trade フラグは DB 設定をマージします。"
     ),
 )
-def list_paper_positions(
+def list_positions(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> PaperPositionSummaryResponse:
-    """模擬ポジション一覧と資金サマリを moomoo からリアルタイム取得する。"""
-    return PaperTradingService(db, settings).get_positions(source="broker")
+    """ポジション一覧を moomoo から取得する。"""
+    return TradingService(db, settings).get_positions()
 
 
 @router.patch(
@@ -110,15 +104,10 @@ def set_position_auto_trade(
     settings: Settings = Depends(get_settings),
 ) -> PositionAutoTradeToggleResponse:
     """指定銘柄の自動売買対象フラグを更新する。"""
-    return PaperTradingService(db, settings).set_position_auto_trade(
+    return TradingService(db, settings).set_position_auto_trade(
         symbol=symbol,
         enabled=body.auto_trade_enabled,
     )
-
-
-# ------------------------------------------------------------------
-# Risk management endpoints
-# ------------------------------------------------------------------
 
 
 @router.post(
@@ -135,7 +124,7 @@ def check_risk(
     settings: Settings = Depends(get_settings),
 ) -> RiskCheckResult:
     """損切・利確判定を実行する。"""
-    return PaperTradingService(db, settings).check_risk()
+    return TradingService(db, settings).check_risk()
 
 
 @router.post(
@@ -155,31 +144,31 @@ def toggle_emergency_stop(
     settings: Settings = Depends(get_settings),
 ) -> EmergencyStopResult:
     """緊急停止の有効化／解除を行う。"""
-    svc = PaperTradingService(db, settings)
+    svc = TradingService(db, settings)
     if activate:
         return svc.activate_emergency_stop(reason)
     return svc.deactivate_emergency_stop()
 
 
 @router.delete(
-    "/orders/{order_id}",
+    "/orders/{broker_order_id}",
     response_model=CancelOrderResponse,
     summary="注文をキャンセル",
     description=(
-        "指定された注文をキャンセルします。"
+        "moomoo の broker_order_id を指定して注文をキャンセルします。"
         "キャンセル可能なのは PENDING または PARTIAL 状態の注文のみです。"
     ),
 )
 def cancel_order(
-    order_id: uuid.UUID,
+    broker_order_id: Annotated[str, Path(description="moomoo 注文 ID。", examples=["ORD-00123456"])],
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> CancelOrderResponse:
     """注文をキャンセルする。"""
     try:
-        return PaperTradingService(db, settings).cancel_order(order_id)
+        return TradingService(db, settings).cancel_order(broker_order_id)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post(
@@ -196,38 +185,21 @@ def close_all_positions(
     settings: Settings = Depends(get_settings),
 ) -> dict:
     """全保有ポジションを成行決済する。"""
-    return PaperTradingService(db, settings).close_all_positions(reason)
+    return TradingService(db, settings).close_all_positions(reason)
 
 
 @router.post(
     "/sync-positions",
     response_model=PositionSyncResponse,
-    summary="同期: ポジションをブローカーと同期",
+    summary="auto_trade フラグ行を確保",
     description=(
-        "moomoo から保有ポジションを取得し、ローカルの paper_positions テーブルを上書きします。"
-        "moomoo を正とするため、moomoo に存在しないローカルポジションは削除されます。"
+        "moomoo 保有銘柄に対応する auto_trade フラグ行を DB に確保します。"
+        "ポジション数量は moomoo を正とします。"
     ),
 )
 def sync_positions(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> PositionSyncResponse:
-    """ブローカーのポジションでローカルを上書き同期する。"""
-    return PaperTradingService(db, settings).sync_positions()
-
-
-@router.post(
-    "/sync-orders",
-    response_model=OrderSyncResponse,
-    summary="同期: 注文をブローカーと同期",
-    description=(
-        "moomoo から当日注文を取得し、ローカルの orders テーブルと調整します。"
-        "未登録の注文は新規作成し、既存注文はステータス・約定数量を更新します。"
-    ),
-)
-def sync_orders(
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(get_settings),
-) -> OrderSyncResponse:
-    """ブローカーの注文でローカルを同期する。"""
-    return PaperTradingService(db, settings).sync_orders()
+    """broker 銘柄の auto_trade フラグ行を確保する。"""
+    return TradingService(db, settings).sync_positions()

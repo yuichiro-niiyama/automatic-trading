@@ -15,7 +15,6 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings
 from app.models.bot_setting import BotSetting
-from app.models.order import Order
 from app.models.paper_position import PaperPosition
 from app.models.strategy_config import StrategyConfig
 from app.models.system_setting import SystemSetting
@@ -163,10 +162,11 @@ class _DummyTradingService:
 class TestTradingLoopBuyBlock:
     """終了前自動決済後の買い注文抑止テスト。"""
 
-    def test_execute_signal_blocks_buy_when_guard_enabled(self) -> None:
+    def test_execute_signal_blocks_buy_when_guard_enabled(self, settings: Settings) -> None:
         """block_auto_buy=True の場合、BUY シグナルでは発注しない。"""
         svc = _DummyTradingService()
-        TradingLoop._execute_signal(
+        loop = TradingLoop(settings)
+        loop._execute_signal(
             symbol="US.AAPL",
             pos=None,
             result=_DummyResult("BUY"),
@@ -181,10 +181,11 @@ class TestTradingLoopBuyBlock:
         )
         assert svc.calls == 0
 
-    def test_execute_signal_blocks_sell_when_guard_enabled(self) -> None:
+    def test_execute_signal_blocks_sell_when_guard_enabled(self, settings: Settings) -> None:
         """block_auto_entry=True の場合、SELL シグナルでも発注しない。"""
         svc = _DummyTradingService()
-        TradingLoop._execute_signal(
+        loop = TradingLoop(settings)
+        loop._execute_signal(
             symbol="US.AMD",
             pos=None,
             result=_DummyResult("SELL"),

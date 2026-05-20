@@ -21,6 +21,11 @@ class SystemSettingsUpdateRequest(BaseModel):
     market: str | None = Field(default=None, description="取引市場。", examples=["US"])
     currency: str | None = Field(default=None, description="通貨。", examples=["JPY"])
     allowed_order_types: str | None = Field(default=None, description="許可注文種別（カンマ区切り）。", examples=["NORMAL,MARKET"])
+    confirmed: bool = Field(
+        default=False,
+        description="live モードへ切替時の確認。paper→live では true が必須。",
+        examples=[False],
+    )
 
 
 class SystemSettingsUpdateResponse(BaseModel):
