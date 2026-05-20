@@ -57,6 +57,16 @@ def test_validation_short_sell_allowed() -> None:
     assert result.valid is True
     assert any(c.get("result") == "short_entry" for c in result.checks)
 
+def test_validation_fractional_qty_pass() -> None:
+    """小数数量の買い注文が通過する。"""
+    svc = OrderValidationService()
+    result = svc.validate(
+        symbol="US.AAPL", side="BUY", qty=0.5, price=150.0,
+        available_cash=10000.0, current_position_qty=0, existing_pending_qty=0,
+    )
+    assert result.valid is True
+
+
 def test_validation_short_sell_no_position() -> None:
     """ポジションなしの売り注文（空売りエントリー）は許可される。"""
     svc = OrderValidationService()

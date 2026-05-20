@@ -12,7 +12,7 @@ class ValidationResult:
     valid: bool
     message: str
     available_cash: float = 0.0
-    current_position_qty: int = 0
+    current_position_qty: float = 0.0
     checks: list[dict[str, object]] = field(default_factory=list)
 
 
@@ -23,11 +23,11 @@ class OrderValidationService:
         self,
         symbol: str,
         side: str,
-        qty: int,
+        qty: float,
         price: float,
         available_cash: float,
-        current_position_qty: int,
-        existing_pending_qty: int,
+        current_position_qty: float,
+        existing_pending_qty: float,
     ) -> ValidationResult:
         """注文の妥当性をチェックし、結果を返す。
 
@@ -64,7 +64,7 @@ class OrderValidationService:
         checks.append({"check": "buying_power", "result": "pass", "required": required, "available": available_cash})
 
         # 2. ポジション上限チェック（絶対値で評価。空売り側も同様）
-        max_qty = max(1, int(available_cash * MAX_POSITION_PCT / price))
+        max_qty = max(0.0001, available_cash * MAX_POSITION_PCT / price)
         new_total = abs(current_position_qty) + qty
         if new_total > max_qty and side == "BUY" and current_position_qty >= 0:
             return ValidationResult(

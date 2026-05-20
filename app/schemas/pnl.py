@@ -16,8 +16,8 @@ class DailyPnlResponse(BaseModel):
     total_trades: int = Field(default=0, description="当日の総取引数。")
     winning_trades: int = Field(default=0, description="当日の勝ちトレード数。")
     total_assets: Decimal | None = Field(default=None, description="moomoo口座の資産総額（accinfo_query.total_assets）。", examples=["[MASKED_PHONE]"])
-    account_growth: Decimal | None = Field(default=None, description="損益合計（資産総額 - 基準元本）。moomooベース。", examples=["88.14"])
-    realized_pl_account: Decimal | None = Field(default=None, description="実現損益（損益合計 - 評価損益）。moomoo口座ベース。", examples=["71.89"])
+    account_growth: Decimal | None = Field(default=None, description="非推奨。常に null（基準元本廃止）。", examples=[None])
+    realized_pl_account: Decimal | None = Field(default=None, description="実現損益（account_growth - 評価損益）。基準元本廃止により通常 null。", examples=[None])
     prev_day_assets: Decimal | None = Field(default=None, description="前営業日の資産総額。前日比計算用。", examples=["[MASKED_PHONE]"])
     day_change: Decimal | None = Field(default=None, description="前日比（本日資産総額 - 前日資産総額）。", examples=["151.39"])
 
@@ -45,7 +45,7 @@ class PnlSummaryResponse(BaseModel):
     total_wins: int = Field(default=0, description="総勝ち数。")
     win_rate: Decimal = Field(default=Decimal("0"), description="総勝率。")
     total_assets: Decimal | None = Field(default=None, description="moomoo口座の資産総額（accinfo_query.total_assets）。", examples=["[MASKED_PHONE]"])
-    account_growth: Decimal | None = Field(default=None, description="損益合計（資産総額 - 基準元本）。moomooベース。", examples=["88.14"])
-    realized_pl_account: Decimal | None = Field(default=None, description="実現損益（損益合計 - 評価損益）。moomoo口座ベース。", examples=["71.89"])
+    account_growth: Decimal | None = Field(default=None, description="非推奨。常に null（基準元本廃止）。", examples=[None])
+    realized_pl_account: Decimal | None = Field(default=None, description="実現損益（account_growth - 評価損益）。基準元本廃止により通常 null。", examples=[None])
     by_symbol: list[SymbolPerformance] = Field(description="銘柄別パフォーマンス。")
 

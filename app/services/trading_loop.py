@@ -365,7 +365,7 @@ class TradingLoop:
             broker_positions_rows = broker_resp.positions
             for bp in broker_resp.positions:
                 sym = str(bp.get("code", ""))
-                qty = int(bp.get("qty", 0) or 0)
+                qty = float(bp.get("qty", 0) or 0)
                 if qty != 0 and sym:
                     positions_all[sym] = SimpleNamespace(symbol=sym, qty=qty)
                 nominal_price = float(bp.get("nominal_price", 0) or 0)
@@ -439,7 +439,7 @@ class TradingLoop:
             long_ok = bot_setting is None or bot_setting.long_enabled
             short_ok = bot_setting is None or bot_setting.short_enabled
             for st in strategies:
-                qty = st.parameters.get("qty", 10)
+                qty = float(st.parameters.get("qty", 10))
                 ktype = st.parameters.get("ktype", "K_5M")
                 strategy_type = st.strategy_type
                 req: dict = {
@@ -538,7 +538,7 @@ class TradingLoop:
         symbol: str,
         pos,
         result,
-        qty: int,
+        qty: float,
         has_long: bool,
         has_short: bool,
         long_ok: bool,

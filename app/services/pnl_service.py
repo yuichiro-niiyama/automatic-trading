@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.trading_constants import USMarketSession
 from app.factories.broker_factory import BrokerFactory
-from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.system_setting_repository import SystemSettingRepository
 from app.schemas.pnl import DailyPnlResponse, PnlSummaryResponse, SymbolPerformance
 
@@ -27,20 +26,12 @@ class PnlService:
         """TradingProfile を使用して BrokerGateway を生成する。"""
         return BrokerFactory.create(self.settings, db_system=self._system_setting)
 
-    def _get_base_capital(self) -> Decimal:
-        """Bot設定から基準元本を取得する。未設定の場合はデフォルト。"""
-        try:
-            setting = BotSettingRepository(self.db).get_latest()
-            if setting and setting.base_capital is not None and setting.base_capital > 0:
-                return setting.base_capital
-        except Exception:
-            pass
-        return Decimal("1000000.00")
     def _fetch_account_snapshot(self) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
-        """moomoo 口座情報から総資産・口座成長額・評価損益を同時取得する。
+        """moomoo 口座情報から総資産・口座評価損益を取得する。
 
         Returns:
             (total_assets, account_growth, account_unrealized_pl) のタプル。
+            account_growth は常に None（基準元本は廃止）。
             取得失敗時は (None, None, None)。
         """
         try:
@@ -62,13 +53,12 @@ class PnlService:
                         total_assets = cash + market_val
                     except Exception:
                         total_assets = None
-                growth = (total_assets - self._get_base_capital()) if total_assets is not None else None
                 raw_unrealized = funds.get("unrealized_pl")
                 try:
                     unrealized = Decimal(str(raw_unrealized)) if raw_unrealized is not None else None
                 except Exception:
                     unrealized = None
-                return total_assets, growth, unrealized
+                return total_assets, None, unrealized
         except Exception:
             pass
         return None, None, None

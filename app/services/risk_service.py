@@ -115,7 +115,7 @@ class RiskService:
 
         result: list[SimpleNamespace] = []
         for bp in broker_rows:
-            qty = int(bp.get("qty", 0) or 0)
+            qty = float(bp.get("qty", 0) or 0)
             if qty == 0:
                 continue
             nominal = float(bp.get("nominal_price", 0) or 0)

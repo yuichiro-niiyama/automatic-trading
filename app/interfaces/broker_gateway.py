@@ -46,7 +46,7 @@ class BrokerGateway(ABC):
         symbol: str,
         side: str,
         order_type: str,
-        qty: int,
+        qty: float,
         price: float | None = None,
         session: str | None = None,
     ) -> dict[str, Any]:

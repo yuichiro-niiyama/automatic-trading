@@ -120,7 +120,7 @@ def is_open_order_status(status: str) -> bool:
     return status in OPEN_ORDER_STATUSES
 
 
-def pending_qty_for_symbol(orders: list[dict], symbol: str, side: str) -> int:
+def pending_qty_for_symbol(orders: list[dict], symbol: str, side: str) -> float:
     """同一銘柄・方向の未約定数量を集計する。
 
     Args:
@@ -131,7 +131,7 @@ def pending_qty_for_symbol(orders: list[dict], symbol: str, side: str) -> int:
     Returns:
         未約定数量の合計。
     """
-    total = 0
+    total = 0.0
     for row in orders:
         if str(row.get("code", "")) != symbol:
             continue
@@ -140,9 +140,9 @@ def pending_qty_for_symbol(orders: list[dict], symbol: str, side: str) -> int:
         status = map_moomoo_status(str(row.get("order_status", "")))
         if not is_open_order_status(status):
             continue
-        qty = int(float(row.get("qty", 0) or 0))
-        dealt = int(float(row.get("dealt_qty", 0) or 0))
-        total += max(0, qty - dealt)
+        qty = float(row.get("qty", 0) or 0)
+        dealt = float(row.get("dealt_qty", 0) or 0)
+        total += max(0.0, qty - dealt)
     return total
 
 

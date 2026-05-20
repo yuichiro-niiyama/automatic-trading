@@ -115,7 +115,7 @@ class TradingService:
         validation = self.validator.validate(
             symbol=request.symbol,
             side=request.side,
-            qty=int(request.qty),
+            qty=float(request.qty),
             price=current_price,
             available_cash=available_cash,
             current_position_qty=current_qty,
@@ -134,7 +134,7 @@ class TradingService:
             symbol=request.symbol,
             side=request.side,
             order_type=request.order_type,
-            qty=int(request.qty),
+            qty=float(request.qty),
             price=limit_price,
             session=request.session,
         )
@@ -301,7 +301,7 @@ class TradingService:
 
         for bp in broker_resp.positions:
             symbol = str(bp.get("code", ""))
-            qty = int(bp.get("qty", 0) or 0)
+            qty = float(bp.get("qty", 0) or 0)
             if qty == 0 or not symbol:
                 continue
 
@@ -368,7 +368,7 @@ class TradingService:
         added: list[PositionSyncItem] = []
         for bp in broker_resp.positions:
             symbol = str(bp.get("code", ""))
-            qty = int(bp.get("qty", 0) or 0)
+            qty = float(bp.get("qty", 0) or 0)
             if not symbol or qty == 0:
                 continue
             existing = self.position_repo.get_by_symbol(symbol)
@@ -412,14 +412,14 @@ class TradingService:
             return None
         return broker_row_to_response(rows[0])
 
-    def _fetch_position_qty(self, symbol: str) -> int:
+    def _fetch_position_qty(self, symbol: str) -> float:
         resp = self.broker.get_positions()
         if resp.status != "ok":
-            return 0
+            return 0.0
         for bp in resp.positions:
             if str(bp.get("code", "")) == symbol:
-                return int(bp.get("qty", 0) or 0)
-        return 0
+                return float(bp.get("qty", 0) or 0)
+        return 0.0
 
     @staticmethod
     def _safe_decimal(value: object) -> Decimal | None:
@@ -449,7 +449,7 @@ class TradingService:
 
         for bp in broker_resp.positions:
             symbol = str(bp.get("code", ""))
-            qty = int(bp.get("qty", 0) or 0)
+            qty = float(bp.get("qty", 0) or 0)
             if qty == 0 or not symbol:
                 continue
             cost = Decimal(str(bp.get("cost_price", 0) or 0))

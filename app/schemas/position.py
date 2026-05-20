@@ -10,14 +10,14 @@ class PaperPositionResponse(BaseModel):
 
     id: uuid.UUID = Field(description="ポジションの一意識別子（moomoo position_id から生成したUUID）。")
     symbol: str = Field(description="銘柄コード。例: US.AAPL", examples=["US.AAPL"])
-    qty: int = Field(description="保有数量（株）。正は買い、負は空売り。", examples=[10])
+    qty: float = Field(description="保有数量（株）。正は買い、負は空売り。小数可。", examples=[10.5])
     avg_cost_price: Decimal = Field(description="平均取得単価（moomoo cost_price）。", examples=["250.00"])
     current_price: Decimal | None = Field(default=None, description="現在値（moomoo nominal_price）。取得失敗時は null。", examples=["255.50"])
     market_value: Decimal | None = Field(default=None, description="時価評価額（moomoo market_val を正とする）。", examples=["[MASKED_PHONE]"])
     unrealized_pl: Decimal | None = Field(default=None, description="評価損益（moomoo unrealized_pl）。", examples=["50.00"])
     pl_ratio: Decimal | None = Field(default=None, description="評価損益率（moomoo pl_ratio、小数表現）。", examples=["0.02"])
     today_pl_val: Decimal | None = Field(default=None, description="本日損益（moomoo today_pl_val）。", examples=["10.00"])
-    pending_qty: int = Field(default=0, description="未約定の注文数量（買い注文は正、売り注文は負）。", examples=[10])
+    pending_qty: float = Field(default=0, description="未約定の注文数量（買い注文は正、売り注文は負）。小数可。", examples=[10.5])
     auto_trade_enabled: bool = Field(
         default=True,
         description="自動売買対象フラグ。False のときこの保有ポジションは自動売買・自動損切/利確から除外される。",
@@ -45,8 +45,8 @@ class PositionSyncItem(BaseModel):
 
     symbol: str = Field(description="銘柄コード。", examples=["US.AAPL"])
     action: str = Field(description="変更種別。added / updated / removed。", examples=["added"])
-    old_qty: int | None = Field(default=None, description="変更前の数量。新規の場合は null。", examples=[0])
-    new_qty: int = Field(description="変更後の数量。", examples=[10])
+    old_qty: float | None = Field(default=None, description="変更前の数量。新規の場合は null。", examples=[0])
+    new_qty: float = Field(description="変更後の数量。", examples=[10.5])
     old_cost_price: Decimal | None = Field(default=None, description="変更前の平均取得単価。", examples=["250.00"])
     new_cost_price: Decimal | None = Field(default=None, description="変更後の平均取得単価。", examples=["255.00"])
 
