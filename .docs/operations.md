@@ -12,8 +12,31 @@
 - [ ] 十分な資金余力がある
 - [ ] 監視銘柄リストが正しく設定されている
 - [ ] 戦略パラメータが意図した値になっている
+- [ ] live 用の証券会社・口座設定が `system_settings` に正しく入っている（`GET /api/system/settings`）
+- [ ] paper 用と live 用で `security_firm` が異なる場合、live 切替後に `GET /api/broker/account` で口座が取得できること
 
-## 2. モード切替手順
+## 2. システム設定（live 口座）
+
+取引モード・証券会社・市場・通貨は DB の `system_settings` で管理する。管理 UI（システム設定画面）または API で更新可能。
+
+```bash
+# 現在値の確認
+GET /api/system/settings
+
+# live 用証券会社の設定例（FUTUJP / US / JPY）
+PATCH /api/system/settings
+{
+  "security_firm": "FUTUJP",
+  "market": "US",
+  "currency": "JPY"
+}
+```
+
+DB 未設定時のデフォルト: paper=`FUTUINC/US/USD`, live=`FUTUJP/US/JPY`。
+
+`.env` に `MOOMOO_TRADING_ENV` 等の取引設定を置いても **参照されない**（OpenD 接続情報のみ `.env` で管理）。
+
+## 3. モード切替手順
 
 ### paper → live への切替
 
@@ -41,7 +64,7 @@ PATCH /api/bot/mode
 - live → paper は即時切り替わり、確認不要。
 - 異常検知時は速やかに paper へ戻す。
 
-## 3. 発注フロー（live モード時）
+## 4. 発注フロー（live モード時）
 
 live モードでの発注は二段階確認が必要。
 
@@ -71,7 +94,7 @@ live モードでの発注は二段階確認が必要。
    ```
    レスポンス: 実際の発注結果（`FILLED` / `PENDING` / `REJECTED`）
 
-## 4. 緊急時ロールバック手順
+## 5. 緊急時ロールバック手順
 
 ### 緊急停止の発動
 
@@ -95,7 +118,7 @@ POST /api/trading/emergency-stop?activate=false
 POST /api/trading/close-all-positions
 ```
 
-## 5. デイトレプロ設定（小額資金向け）
+## 6. デイトレプロ設定（小額資金向け）
 
 ### 概要
 
@@ -168,19 +191,20 @@ US.MARA: candles=200 BUY->BUY | vol[OK ...] | atr[OK ...] | trend[OK ...]
 | max_daily_loss | $7.00 |
 | qty（戦略パラメータ） | 30株 |
 
-## 6. 監視項目
+## 7. 監視項目
 
 - Bot 状態: `GET /api/bot/status` で trading_mode, daily_realized_pl, emergency_stop を定期確認
 - 注文一覧: `GET /api/trading/orders` で未決済・約定状況を確認
 - ポジション: `GET /api/trading/positions` で保有状況と含み損益を確認
 - 損切・利確: `POST /api/trading/check-risk` で閾値判定を手動実行可能
 
-## 7. トラブルシューティング
+## 8. トラブルシューティング
 
 | 症状 | 確認項目 | 対処 |
 |------|----------|------|
 | 注文が通らない | Bot 状態、緊急停止 | GET /api/bot/status |
 | 二重発注の疑い | 注文一覧 | GET /api/trading/orders |
 | 想定外のポジション | ポジション一覧 | GET /api/trading/positions |
+| live で資産が取得できない | システム設定、口座環境 | `GET /api/system/settings` → `security_firm` が live 口座と一致するか確認 |
 | OpenD 切断 | Broker 状態 | GET /api/broker/status |
 | 損失拡大 | 日次損益 | GET /api/bot/status → 緊急停止 |

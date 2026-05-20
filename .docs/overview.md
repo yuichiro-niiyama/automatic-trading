@@ -15,7 +15,7 @@ moomoo証券の API / OpenD を利用し、米国株のデイトレード自動�
 
 - FastAPI + PostgreSQL + Docker Compose 基盤
 - moomoo/OpenD 接続（口座、株価、注文、約定、ポジション）
-- 紙取引（paper-trade）— 模擬注文→約定シミュレーション→ポジション管理
+- 紙取引（paper-trade）— moomoo SIMULATE 環境経由の注文・約定・ポジション（SDK 正）
 - 実売買（live-trade）— 確認フラグ、二重発注防止、リスク管理
 - リスク管理（損切・利確・日次損失上限・緊急停止・ポジション数上限・資金配分）
 - バックテスト（単一戦略・複数戦略比較）
@@ -26,6 +26,12 @@ moomoo証券の API / OpenD を利用し、米国株のデイトレード自動�
 - 出来高フィルタを当日イントラデイ足のみで算出するロジック（U字型出来高を考慮）
 - 診断・設定スクリプト（`scripts/verify_signals.py` / `scripts/adjust_filters.py`）
 - 戦略セット機能 — 登録済み戦略＋監視銘柄をセットに束ね、ワンクリックで運用切替。有効/無効はセット側で管理
+- **Broker 正リファクタ** — `orders` テーブル削除、moomoo SDK を注文・ポジションの正とする
+- **`/api/trading/*`** — paper/live 統合 API（旧 `/api/paper/*` を置換）
+- **`/api/broker/*` 縮小** — 接続確認・口座権限チェック専用（positions/orders/executions は trading へ）
+- **TradingProfile / BrokerGateway / BrokerFactory** — モード依存設定の集約と broker 抽象化
+- **設定の DB 管理** — 取引プロファイルは `system_settings`、`.env` は OpenD/DB 接続のみ
+- **戦略分離** — `app/strategies/` に evaluator を配置（StrategyRegistry）
 
 ## デイトレプロ設定（戦略セットで管理）
 

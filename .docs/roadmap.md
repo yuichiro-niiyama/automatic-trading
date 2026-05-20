@@ -80,8 +80,8 @@
 ### 3.2 模擬注文ライフサイクル（依存先: 3.1）
 
 - [x] 注文前バリデーション — 資金余力、ポジション上限、二重発注チェック
-- [x] 注文・約定・ポジション内部記録 — 注文発行 → 疑似約定 → ポジション更新の一連テーブル
-- [x] 約定シミュレーション — 成行は即時、指値は条件一致で約定（内部模擬）
+- [x] 注文・約定・ポジション — moomoo SDK 経由で取得・執行（ローカル `orders` テーブルは廃止）
+- [x] paper/live 共通 TradingService — `/api/trading/*` で統一 API
 
 ### 3.3 リスク管理（依存先: 3.2）
 
@@ -147,6 +147,17 @@
 - [x] 共通フィルタパラメータを evaluator 関数に誤渡しする TypeError 修正
 - [x] 診断スクリプト — `scripts/verify_signals.py` / `scripts/adjust_filters.py`
 - [ ] 出来高フィルタの時間帯考慮ロジック（開場ラッシュ期を除外）
+
+### 6.5 Broker 正リファクタ（依存先: 6.2）
+
+- [x] `orders` テーブル削除 — 注文・約定・ポジション数量は moomoo SDK を正とする
+- [x] `BrokerGateway` / `BrokerFactory` / `TradingProfile` 導入
+- [x] `/api/paper/*` → `/api/trading/*` 統合（paper/live 共通）
+- [x] `/api/broker/*` 縮小 — 接続診断・口座権限専用
+- [x] 未使用 API 削除 — `/api/signals/evaluate`, `POST /api/trading/orders/evaluate`
+- [x] `paper_positions` 縮小 — `auto_trade_enabled` フラグのみ DB 保持
+- [x] 取引設定の DB 管理 — `.env` から MOOMOO 取引系変数を撤廃
+- [x] live モード資産取得修正 — TradingProfile 解決・broker キャッシュ無効化
 
 ### 6.4 インフラ拡張（依存先: 6.2）
 

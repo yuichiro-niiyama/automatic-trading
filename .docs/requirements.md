@@ -18,7 +18,7 @@
 - [x] FastAPI + PostgreSQL + Docker Compose 基盤
 - [x] moomoo/OpenD 接続（口座情報、株価、注文、約定、ポジション）
 - [x] マーケットデータ取得（株価、気配値、ローソク足）
-- [x] 紙取引（paper-trade）— 模擬注文 → 約定シミュレーション → ポジション管理
+- [x] 紙取引（paper-trade）— moomoo SIMULATE 環境経由の注文・約定・ポジション管理（SDK 正）
 - [x] リスク管理（損切・利確、日次損失上限、緊急停止）
 - [x] 実売買モード（live-trade、確認フラグ、二重発注防止）
 - [x] 損益レポート（日次・銘柄別・戦略別）

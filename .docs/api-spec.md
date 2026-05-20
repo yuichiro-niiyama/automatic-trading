@@ -5,13 +5,48 @@
 Swagger UI: `/api/docs`
 OpenAPI JSON: `/api/openapi.json`
 
+## 設定と環境選択
+
+### 設定の管理場所
+
+| 種別 | 管理場所 | 備考 |
+|---|---|---|
+| OpenD 接続 | `.env` | `MOOMOO_OPEND_HOST`, `MOOMOO_OPEND_PORT` |
+| DB 接続 | `.env` | `DATABASE_URL` 等 |
+| 取引プロファイル | DB `system_settings` | 未設定時はコードデフォルト |
+| Bot リスク | DB `bot_settings` | |
+
+### TradingProfile 解決（DB 未設定時のデフォルト）
+
+| 項目 | paper | live |
+|---|---|---|
+| `security_firm` | FUTUINC | FUTUJP |
+| `market` | US | US |
+| `currency` | USD | JPY |
+| `allowed_order_types` | NORMAL,MARKET | NORMAL,MARKET |
+
+### 環境選択（paper / live）
+
+- `/api/trading/*` および `/api/broker/*`（status/connection 除く）は `system_settings.trading_mode` に従い paper（SIMULATE）または live（REAL）に接続する。
+- モード切替: `PATCH /api/bot/mode` または `PATCH /api/system/settings`（`trading_mode` 変更時は `confirmed: true` 必須）。
+
+### API 移行（破壊的変更）
+
+| 旧 | 新 |
+|---|---|
+| `/api/paper/orders` | `POST /api/trading/orders` |
+| `/api/paper/orders` (GET) | `GET /api/trading/orders` |
+| `/api/paper/positions` | `GET /api/trading/positions` |
+| `/api/broker/positions`, `/orders`, `/executions` | 削除 → `/api/trading/*` を使用 |
+| `GET /api/signals/evaluate` | 削除 |
+
 ## Health
 
 GET /api/health
 
 ## Broker / moomoo
 
-**環境選択**: `/api/broker/status` と `/api/broker/connection` を除く全 Broker API は `system_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境に接続する。`trading_mode` パラメータは env var より優先される。
+**環境選択**: `/api/broker/status` と `/api/broker/connection` を除く全 Broker API は `system_settings.trading_mode` に従って paper（SIMULATE）または live（REAL）環境に接続する。
 
 **注文セッション**: 注文セッションは `trading_mode` と口座能力に応じて決定される。live は既定で `Session.ALL`、paper は既定でセッション未指定（RTH相当）。US margin paper 口座（`sim_acc_type=STOCK_AND_OPTION`）かつ ETH 条件時のみ `session=ETH` を利用する。
 
@@ -35,14 +70,14 @@ GET /api/broker/account
 - 口座一覧、取引権限、資金情報を取得する。
 - `get_acc_list()` と `accinfo_query()` を利用する。
 - 読み取り専用で、取引パスワードの unlock や注文送信は行わない。
-- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
+- `system_settings.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/permissions
 
 - 口座一覧から取引市場権限と口座種別を要約して取得する。
 - `get_acc_list()` を利用する。
 - 読み取り専用で、注文送信は行わない。
-- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
+- `system_settings.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/capabilities
 
@@ -50,14 +85,14 @@ GET /api/broker/capabilities
 - `get_acc_list()` と `acctradinginfo_query()` を利用する。
 - 主なクエリは `symbol`, `price`。
 - 運用前の最終チェック用途（Phase2 完了判定）として利用する。
-- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
+- `system_settings.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/trading-info
 
 - 指定銘柄、注文種別、価格に対する取引可能数量を取得する。
 - `acctradinginfo_query()` を利用する。
 - 主なクエリは `symbol`, `order_type`, `price`。
-- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
+- `system_settings.trading_mode` に従って paper/live 環境を自動選択する。
 
 GET /api/broker/order-types
 
@@ -65,7 +100,7 @@ GET /api/broker/order-types
 - `acctradinginfo_query()` を注文種別ごとに実行する。
 - 主なクエリは `symbol`, `price`, `order_types`。
 - `order_types` 未指定時は system_settings の `allowed_order_types`、未設定時は `NORMAL,MARKET` を利用する。
-- `system_setting.trading_mode` に従って paper/live 環境を自動選択する。
+- `system_settings.trading_mode` に従って paper/live 環境を自動選択する。
 
 注文・ポジション・約定の取得は `/api/trading/*` を使用する。`/api/broker/*` は接続確認と運用前チェック専用。
 
@@ -120,15 +155,18 @@ PATCH /api/bot/settings
 
 ## システム設定
 
-GET /api/system-settings
+GET /api/system/settings
 
 - 現在のシステム設定を返す。
 - レスポンス: `trading_mode`, `security_firm`, `market`, `currency`, `allowed_order_types`。
+- 空文字フィールドは TradingProfile 解決後の実効値が返る。
 
-PUT /api/system-settings
+PATCH /api/system/settings
 
 - システム設定を更新する。指定された項目のみ部分更新。
-- Body（すべて省略可）: `trading_mode`, `security_firm`, `market`, `currency`, `allowed_order_types`。
+- Body（すべて省略可）: `trading_mode`, `security_firm`, `market`, `currency`, `allowed_order_types`, `confirmed`（paper→live 時は true 必須）。
+- `trading_mode` を live に変更する場合、`confirmed: true` が必須。Bot API と同様の安全チェックを適用。
+- 更新後、broker キャッシュを無効化し TradingProfile を再解決する。
 
 ## 監視銘柄
 
@@ -235,7 +273,7 @@ DELETE /api/strategy-sets/{set_id}/symbols/{item_id}
 
 ## 取引（paper/live 共通）
 
-**環境選択**: 全 `/api/trading/*` エンドポイントは `system_setting.trading_mode` に従って paper（SIMULATE）または live（REAL）環境を使用する。注文・ポジション情報は **moomoo SDK を正** とし、ローカル DB には保存しない。
+**環境選択**: 全 `/api/trading/*` エンドポイントは `system_settings.trading_mode` に従って paper（SIMULATE）または live（REAL）環境を使用する。注文・ポジション情報は **moomoo SDK を正** とし、ローカル DB には保存しない（`paper_positions` は `auto_trade_enabled` フラグのみ）。
 
 POST /api/trading/orders
 
@@ -253,6 +291,7 @@ GET /api/trading/orders
 
 - moomoo から注文一覧を取得し、新しい順で返す。
 - クエリ: `history`（履歴注文）, `start_date`, `end_date`, `open_only`（未決済のみ）。
+- 各注文に `create_time`, `updated_time`（ISO 8601、JST 基準）を含む。フロントエンドでは ET 併記表示。
 
 GET /api/trading/executions
 

@@ -15,7 +15,9 @@
 ## 現在フェーズ
 
 - Phase1-5: 完了
-- Phase6: 高度化（6.1 AI枠組み完了, 6.2 複数銘柄運用完了, 6.3 未着手）
+- Phase6: 高度化（6.1-6.3, 6.5 完了。6.4 クラウド運用は未着手）
+- 取引 API: `/api/trading/*`（paper/live 共通）。broker は診断専用。
+- 設定: DB `system_settings` > コードデフォルト。`.env` は OpenD/DB 接続のみ。
 
 ## Git
 

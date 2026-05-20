@@ -20,8 +20,9 @@
 | allowed_order_types | VARCHAR(50) | NOT NULL, DEFAULT '' |
 | updated_at | TIMESTAMPTZ | NOT NULL |
 
-証券会社接続、取引市場、通貨、許可注文種別などのインフラ/接続系設定を管理する。
-空文字の場合は環境変数（.env）にフォールバックする。
+証券会社接続、取引市場、通貨、許可注文種別、取引モードを管理する。
+空文字の場合は `TradingProfile` がコード内デフォルト（`app/core/trading_constants.py`）で解決する。
+`.env` には取引設定を置かない（OpenD 接続情報のみ）。
 
 ## bot_settings
 
