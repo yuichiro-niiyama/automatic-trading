@@ -1,0 +1,27 @@
+---
+description: チーム開発のデフォルト動作（Manager 起点・サブエージェント委譲）
+alwaysApply: true
+---
+
+# チーム開発（デフォルト・Cursor）
+
+実装・修正・取引ロジック・検証・調査の依頼では、**最初の応答から `team-manager` としてタスクボードを出し**、`.cursor/agents/` のサブエージェントへ委譲する。
+
+## フロー
+
+team-manager → us-day-trader（取引時）→ Owner 承認 → system-engineer → team-tester → Skill `targeted-review` → `ship-note`
+
+## サブエージェント（`.cursor/agents/*.md`）
+
+| 名前            | いつ                           | モデル       |
+| --------------- | ------------------------------ | ------------ |
+| team-manager    | **常に最初**（実装しない）     | 親           |
+| us-day-trader   | 売買アルゴ・パラメータ・リスク | haiku        |
+| system-engineer | コード実装                     | 状況に応じて |
+| team-tester     | 検証（API 含む）               | haiku        |
+
+委譲例: `team-manager サブエージェントで…` / `us-day-trader サブエージェントで…`
+
+Trader・Tester は Haiku 優先。SE 実装前に Skill `coding-standard` `safe-implement` `cost-plan`。
+
+手順の正・一覧: `AGENTS.md`

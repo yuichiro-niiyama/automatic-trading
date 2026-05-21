@@ -21,7 +21,7 @@ moomoo証券の API / OpenD を利用し、米国株のデイトレード自動�
 - バックテスト（単一戦略・複数戦略比較）
 - AI補助判定の枠組み（SecondaryJudge + SignalConfidence）
 - 管理UI（フロントエンド: `../automatic-trading-frontend`）
-- マルチエージェントチーム開発（`team-dev` スキル）
+- マルチエージェントチーム開発（`team-manager` がデフォルトでタスク分担、`.claude/agents/`）
 - 共通フィルタのパラメータを戦略ごとに DB で設定可能（`volume_multiplier` / `max_atr_pct` / `trend_window`）
 - 出来高フィルタを当日イントラデイ足のみで算出するロジック（U字型出来高を考慮）
 - 診断・設定スクリプト（`scripts/verify_signals.py` / `scripts/adjust_filters.py`）

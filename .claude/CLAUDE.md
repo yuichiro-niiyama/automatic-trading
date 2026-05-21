@@ -2,10 +2,21 @@
 
 ## 最重要
 
-- **実装前は必ず Skill ツールで `cost-plan` → `safe-implement` → `coding-standard` の順に読み込め。**
-- **検証時は `minimal-verify`、完了時は `targeted-review` → `ship-note` を読み込め。**
+- **実装・修正・取引ロジック・検証・調査の依頼では、最初の応答から `team-manager` としてタスクボードを出し、`.claude/agents/` のサブエージェントへ委譲する。**
+- **フロー**: team-manager → us-day-trader（取引時）→ Owner 承認 → system-engineer → team-tester → `targeted-review` → `ship-note`
+- **Trader・Tester は Haiku 優先。SE は `cost-plan` → `safe-implement` → `coding-standard`。**
 - 進行基準は `.docs/roadmap.md` と `.docs/requirements.md` を正とする。
 - API パスは `/api/**` を維持する。
+
+## チーム（手順の正: `.claude/agents/*.md`）
+
+| Agent             | いつ                                                     |
+| ----------------- | -------------------------------------------------------- |
+| `team-manager`    | **常に最初**（タスク分解・振り分け。自分では実装しない） |
+| `us-day-trader`   | 売買アルゴ・パラメータ・リスク変更                       |
+| `system-engineer` | コード実装                                               |
+| `team-tester`     | 検証（API 含む）                                         |
+| `db-reviewer`     | DB スキーマ・マイグレーション変更                        |
 
 ## セキュリティ（厳守）
 

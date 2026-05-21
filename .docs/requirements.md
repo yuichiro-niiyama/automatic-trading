@@ -7,11 +7,12 @@
 
 ## 体制と進め方
 
-- プロジェクトはオーナー + PM + SE + テスター + 株の専門家のチーム体制で進める。
-- 実装時は `team-dev` スキルでマルチエージェントを起動する。
-  - Planner（PM兼設計）→ SE（実装）→ Tester（検証）の順にサブエージェントを起動。
-  - 株取引ロジックの妥当性確認が必要な場合は Stock Expert も起動。
-- オーナー/PM が意思決定しやすいよう、変更は「目的・影響・検証結果」を短く報告する。
+- プロジェクトは **Owner（オーナー）+ Manager + US Day Trader + SE + Tester** のチーム体制（`AGENTS.md` 参照）。
+- サブエージェント定義: `.cursor/agents/`（Cursor）/ `.claude/agents/`（Claude Code）。一覧は `AGENTS.md`。
+- 実装・取引ロジック変更時は **最初に `team-manager` がタスクボードを出し**、`us-day-trader` → Owner → `system-engineer` → `team-tester` の順で委譲（ユーザーが明示しなくてよい）。
+- 手順の正: `.cursor/agents/` / `.claude/agents/`。Claude は `CLAUDE.md`、Cursor は `.cursor/rules/team-agents.mdc`。
+- トークン節約: `us-day-trader` / `team-tester` は `model: haiku`。Manager が対象パスを固定。
+- 変更報告は「目的・影響・検証結果」を短く。本番 live・大きなパラ変更は Owner 承認必須。
 
 ## MVP（完了）
 
