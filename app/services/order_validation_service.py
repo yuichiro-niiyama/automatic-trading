@@ -28,6 +28,7 @@ class OrderValidationService:
         available_cash: float,
         current_position_qty: float,
         existing_pending_qty: float,
+        budget_capital: float | None = None,
     ) -> ValidationResult:
         """注文の妥当性をチェックし、結果を返す。
 
@@ -45,26 +46,30 @@ class OrderValidationService:
             available_cash: 利用可能資金。
             current_position_qty: 現在の保有数量（正=買い, 負=売り）。
             existing_pending_qty: 同一銘柄・方向の未決済注文数量。
+            budget_capital: 基準元本上限。指定時は available_cash と併用して実効資金を決める。
 
         Returns:
             チェック結果を含む ValidationResult（valid=True/False, message, checks）。
         """
         checks: list[dict[str, object]] = []
+        effective_cash = available_cash
+        if budget_capital is not None and budget_capital > 0:
+            effective_cash = min(available_cash, budget_capital)
 
         # 1. 資金余力チェック
         required = qty * price
-        if required > available_cash:
+        if required > effective_cash:
             return ValidationResult(
                 valid=False,
-                message=f"資金不足: 必要 {required:.2f}, 利用可能 {available_cash:.2f}",
-                available_cash=available_cash,
+                message=f"資金不足: 必要 {required:.2f}, 利用可能 {effective_cash:.2f}",
+                available_cash=effective_cash,
                 current_position_qty=current_position_qty,
                 checks=[{"check": "buying_power", "result": "fail", "required": required, "available": available_cash}],
             )
-        checks.append({"check": "buying_power", "result": "pass", "required": required, "available": available_cash})
+        checks.append({"check": "buying_power", "result": "pass", "required": required, "available": effective_cash})
 
         # 2. ポジション上限チェック（絶対値で評価。空売り側も同様）
-        max_qty = max(0.0001, available_cash * MAX_POSITION_PCT / price)
+        max_qty = max(0.0001, effective_cash * MAX_POSITION_PCT / price)
         new_total = abs(current_position_qty) + qty
         if new_total > max_qty and side == "BUY" and current_position_qty >= 0:
             return ValidationResult(

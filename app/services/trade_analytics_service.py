@@ -7,6 +7,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.core.trading_constants import EXIT_STRATEGY_FALLBACK_LABEL
 from app.models.trade_analytics_event import TradeAnalyticsEvent
 from app.repositories.trade_analytics_repository import TradeAnalyticsRepository
 
@@ -116,12 +117,12 @@ class TradeAnalyticsService:
 
         by_symbol: dict[str, dict[str, int]] = {}
         for sym, etype, cnt in self.repo.count_by_symbol_and_type(track_types, since=since):
-            key = sym or "(unknown)"
+            key = sym or "（銘柄不明）"
             by_symbol.setdefault(key, {})[etype] = cnt
 
         by_strategy: dict[str, dict[str, int]] = {}
         for strat, etype, cnt in self.repo.count_by_strategy_and_type(track_types, since=since):
-            key = strat or "(unknown)"
+            key = strat or EXIT_STRATEGY_FALLBACK_LABEL
             by_strategy.setdefault(key, {})[etype] = cnt
 
         symbol_scores = []

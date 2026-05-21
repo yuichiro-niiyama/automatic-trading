@@ -18,6 +18,7 @@ from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
 from app.repositories.system_setting_repository import SystemSettingRepository
 from app.services.audit_service import AuditService
+from app.services import entry_attribution
 from app.services.trade_analytics_service import TradeAnalyticsService
 from app.services.broker_order_helpers import filter_open_orders, map_moomoo_status
 from app.services.cache_service import setting_cache
@@ -205,7 +206,10 @@ class RiskService:
     # ------------------------------------------------------------------
 
     def check_before_order(
-        self, symbol: str = "", investment_amount: Decimal = Decimal("0")
+        self,
+        symbol: str = "",
+        investment_amount: Decimal = Decimal("0"),
+        side: str = "BUY",
     ) -> RiskCheckResult:
         """注文発行前のリスクチェック。
 
@@ -214,10 +218,18 @@ class RiskService:
         Args:
             symbol: 発注対象銘柄（ポジション数・資金配分チェック用）。
             investment_amount: 想定投資額（資金配分チェック用）。
+            side: 売買方向（BUY / SELL）。
 
         Returns:
             RiskCheckResult。
         """
+        blocked, reason = entry_attribution.is_entry_blocked(symbol)
+        if blocked and side == "BUY":
+            return RiskCheckResult(
+                passed=False,
+                message=reason,
+                emergency_stop_active=False,
+            )
         state = self.bot_setting_repo.get_latest()
         bot_setting = self.bot_setting_repo.get_latest()
 
@@ -243,6 +255,10 @@ class RiskService:
             )
 
         result = self._check_position_limit(symbol)
+        if result is not None:
+            return result
+
+        result = self._check_no_pyramiding(symbol, side)
         if result is not None:
             return result
 
@@ -321,14 +337,20 @@ class RiskService:
                         "cost": float(pos.avg_cost_price), "current": current_price,
                         "change_pct": round(change_pct, 2), "threshold_pct": sl_pct,
                     })
+                    entry = entry_attribution.get_entry(pos.symbol)
                     sl_details = {
                         "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
                         "price": current_price, "change_pct": round(change_pct, 2),
                     }
+                    if entry:
+                        sl_details["strategy_name"] = entry.get("strategy_name")
+                        sl_details["strategy_type"] = entry.get("strategy_type")
                     self.audit.log("STOP_LOSS_TRIGGERED", "position", pos.position_id, sl_details)
                     self.analytics.record(
                         "STOP_LOSS_TRIGGERED",
                         symbol=pos.symbol,
+                        strategy_name=entry.get("strategy_name") if entry else None,
+                        strategy_type=entry.get("strategy_type") if entry else None,
                         side="SELL" if pos_type == "long" else "BUY",
                         qty=abs(pos.qty),
                         price=current_price,
@@ -339,6 +361,7 @@ class RiskService:
                         ),
                         details=sl_details,
                     )
+                    entry_attribution.record_stop_loss(pos.symbol)
                     self.notification.notify(
                         NotificationEvent.STOP_LOSS_TRIGGERED,
                         f"Stop loss [{pos_type}]: {pos.symbol} {abs(pos.qty)}株 @ {current_price} ({round(change_pct, 2)}%)",
@@ -355,14 +378,20 @@ class RiskService:
                         "cost": float(pos.avg_cost_price), "current": current_price,
                         "change_pct": round(change_pct, 2), "threshold_pct": tp_pct,
                     })
+                    entry = entry_attribution.get_entry(pos.symbol)
                     tp_details = {
                         "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
                         "price": current_price, "change_pct": round(change_pct, 2),
                     }
+                    if entry:
+                        tp_details["strategy_name"] = entry.get("strategy_name")
+                        tp_details["strategy_type"] = entry.get("strategy_type")
                     self.audit.log("TAKE_PROFIT_TRIGGERED", "position", pos.position_id, tp_details)
                     self.analytics.record(
                         "TAKE_PROFIT_TRIGGERED",
                         symbol=pos.symbol,
+                        strategy_name=entry.get("strategy_name") if entry else None,
+                        strategy_type=entry.get("strategy_type") if entry else None,
                         side="SELL" if pos_type == "long" else "BUY",
                         qty=abs(pos.qty),
                         price=current_price,
@@ -373,6 +402,7 @@ class RiskService:
                         ),
                         details=tp_details,
                     )
+                    entry_attribution.clear_entry(pos.symbol)
                     self.notification.notify(
                         NotificationEvent.TAKE_PROFIT_TRIGGERED,
                         f"Take profit [{pos_type}]: {pos.symbol} {abs(pos.qty)}株 @ {current_price} (+{round(change_pct, 2)}%)",
@@ -453,7 +483,7 @@ class RiskService:
         if max_pct <= 0 or investment_amount <= 0:
             return None
 
-        total_asset = self._estimate_total_asset()
+        total_asset = self._budget_capital_base()
         if total_asset <= 0:
             return None
 
@@ -465,6 +495,45 @@ class RiskService:
                     f"Capital allocation exceeded for {symbol}: "
                     f"{round(float(alloc_pct), 1)}% > {max_pct}%"
                 ),
+                emergency_stop_active=False,
+            )
+        return None
+
+    def _budget_capital_base(self) -> Decimal:
+        """資金配分・上限計算用の基準元本（口座総資産と base_capital の小さい方）。"""
+        total_asset = self._estimate_total_asset()
+        bot_setting = self.bot_setting_repo.get_latest()
+        base = bot_setting.base_capital if bot_setting else Decimal("0")
+        if base > 0:
+            if total_asset > 0:
+                return min(total_asset, base)
+            return base
+        return total_asset
+
+    def _check_no_pyramiding(self, symbol: str, side: str) -> RiskCheckResult | None:
+        """同一銘柄への追加買い（ナンピン）を禁止する。"""
+        if side != "BUY" or not symbol:
+            return None
+        for pos in self._fetch_broker_positions():
+            if pos.symbol != symbol:
+                continue
+            if pos.qty > 0:
+                return RiskCheckResult(
+                    passed=False,
+                    message=f"追加買い禁止: {symbol} に既存ロング {pos.qty} 株",
+                    emergency_stop_active=False,
+                )
+            break
+        pending_buy = 0.0
+        for row in self._fetch_open_orders():
+            if str(row.get("code", "")) != symbol:
+                continue
+            if str(row.get("trd_side", "")).upper() == "BUY":
+                pending_buy += float(row.get("qty", 0) or 0)
+        if pending_buy > 0:
+            return RiskCheckResult(
+                passed=False,
+                message=f"追加買い禁止: {symbol} に未約定の買い {pending_buy} 株",
                 emergency_stop_active=False,
             )
         return None

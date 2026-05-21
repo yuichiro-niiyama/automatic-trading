@@ -25,6 +25,7 @@ from app.services.cache_service import setting_cache
 from app.services.risk_service import RiskService, RuntimeRiskSnapshot
 from app.services.signal_service import SignalService
 from app.services.trading_mode_policy import TradingModePolicy
+from app.services import entry_attribution
 from app.services.trade_analytics_service import TradeAnalyticsService
 from app.services.trading_service import TradingService
 from app.schemas.order import OrderRequest
@@ -625,6 +626,12 @@ class TradingLoop:
         if block_auto_entry and result.signal in {"BUY", "SELL"}:
             logger.info("Skip auto %s due to post-auto-close guard: %s", result.signal, symbol)
             return
+
+        if result.signal == "BUY":
+            blocked, reason = entry_attribution.is_entry_blocked(symbol)
+            if blocked:
+                logger.info("Skip auto BUY due to stop-loss cooldown: %s (%s)", symbol, reason)
+                return
 
         def _should_place(action_key: str) -> bool:
             key = f"{action_key}_{symbol}_{minute_key}"

@@ -11,7 +11,9 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.factories.broker_factory import BrokerFactory
 from app.interfaces.broker_gateway import BrokerGateway
+from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
+from app.services import entry_attribution
 from app.repositories.system_setting_repository import SystemSettingRepository
 from app.schemas.broker import BrokerExecutionsResponse
 from app.schemas.order import CancelOrderResponse, OrderRequest, OrderResponse
@@ -101,7 +103,9 @@ class TradingService:
             return self._build_rejected_response(request, "Failed to fetch current price.")
 
         investment_amount = Decimal(str(current_price)) * Decimal(str(request.qty))
-        risk = self.risk_service.check_before_order(request.symbol, investment_amount)
+        risk = self.risk_service.check_before_order(
+            request.symbol, investment_amount, side=request.side,
+        )
         if not risk.passed:
             self._record_order_rejected(request, risk.message)
             self.notification.notify(
@@ -115,6 +119,8 @@ class TradingService:
         open_rows = self._fetch_open_order_rows()
         pending_qty = pending_qty_for_symbol(open_rows, request.symbol, request.side)
 
+        bot_setting = BotSettingRepository(self.db).get_latest()
+        budget_capital = float(bot_setting.base_capital) if bot_setting and bot_setting.base_capital > 0 else None
         validation = self.validator.validate(
             symbol=request.symbol,
             side=request.side,
@@ -123,6 +129,7 @@ class TradingService:
             available_cash=available_cash,
             current_position_qty=current_qty,
             existing_pending_qty=pending_qty,
+            budget_capital=budget_capital,
         )
         if not validation.valid:
             self._record_order_rejected(request, validation.message)
@@ -177,6 +184,10 @@ class TradingService:
         synced = self._fetch_order_response(broker_order_id)
         if synced is not None:
             if synced.status in ("FILLED", "PARTIAL"):
+                if request.side == "BUY" and request.strategy_name:
+                    entry_attribution.record_entry(
+                        request.symbol, request.strategy_name, request.strategy_type,
+                    )
                 fill_price = float(synced.filled_price) if synced.filled_price else current_price
                 self.analytics.record(
                     "ORDER_FILLED",

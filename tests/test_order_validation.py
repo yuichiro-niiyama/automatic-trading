@@ -67,6 +67,20 @@ def test_validation_fractional_qty_pass() -> None:
     assert result.valid is True
 
 
+def test_validation_uses_budget_capital_not_full_account() -> None:
+    """基準元本が口座余力より小さい場合、ポジション上限は元本基準になる。"""
+    svc = OrderValidationService()
+    result = svc.validate(
+        symbol="US.SOFI", side="BUY", qty=2000, price=10.0,
+        available_cash=500000.0, current_position_qty=0, existing_pending_qty=0,
+        budget_capital=50000.0,
+    )
+    assert result.valid is False
+    assert "上限超過" in result.message
+    limit_check = next(c for c in result.checks if c.get("check") == "position_limit")
+    assert limit_check.get("max") == 1500.0
+
+
 def test_validation_short_sell_no_position() -> None:
     """ポジションなしの売り注文（空売りエントリー）は許可される。"""
     svc = OrderValidationService()
