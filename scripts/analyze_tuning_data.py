@@ -15,6 +15,8 @@ import sys
 sys.path.insert(0, os.getcwd())
 
 from app.core.database import SessionLocal, ensure_session_factory
+from app.models import audit_log, bot_setting, paper_position, strategy_config  # noqa: F401
+from app.models import strategy_set, system_setting, trade_analytics_event, user, watchlist_item  # noqa: F401
 from app.services.trade_analytics_service import TradeAnalyticsService
 
 RECOMMENDATION_JA = {

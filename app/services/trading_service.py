@@ -166,6 +166,10 @@ class TradingService:
             "signal": request.signal,
         }
         self.audit.log("ORDER_CREATED", "order", broker_order_id, order_details)
+        if request.side == "BUY" and request.strategy_name:
+            entry_attribution.record_entry(
+                request.symbol, request.strategy_name, request.strategy_type,
+            )
         self.analytics.record(
             "ORDER_CREATED",
             symbol=request.symbol,

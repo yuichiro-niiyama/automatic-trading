@@ -85,3 +85,27 @@ class TradeAnalyticsRepository(BaseRepository):
         if since:
             q = q.filter(TradeAnalyticsEvent.created_at >= since)
         return [(row[0], row[1], row[2]) for row in q.all()]
+
+    def latest_entry_strategy_for_symbol(
+        self,
+        symbol: str,
+        *,
+        since: datetime | None = None,
+    ) -> tuple[str | None, str | None]:
+        """銘柄の直近 BUY 注文から戦略名を推定する（再起動後のフォールバック用）。"""
+        q = (
+            self.db.query(TradeAnalyticsEvent)
+            .filter(
+                TradeAnalyticsEvent.symbol == symbol,
+                TradeAnalyticsEvent.event_type == "ORDER_CREATED",
+                TradeAnalyticsEvent.side == "BUY",
+                TradeAnalyticsEvent.strategy_name.isnot(None),
+            )
+            .order_by(TradeAnalyticsEvent.created_at.desc())
+        )
+        if since:
+            q = q.filter(TradeAnalyticsEvent.created_at >= since)
+        row = q.first()
+        if row is None:
+            return None, None
+        return row.strategy_name, row.strategy_type

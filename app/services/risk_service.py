@@ -93,6 +93,13 @@ class RiskService:
         self.runtime_snapshot = runtime_snapshot
         self._rejected_close_at: dict[str, datetime] = {}
 
+    def _resolve_entry_attribution(self, symbol: str) -> dict[str, str | None] | None:
+        """損切・利確記録用にエントリー戦略を解決する。"""
+        entry = entry_attribution.get_entry(symbol)
+        if entry:
+            return entry
+        return self.analytics.lookup_entry_strategy(symbol)
+
     # ------------------------------------------------------------------
     # moomoo 直参照ヘルパー
     # ------------------------------------------------------------------
@@ -337,7 +344,7 @@ class RiskService:
                         "cost": float(pos.avg_cost_price), "current": current_price,
                         "change_pct": round(change_pct, 2), "threshold_pct": sl_pct,
                     })
-                    entry = entry_attribution.get_entry(pos.symbol)
+                    entry = self._resolve_entry_attribution(pos.symbol)
                     sl_details = {
                         "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
                         "price": current_price, "change_pct": round(change_pct, 2),
@@ -378,7 +385,7 @@ class RiskService:
                         "cost": float(pos.avg_cost_price), "current": current_price,
                         "change_pct": round(change_pct, 2), "threshold_pct": tp_pct,
                     })
-                    entry = entry_attribution.get_entry(pos.symbol)
+                    entry = self._resolve_entry_attribution(pos.symbol)
                     tp_details = {
                         "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
                         "price": current_price, "change_pct": round(change_pct, 2),

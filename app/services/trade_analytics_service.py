@@ -110,6 +110,19 @@ class TradeAnalyticsService:
             limit=limit,
         )
 
+    def lookup_entry_strategy(
+        self,
+        symbol: str,
+        *,
+        lookback_days: int = 7,
+    ) -> dict[str, str | None] | None:
+        """損切・利確時にエントリー戦略を復元する（再起動後フォールバック）。"""
+        since = datetime.now(timezone.utc) - timedelta(days=max(lookback_days, 1))
+        name, stype = self.repo.latest_entry_strategy_for_symbol(symbol, since=since)
+        if not name:
+            return None
+        return {"strategy_name": name, "strategy_type": stype}
+
     def build_tuning_summary(self, days: int = 30) -> dict[str, Any]:
         """銘柄・戦略別の集計と調整提案を返す。"""
         since = datetime.now(timezone.utc) - timedelta(days=max(days, 1))
@@ -171,7 +184,7 @@ class TradeAnalyticsService:
             ),
             "notes": [
                 "Bot 運用中は取引分析イベントが自動記録されます（重複は idempotency_key で除外）。",
-                "集計は GET /api/analytics/tuning-summary または task analytics:tuning で確認できます。",
+                "集計は GET /api/analytics/tuning-summary、管理 UI /analytics、または task analytics:tuning で確認できます。",
                 "データが少ない場合は判断を保留し、ペーパー運用を継続してください。",
             ],
         }
