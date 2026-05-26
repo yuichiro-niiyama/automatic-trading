@@ -34,6 +34,8 @@ from app.schemas.market import MarketCandlesResponse, MarketSnapshotResponse
 from app.services.moomoo_client import MoomooClient
 from app.services.trading_profile import TradingProfile
 
+_INTRADAY_KLINE_TYPES = frozenset({"K_1M", "K_3M", "K_5M", "K_15M", "K_30M", "K_60M"})
+
 
 class BrokerService(BrokerGateway):
     """moomoo/OpenD 経由の口座・注文・マーケットデータ取得を担当する BrokerGateway 実装。"""
@@ -726,6 +728,79 @@ class BrokerService(BrokerGateway):
             message="Broker capabilities retrieved.",
         )
 
+    def _is_intraday_ktype(self, ktype: str) -> bool:
+        """分足など当日イントラデイ向けの足種別か。"""
+        return ktype.upper() in _INTRADAY_KLINE_TYPES
+
+    def _get_sub_type(self, sdk: Any, ktype: str) -> Any:
+        """足種別に対応する SubType 定数を返す。"""
+        normalized = ktype.upper()
+        return getattr(sdk.SubType, normalized, sdk.SubType.K_1M)
+
+    def _get_autype(self, sdk: Any) -> Any:
+        """ローソク足の復権種別。未対応 SDK では NONE にフォールバック。"""
+        return getattr(sdk.AuType, "QFQ", getattr(sdk.AuType, "NONE", None))
+
+    def _subscribe_kline(self, quote_ctx: Any, sdk: Any, symbols: list[str], ktype: str) -> None:
+        """get_cur_kline 取得前に銘柄を購読する。失敗しても例外は握りつぶす。"""
+        if not symbols:
+            return
+        try:
+            quote_ctx.subscribe(symbols, [self._get_sub_type(sdk, ktype)], subscribe_push=False)
+        except Exception:
+            pass
+
+    def _fetch_kline_rows(
+        self,
+        quote_ctx: Any,
+        sdk: Any,
+        symbol: str,
+        ktype: str,
+        count: int,
+    ) -> tuple[int, list[dict], str]:
+        """OpenD からローソク足 rows を取得する。
+
+        分足は subscribe + get_cur_kline（最新足）を使う。
+        request_history_kline だけだと paper 環境で古い履歴が返ることがある。
+        """
+        if self._is_intraday_ktype(ktype):
+            self._subscribe_kline(quote_ctx, sdk, [symbol], ktype)
+            kl = self._get_kline_type(sdk, ktype)
+            ret, data = quote_ctx.get_cur_kline(
+                code=symbol,
+                num=count,
+                ktype=kl,
+                autype=self._get_autype(sdk),
+            )
+            if ret != getattr(sdk, "RET_OK", 0):
+                return ret, [], str(data)
+            return ret, self._dataframe_to_rows(data), "get_cur_kline"
+
+        ret_payload = quote_ctx.request_history_kline(
+            code=symbol,
+            ktype=self._get_kline_type(sdk, ktype),
+            max_count=count,
+            extended_time=True,
+        )
+        if isinstance(ret_payload, tuple) and len(ret_payload) >= 2:
+            ret = ret_payload[0]
+            data = ret_payload[1]
+        else:
+            return -1, [], f"Unexpected response: {ret_payload}"
+        if ret != getattr(sdk, "RET_OK", 0):
+            return ret, [], str(data)
+        return ret, self._dataframe_to_rows(data), "request_history_kline"
+
+    def _candles_cache_key(self, symbol: str, ktype: str, count: int) -> tuple[str, float]:
+        """ローソク足キャッシュキーと TTL を返す。"""
+        from datetime import date
+
+        source = "cur" if self._is_intraday_ktype(ktype) else "hist"
+        day_suffix = f":{date.today().isoformat()}" if ktype == "K_DAY" else ""
+        cache_key = f"candles:{source}:{symbol}:{ktype}:{count}{day_suffix}"
+        ttl = 3600.0 if ktype == "K_DAY" else 60.0
+        return cache_key, ttl
+
     def get_market_candles(self, symbol: str, ktype: str, count: int) -> MarketCandlesResponse:
         """指定銘柄の履歴ローソク足を取得する。
 
@@ -741,13 +816,9 @@ class BrokerService(BrokerGateway):
             ローソク足データを含む MarketCandlesResponse。
             取得失敗時は status="error"。
         """
-        from datetime import date
-
         from app.services.cache_service import market_data_cache
 
-        day_suffix = f":{date.today().isoformat()}" if ktype == "K_DAY" else ""
-        cache_key = f"candles:{symbol}:{ktype}:{count}{day_suffix}"
-        ttl = 3600.0 if ktype == "K_DAY" else 60.0  # K_DAY=1時間(日付キー付), その他=1分
+        cache_key, ttl = self._candles_cache_key(symbol, ktype, count)
         cached = market_data_cache.get(cache_key, ttl=ttl)
         if cached is not None:
             return cached
@@ -755,13 +826,7 @@ class BrokerService(BrokerGateway):
         try:
             sdk = self.client.sdk
             with self.client.quote_context() as quote_ctx:
-                ret_payload = quote_ctx.request_history_kline(
-                    code=symbol,
-                    ktype=self._get_kline_type(sdk, ktype),
-                    max_count=count,
-                    extended_time=True,
-                )
-            # quote_ctx auto-closed by MoomooClient context manager
+                ret, rows, source = self._fetch_kline_rows(quote_ctx, sdk, symbol, ktype, count)
         except Exception as exc:
             return MarketCandlesResponse(
                 status="error",
@@ -769,34 +834,21 @@ class BrokerService(BrokerGateway):
                 ktype=ktype,
                 count=count,
                 rows=[],
-                message=self._build_sdk_error_message("request_history_kline", exc),
-            )
-
-        # SDK バージョン差分で戻り値が (ret, data) / (ret, data, page_req_key) の両方あるため吸収する。
-        if isinstance(ret_payload, tuple) and len(ret_payload) >= 2:
-            ret = ret_payload[0]
-            data = ret_payload[1]
-        else:
-            return MarketCandlesResponse(
-                status="error",
-                symbol=symbol,
-                ktype=ktype,
-                count=count,
-                rows=[],
-                message=f"Unexpected response: {ret_payload}",
+                message=self._build_sdk_error_message("get_market_candles", exc),
             )
 
         if ret != getattr(sdk, "RET_OK", 0):
-            return MarketCandlesResponse(status="error", symbol=symbol, ktype=ktype, count=count, rows=[], message=str(data))
+            return MarketCandlesResponse(
+                status="error", symbol=symbol, ktype=ktype, count=count, rows=[], message=source,
+            )
 
-        rows = self._dataframe_to_rows(data)
         resp = MarketCandlesResponse(
             status="ok",
             symbol=symbol,
             ktype=ktype,
             count=count,
             rows=rows,
-            message="Market candles retrieved.",
+            message=f"Market candles retrieved via {source}.",
         )
         market_data_cache.put(cache_key, resp)
         return resp
@@ -814,21 +866,15 @@ class BrokerService(BrokerGateway):
         Returns:
             各リクエストに対応する MarketCandlesResponse のリスト（順序保持）。
         """
-        from datetime import date
-
         from app.services.cache_service import market_data_cache
 
         if not requests:
             return []
 
-        today_str = date.today().isoformat()
-        # キャッシュを先にチェックし、未取得のみを収集
         results: list[MarketCandlesResponse | None] = [None] * len(requests)
-        uncached: list[tuple[int, str, str, int, str, float]] = []  # (idx, symbol, ktype, count, cache_key, ttl)
+        uncached: list[tuple[int, str, str, int, str, float]] = []
         for i, (symbol, ktype, count) in enumerate(requests):
-            day_suffix = f":{today_str}" if ktype == "K_DAY" else ""
-            cache_key = f"candles:{symbol}:{ktype}:{count}{day_suffix}"
-            ttl = 3600.0 if ktype == "K_DAY" else 60.0  # K_DAY=1時間(日付キー付), その他=1分
+            cache_key, ttl = self._candles_cache_key(symbol, ktype, count)
             cached = market_data_cache.get(cache_key, ttl=ttl)
             if cached is not None:
                 results[i] = cached
@@ -841,37 +887,32 @@ class BrokerService(BrokerGateway):
         try:
             sdk = self.client.sdk
             with self.client.quote_context() as quote_ctx:
+                # 分足は ktype ごとにまとめて subscribe してから get_cur_kline する。
+                intraday_by_ktype: dict[str, list[str]] = {}
+                for _idx, symbol, ktype, _count, _cache_key, _ttl in uncached:
+                    if self._is_intraday_ktype(ktype):
+                        intraday_by_ktype.setdefault(ktype, [])
+                        if symbol not in intraday_by_ktype[ktype]:
+                            intraday_by_ktype[ktype].append(symbol)
+                for ktype, symbols in intraday_by_ktype.items():
+                    self._subscribe_kline(quote_ctx, sdk, symbols, ktype)
+
                 for idx, symbol, ktype, count, cache_key, ttl in uncached:
                     try:
-                        ret_payload = quote_ctx.request_history_kline(
-                            code=symbol,
-                            ktype=self._get_kline_type(sdk, ktype),
-                            max_count=count,
-                            extended_time=True,
+                        ret, rows, detail = self._fetch_kline_rows(
+                            quote_ctx, sdk, symbol, ktype, count,
                         )
-                        if isinstance(ret_payload, tuple) and len(ret_payload) >= 2:
-                            ret = ret_payload[0]
-                            data = ret_payload[1]
-                        else:
-                            results[idx] = MarketCandlesResponse(
-                                status="error", symbol=symbol, ktype=ktype,
-                                count=count, rows=[],
-                                message=f"Unexpected response: {ret_payload}",
-                            )
-                            continue
-
                         if ret != getattr(sdk, "RET_OK", 0):
                             results[idx] = MarketCandlesResponse(
                                 status="error", symbol=symbol, ktype=ktype,
-                                count=count, rows=[], message=str(data),
+                                count=count, rows=[], message=detail,
                             )
                             continue
 
-                        rows = self._dataframe_to_rows(data)
                         resp = MarketCandlesResponse(
                             status="ok", symbol=symbol, ktype=ktype,
                             count=count, rows=rows,
-                            message="Market candles retrieved.",
+                            message=f"Market candles retrieved via {detail}.",
                         )
                         market_data_cache.put(cache_key, resp)
                         results[idx] = resp
@@ -879,19 +920,17 @@ class BrokerService(BrokerGateway):
                         results[idx] = MarketCandlesResponse(
                             status="error", symbol=symbol, ktype=ktype,
                             count=count, rows=[],
-                            message=self._build_sdk_error_message("request_history_kline", exc),
+                            message=self._build_sdk_error_message("get_market_candles_batch", exc),
                         )
-            # quote_ctx auto-closed by MoomooClient context manager
         except Exception as exc:
             for idx, symbol, ktype, count, _cache_key, _ttl in uncached:
                 if results[idx] is None:
                     results[idx] = MarketCandlesResponse(
                         status="error", symbol=symbol, ktype=ktype,
                         count=count, rows=[],
-                        message=self._build_sdk_error_message("request_history_kline", exc),
+                        message=self._build_sdk_error_message("get_market_candles_batch", exc),
                     )
 
-        # すべてのリクエストに対して結果（成功またはエラー）を返す。
         return results
 
     def get_trading_info(self, symbol: str, order_type: str, price: float) -> BrokerTradingInfoResponse:

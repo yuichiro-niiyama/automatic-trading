@@ -84,11 +84,22 @@ class DummyQuoteContext:
     def get_market_snapshot(self, symbols: list[str]) -> tuple[int, list[dict[str, object]]]:
         return 0, [{"code": symbols[0], "last_price": 123.45}]
 
+    def subscribe(self, symbols: list[str], sub_types: list[str], subscribe_push: bool = False) -> tuple[int, object]:
+        return 0, None
+
+    def get_cur_kline(
+        self, code: str, num: int, ktype: str, autype: str,
+    ) -> tuple[int, list[dict[str, object]]]:
+        assert code == "US.AAPL"
+        assert ktype == "K_1M"
+        assert num == 2
+        return 0, [{"code": "US.AAPL", "time_key": "2026-05-01 20:30:00", "close": 271.35}]
+
     def request_history_kline(
         self, code: str, ktype: str, max_count: int, extended_time: bool
     ) -> tuple[int, list[dict[str, object]], None]:
         assert code == "US.AAPL"
-        assert ktype == "K_1M"
+        assert ktype == "K_DAY"
         assert max_count == 2
         assert extended_time is True
         return 0, [{"code": "US.AAPL", "time_key": "2026-05-01 20:30:00", "close": 271.35}], None
@@ -120,6 +131,15 @@ class DummySdk:
 
     class KLType:
         K_1M = "K_1M"
+        K_DAY = "K_DAY"
+
+    class SubType:
+        K_1M = "K_1M"
+        K_DAY = "K_DAY"
+
+    class AuType:
+        QFQ = "QFQ"
+        NONE = "NONE"
 
     class OrderType:
         NORMAL = "NORMAL"
@@ -624,6 +644,7 @@ def test_broker_service_gets_market_candles() -> None:
     assert result.ktype == "K_1M"
     assert result.count == 2
     assert result.rows == [{"code": "US.AAPL", "time_key": "2026-05-01 20:30:00", "close": 271.35}]
+    assert "get_cur_kline" in result.message
 
 
 def test_broker_service_gets_trading_info() -> None:
