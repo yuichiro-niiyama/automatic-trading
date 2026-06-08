@@ -32,7 +32,7 @@ class OrderRequest(BaseModel):
         default=None,
         description="USD 建ての注文金額。株価から株数を自動計算する。",
         gt=0,
-        examples=[100.0],
+        examples=[50.0],
     )
     use_symbol_budget: bool = Field(
         default=False,
@@ -111,7 +111,7 @@ class OrderResponse(BaseModel):
     order_notional_usd: float | None = Field(
         default=None,
         description="金額指定時の USD 建て注文額。",
-        examples=[100.0],
+        examples=[50.0],
     )
     created_at: datetime | None = Field(default=None, description="注文作成日時（UTC）。")
     updated_at: datetime | None = Field(default=None, description="最終更新日時（UTC）。")

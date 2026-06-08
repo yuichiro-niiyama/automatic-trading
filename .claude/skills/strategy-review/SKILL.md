@@ -64,8 +64,8 @@ docker compose exec -T api python scripts/analyze_tuning_data.py --days 90
 
 ## 銘柄選定指針
 
-- 注文サイズは `order_notional_usd`（例: 100）または `use_symbol_budget`（base_capital USD × 30%）
-- 株数は `order_sizing.resolve_order_qty` で自動計算（AMD $466 + $100 → 約0.214株）
+- 注文サイズは `order_notional_usd`（例: 50）または `use_symbol_budget`（base_capital USD × 30%）
+- 基準元本 $320（5万円÷160円/USD）。株数は `resolve_order_qty` で自動計算（AMD $466 + $50 → 約0.11株）
 - 戦略セットは複数戦略が前提（VWAP+ORB 等）。1つだけはデータ判断であり仕様制限ではない
 - ORB: 朝トレンド銘柄。暗号連動高ボラは不利になりやすい
 - 暗号連動＋EV 高ボラの集中は避ける

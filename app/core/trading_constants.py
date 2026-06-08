@@ -22,7 +22,7 @@ ENTRY_COOLDOWN_AFTER_STOP_LOSS_MIN = 45
 
 # 5万円デイトレ向けリスク設計の参考（実運用値は bot_settings / strategy_configs の DB、単位は USD）
 # 損益比 1:1.5・1銘柄集中・ナンピン禁止は小額口座のプロ定石。
-RECOMMENDED_BASE_CAPITAL_USD = 320  # 旧 5万円相当（移行スクリプト参照）
+RECOMMENDED_BASE_CAPITAL_USD = 320  # 5万円 ÷ 160円/USD
 RECOMMENDED_STOP_LOSS_PCT = 1.0
 RECOMMENDED_TAKE_PROFIT_PCT = 1.5
 RECOMMENDED_MAX_DAILY_LOSS_USD = 10.0  # 旧 1,500円相当

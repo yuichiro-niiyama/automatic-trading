@@ -57,10 +57,10 @@ LEGACY_SYMBOLS = ("US.SOFI", "US.NIO", "US.RIOT", "US.LCID")
 V2_SET_NAME = "5万円デイトレ v2"
 V2_SET_DESCRIPTION = (
     "2026-06 レビュー。VWAP+ORB。"
-    "order_notional_usd=100（5万円×30%≈$100）で金額指定注文。"
+    "order_notional_usd=50 で金額指定注文（基準元本 $320 ≒ 5万円@160円）。"
 )
-# 5万円 × 30% ≈ $100/銘柄（株価から株数を自動計算）
-V2_ORDER_NOTIONAL_USD = 100.0
+# 1回 $50/銘柄（株価から株数を自動計算）
+V2_ORDER_NOTIONAL_USD = 50.0
 V2_ORDER_SIZING = {
     "order_notional_usd": V2_ORDER_NOTIONAL_USD,
 }

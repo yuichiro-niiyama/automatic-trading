@@ -141,8 +141,8 @@ SL/TP 比率、max_positions、max_daily_loss の根拠付き提案
 | パラメータ | 意味 |
 |-----------|------|
 | `qty` | 株数指定（従来どおり） |
-| `order_notional_usd: 100` | USD 建て金額（戦略 parameters。qty と同列） |
-| `base_capital` | 基準元本（USD）。bot_settings |
+| `order_notional_usd: 50` | USD 建て金額（戦略 parameters。qty と同列） |
+| `base_capital: 320` | 基準元本 USD（5万円÷160）。bot_settings |
 
 優先順位: 金額指定 > 株数。API `POST /trading/orders` も同フィールド対応。
 
