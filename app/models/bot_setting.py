@@ -31,6 +31,9 @@ class BotSetting(Base):
     auto_close_before_end: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     auto_close_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
     base_capital: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("1000000.00"), comment="基準元本（USD）。運用資金上限。入金時に更新する。")
+    entry_cooldown_after_stop_loss_min: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=45, comment="損切後の同一銘柄再エントリー抑制（分）。0 で無効。",
+    )
     emergency_stop_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     emergency_stop_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(

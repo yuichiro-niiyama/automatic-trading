@@ -141,6 +141,11 @@ class TradingService:
 
         bot_setting = BotSettingRepository(self.db).get_latest()
         budget_capital = float(bot_setting.base_capital) if bot_setting and bot_setting.base_capital > 0 else None
+        max_capital_pct = (
+            float(bot_setting.max_capital_per_symbol_pct)
+            if bot_setting and bot_setting.max_capital_per_symbol_pct > 0
+            else None
+        )
         validation = self.validator.validate(
             symbol=request.symbol,
             side=request.side,
@@ -150,6 +155,7 @@ class TradingService:
             current_position_qty=current_qty,
             existing_pending_qty=pending_qty,
             budget_capital=budget_capital,
+            max_capital_per_symbol_pct=max_capital_pct,
         )
         if not validation.valid:
             self._record_order_rejected(request, validation.message, qty=resolved_qty)

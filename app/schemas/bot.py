@@ -32,6 +32,12 @@ class BotStatusResponse(BaseModel):
     auto_close_before_end: bool = Field(default=True, description="自動終了前に全ポジションを決済するか。", examples=[True])
     auto_close_minutes: int = Field(default=5, description="自動終了の何分前にポジション決済するか。", examples=[5])
     base_capital: Decimal = Field(default=Decimal("1000000"), description="基準元本（USD）。運用資金上限。入金時に更新する。", examples=["320"])
+    entry_cooldown_after_stop_loss_min: int = Field(
+        default=45,
+        description="損切後の同一銘柄再エントリー抑制（分）。0 で無効。",
+        examples=[45],
+        ge=0,
+    )
 
 
 class BotSettingsUpdateRequest(BaseModel):
@@ -53,6 +59,12 @@ class BotSettingsUpdateRequest(BaseModel):
     auto_close_before_end: bool | None = Field(default=None, description="自動終了前に全ポジションを決済するか。", examples=[True])
     auto_close_minutes: int | None = Field(default=None, description="自動終了の何分前にポジション決済するか。", examples=[5])
     base_capital: Decimal | None = Field(default=None, description="基準元本（USD）。運用資金上限。入金時に更新する。", examples=["320"])
+    entry_cooldown_after_stop_loss_min: int | None = Field(
+        default=None,
+        description="損切後の同一銘柄再エントリー抑制（分）。0 で無効。",
+        examples=[45],
+        ge=0,
+    )
 
 
 class BotSettingsUpdateResponse(BaseModel):
@@ -75,6 +87,12 @@ class BotSettingsUpdateResponse(BaseModel):
     auto_close_before_end: bool = Field(default=True, description="更新後の終了前自動決済設定。", examples=[True])
     auto_close_minutes: int = Field(default=5, description="更新後の決済実行タイミング（終了N分前）。", examples=[5])
     base_capital: Decimal = Field(default=Decimal("1000000"), description="更新後の基準元本（USD）。", examples=["320"])
+    entry_cooldown_after_stop_loss_min: int = Field(
+        default=45,
+        description="更新後の損切後クールダウン（分）。",
+        examples=[45],
+        ge=0,
+    )
 
 
 class BotModeUpdateRequest(BaseModel):

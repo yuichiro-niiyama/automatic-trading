@@ -476,8 +476,8 @@ class TradingLoop:
                     break
                 try:
                     tgt = eval_targets[i]
+                    minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
                     if result.signal in ("BUY", "SELL"):
-                        minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
                         analytics.record(
                             f"SIGNAL_{result.signal}",
                             symbol=tgt["symbol"],
@@ -492,6 +492,23 @@ class TradingLoop:
                                 result.signal, tgt["symbol"], tgt["strategy_name"], minute_key,
                             ),
                             details={"strategy_name": result.strategy_name},
+                        )
+                    elif result.filtered_signal in ("BUY", "SELL"):
+                        blocked = result.filtered_signal
+                        analytics.record(
+                            "SIGNAL_FILTERED",
+                            symbol=tgt["symbol"],
+                            strategy_name=tgt["strategy_name"],
+                            strategy_type=tgt["strategy_type"],
+                            signal=blocked,
+                            score=result.score,
+                            price=result.latest_price,
+                            trading_mode=trading_svc.trading_mode,
+                            message=result.message,
+                            idempotency_key=TradeAnalyticsService.signal_idempotency_key(
+                                blocked, tgt["symbol"], tgt["strategy_name"], minute_key,
+                            ),
+                            details={"strategy_name": result.strategy_name, "filtered": True},
                         )
                     self._execute_signal(
                         tgt["symbol"], tgt["pos"], result, tgt["order_params"],

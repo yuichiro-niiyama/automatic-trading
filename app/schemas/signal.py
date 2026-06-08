@@ -26,6 +26,10 @@ class SignalResult(BaseModel):
     latest_price: float | None = Field(default=None, description="最新価格。")
     strategy_name: str = Field(description="使用した戦略名。")
     message: str = Field(description="補足メッセージ。", examples=["Golden cross detected."])
+    filtered_signal: str | None = Field(
+        default=None,
+        description="共通フィルタでブロックされた元シグナル（BUY/SELL）。分析ログ用。",
+    )
 
 
 class SignalConfidence(SignalResult):

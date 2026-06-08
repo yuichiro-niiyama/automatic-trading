@@ -69,6 +69,8 @@ class BotService:
             auto_end_time=bot_setting.auto_end_time,
             auto_close_before_end=bot_setting.auto_close_before_end,
             auto_close_minutes=bot_setting.auto_close_minutes,
+            base_capital=bot_setting.base_capital,
+            entry_cooldown_after_stop_loss_min=bot_setting.entry_cooldown_after_stop_loss_min,
         )
 
     def update_mode(self, request: BotModeUpdateRequest) -> BotModeUpdateResponse:
@@ -188,6 +190,10 @@ class BotService:
             bot_setting.stop_loss_pct_short = request.stop_loss_pct_short
         if request.take_profit_pct_short is not None:
             bot_setting.take_profit_pct_short = request.take_profit_pct_short
+        if request.base_capital is not None:
+            bot_setting.base_capital = request.base_capital
+        if request.entry_cooldown_after_stop_loss_min is not None:
+            bot_setting.entry_cooldown_after_stop_loss_min = request.entry_cooldown_after_stop_loss_min
         self.bot_setting_repo.update(bot_setting)
         setting_cache.invalidate("bot_setting")
         self.audit.log("SETTINGS_UPDATED", "bot_setting", str(bot_setting.id), {
@@ -220,6 +226,7 @@ class BotService:
             auto_close_before_end=bot_setting.auto_close_before_end,
             auto_close_minutes=bot_setting.auto_close_minutes,
             base_capital=bot_setting.base_capital,
+            entry_cooldown_after_stop_loss_min=bot_setting.entry_cooldown_after_stop_loss_min,
         )
 
     # ------------------------------------------------------------------

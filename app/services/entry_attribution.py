@@ -5,9 +5,9 @@ from __future__ import annotations
 import threading
 from datetime import datetime, timedelta, timezone
 
-from app.core.trading_constants import ENTRY_COOLDOWN_AFTER_STOP_LOSS_MIN
-
 _lock = threading.Lock()
+
+_DEFAULT_COOLDOWN_MIN = 45
 _entry_by_symbol: dict[str, dict[str, str]] = {}
 _stop_loss_cooldown_until: dict[str, datetime] = {}
 
@@ -35,7 +35,7 @@ def clear_entry(symbol: str) -> None:
         _entry_by_symbol.pop(symbol, None)
 
 
-def record_stop_loss(symbol: str, cooldown_minutes: int = ENTRY_COOLDOWN_AFTER_STOP_LOSS_MIN) -> None:
+def record_stop_loss(symbol: str, cooldown_minutes: int = _DEFAULT_COOLDOWN_MIN) -> None:
     """損切発動後、同一銘柄の新規エントリーを一定時間ブロックする。"""
     if not symbol:
         return

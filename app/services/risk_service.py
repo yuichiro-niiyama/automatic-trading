@@ -368,7 +368,9 @@ class RiskService:
                         ),
                         details=sl_details,
                     )
-                    entry_attribution.record_stop_loss(pos.symbol)
+                    cooldown_min = int(bot_setting.entry_cooldown_after_stop_loss_min or 0)
+                    if cooldown_min > 0:
+                        entry_attribution.record_stop_loss(pos.symbol, cooldown_minutes=cooldown_min)
                     self.notification.notify(
                         NotificationEvent.STOP_LOSS_TRIGGERED,
                         f"Stop loss [{pos_type}]: {pos.symbol} {abs(pos.qty)}株 @ {current_price} ({round(change_pct, 2)}%)",

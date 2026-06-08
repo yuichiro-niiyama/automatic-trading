@@ -199,6 +199,7 @@ def apply_common_filters(
             "signal": "HOLD",
             "score": 0.0,
             "message": msg,
+            "filtered_signal": result.signal,
         })
 
     if max_atr_pct > 0 and not passes_atr_filter(candles, max_atr_pct=max_atr_pct):
@@ -208,6 +209,7 @@ def apply_common_filters(
             "signal": "HOLD",
             "score": 0.0,
             "message": msg,
+            "filtered_signal": result.signal,
         })
 
     if trend_window > 0 and not passes_trend_filter(candles, result.signal, window=trend_window):
@@ -217,6 +219,7 @@ def apply_common_filters(
             "signal": "HOLD",
             "score": 0.0,
             "message": msg,
+            "filtered_signal": result.signal,
         })
 
     return result

@@ -2,9 +2,6 @@
 
 from dataclasses import dataclass, field
 
-from app.core.trading_constants import MAX_POSITION_PCT
-
-
 @dataclass
 class ValidationResult:
     """注文前バリデーションの結果。"""
@@ -29,12 +26,13 @@ class OrderValidationService:
         current_position_qty: float,
         existing_pending_qty: float,
         budget_capital: float | None = None,
+        max_capital_per_symbol_pct: float | None = None,
     ) -> ValidationResult:
         """注文の妥当性をチェックし、結果を返す。
 
         信用買い・信用売り（空売り）両方に対応。
         1. 資金余力（買い・売りとも）
-        2. ポジション上限（資金の MAX_POSITION_PCT まで）
+        2. ポジション上限（bot_settings の max_capital_per_symbol_pct）
         3. 二重発注（同一銘柄・方向の未決済注文）
         4. 売りは保有数量を超えても空売りとして許可
 
@@ -47,6 +45,7 @@ class OrderValidationService:
             current_position_qty: 現在の保有数量（正=買い, 負=売り）。
             existing_pending_qty: 同一銘柄・方向の未決済注文数量。
             budget_capital: 基準元本上限。指定時は available_cash と併用して実効資金を決める。
+            max_capital_per_symbol_pct: 1銘柄あたり資金配分上限（%）。0 または未指定でチェック省略。
 
         Returns:
             チェック結果を含む ValidationResult（valid=True/False, message, checks）。
@@ -68,26 +67,29 @@ class OrderValidationService:
             )
         checks.append({"check": "buying_power", "result": "pass", "required": required, "available": effective_cash})
 
-        # 2. ポジション上限チェック（絶対値で評価。空売り側も同様）
-        max_qty = max(0.0001, effective_cash * MAX_POSITION_PCT / price)
+        # 2. ポジション上限チェック（bot_settings の配分%を使用。0 は無制限）
         new_total = abs(current_position_qty) + qty
-        if new_total > max_qty and side == "BUY" and current_position_qty >= 0:
-            return ValidationResult(
-                valid=False,
-                message=f"ポジション上限超過: 予定 {new_total} 株, 上限 {max_qty} 株",
-                available_cash=available_cash,
-                current_position_qty=current_position_qty,
-                checks=[{"check": "position_limit", "result": "fail", "planned": new_total, "max": max_qty}],
-            )
-        if new_total > max_qty and side == "SELL" and current_position_qty <= 0:
-            return ValidationResult(
-                valid=False,
-                message=f"ポジション上限超過: 予定 {new_total} 株, 上限 {max_qty} 株",
-                available_cash=available_cash,
-                current_position_qty=current_position_qty,
-                checks=[{"check": "position_limit", "result": "fail", "planned": new_total, "max": max_qty}],
-            )
-        checks.append({"check": "position_limit", "result": "pass", "planned": new_total, "max": max_qty})
+        if max_capital_per_symbol_pct and max_capital_per_symbol_pct > 0:
+            max_qty = max(0.0001, effective_cash * (max_capital_per_symbol_pct / 100.0) / price)
+            if new_total > max_qty and side == "BUY" and current_position_qty >= 0:
+                return ValidationResult(
+                    valid=False,
+                    message=f"ポジション上限超過: 予定 {new_total} 株, 上限 {max_qty} 株",
+                    available_cash=available_cash,
+                    current_position_qty=current_position_qty,
+                    checks=[{"check": "position_limit", "result": "fail", "planned": new_total, "max": max_qty}],
+                )
+            if new_total > max_qty and side == "SELL" and current_position_qty <= 0:
+                return ValidationResult(
+                    valid=False,
+                    message=f"ポジション上限超過: 予定 {new_total} 株, 上限 {max_qty} 株",
+                    available_cash=available_cash,
+                    current_position_qty=current_position_qty,
+                    checks=[{"check": "position_limit", "result": "fail", "planned": new_total, "max": max_qty}],
+                )
+            checks.append({"check": "position_limit", "result": "pass", "planned": new_total, "max": max_qty})
+        else:
+            checks.append({"check": "position_limit", "result": "skip", "planned": new_total})
 
         # 3. 二重発注チェック
         if existing_pending_qty > 0:

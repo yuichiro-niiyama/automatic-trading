@@ -34,4 +34,4 @@
 | 1回 qty（代替） | 5〜6                      | 株数指定を使う場合のみ                                      |
 | 損切後待機      | 45分                      | プロのクールダウン目安                                      |
 
-定数は `app/core/trading_constants.py` の `RECOMMENDED_*_USD` を参照。口座残高（資産総額・預り金）のみ moomoo の表示通貨（USD/JPY）に従う。
+実運用値は **Bot設定画面（`/settings`）→ `bot_settings` テーブル** で管理する。口座残高（資産総額・預り金）のみ moomoo の表示通貨（USD/JPY）に従う。

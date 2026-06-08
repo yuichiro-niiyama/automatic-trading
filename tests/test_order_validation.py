@@ -7,6 +7,7 @@ def test_validation_pass_buy() -> None:
     result = svc.validate(
         symbol="US.AAPL", side="BUY", qty=10, price=150.0,
         available_cash=10000.0, current_position_qty=0, existing_pending_qty=0,
+        max_capital_per_symbol_pct=30.0,
     )
     assert result.valid is True
     assert result.message == "ok"
@@ -30,8 +31,9 @@ def test_validation_fail_position_limit() -> None:
     result = svc.validate(
         symbol="US.AAPL", side="BUY", qty=50, price=150.0,
         available_cash=10000.0, current_position_qty=0, existing_pending_qty=0,
+        max_capital_per_symbol_pct=30.0,
     )
-    # max_qty = int(10000 * 0.3 / 150) = 20, 50 > 20
+    # max_qty = 10000 * 0.3 / 150 = 20, 50 > 20
     assert result.valid is False
     assert "上限超過" in result.message
 
@@ -74,6 +76,7 @@ def test_validation_uses_budget_capital_not_full_account() -> None:
         symbol="US.SOFI", side="BUY", qty=2000, price=10.0,
         available_cash=500000.0, current_position_qty=0, existing_pending_qty=0,
         budget_capital=50000.0,
+        max_capital_per_symbol_pct=30.0,
     )
     assert result.valid is False
     assert "上限超過" in result.message
