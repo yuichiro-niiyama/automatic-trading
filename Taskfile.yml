@@ -64,6 +64,10 @@ tasks:
         desc: 損切・利確の戦略名を直前 BUY 注文から復元します（LLM/メンテ用）。
         cmd: docker compose exec api python scripts/backfill_exit_strategy_attribution.py
 
+    strategy:apply-review:
+        desc: 戦略レビュー結果（銘柄・VWAPパラメータ・ORB無効化）を DB に反映します。
+        cmd: docker compose exec api python scripts/apply_strategy_review.py
+
     ai:
         desc: Launch Claude Code via local DeepSeek proxy
         cmds:

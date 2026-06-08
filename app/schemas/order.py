@@ -2,12 +2,17 @@
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class OrderRequest(BaseModel):
-    """paper/live 共通の注文リクエスト。"""
+    """paper/live 共通の注文リクエスト。
+
+    サイズ指定は **株数（qty）** または **USD 金額（order_notional_usd）** のいずれか。
+    金額指定時は moomoo へ送る前に株価から株数へ自動換算する。
+    """
 
     symbol: str = Field(description="銘柄コード。例: US.AAPL", examples=["US.AAPL"], max_length=20)
     side: str = Field(description="売買方向。BUY または SELL。", examples=["BUY"], pattern="^(BUY|SELL)$")
@@ -17,10 +22,26 @@ class OrderRequest(BaseModel):
         examples=["MARKET"],
         pattern="^(MARKET|LIMIT|NORMAL)$",
     )
-    qty: float = Field(description="注文数量。小数点以下も指定可能。", gt=0, examples=[10.5])
+    qty: float | None = Field(
+        default=None,
+        description="注文数量（株）。小数可。金額指定と同時指定時は金額が優先される。",
+        gt=0,
+        examples=[10.5],
+    )
+    order_notional_usd: float | None = Field(
+        default=None,
+        description="USD 建ての注文金額。株価から株数を自動計算する。",
+        gt=0,
+        examples=[100.0],
+    )
+    use_symbol_budget: bool = Field(
+        default=False,
+        description="true のとき bot_settings の base_capital（USD）× max_capital_per_symbol_pct を注文金額に使う。",
+        examples=[False],
+    )
     limit_price: float | None = Field(
         default=None,
-        description="指値価格。LIMIT 注文時に必須。",
+        description="指値価格（USD）。LIMIT 注文時に必須。",
         gt=0,
         examples=[250.0],
     )
@@ -38,7 +59,7 @@ class OrderRequest(BaseModel):
     strategy_name: str | None = Field(
         default=None,
         description="発注元の戦略名。分析ログ用。",
-        examples=["VWAPリバージョン (5分足) - 5万円"],
+        examples=["VWAPリバージョン (5分足) - 5万円 v2"],
     )
     strategy_type: str | None = Field(
         default=None,
@@ -51,6 +72,18 @@ class OrderRequest(BaseModel):
         examples=["BUY"],
     )
 
+    @model_validator(mode="after")
+    def validate_sizing(self) -> "OrderRequest":
+        """株数または金額のいずれかが必須。"""
+        has_qty = self.qty is not None
+        has_notional = (
+            self.use_symbol_budget
+            or (self.order_notional_usd is not None and self.order_notional_usd > 0)
+        )
+        if not has_qty and not has_notional:
+            raise ValueError("qty または金額指定（order_notional_usd / use_symbol_budget）が必要です")
+        return self
+
 
 class OrderResponse(BaseModel):
     """paper/live 共通の注文レスポンス。"""
@@ -59,16 +92,26 @@ class OrderResponse(BaseModel):
     symbol: str = Field(description="銘柄コード。例: US.AAPL", examples=["US.AAPL"])
     side: str = Field(description="売買方向。BUY または SELL。", examples=["BUY"])
     order_type: str = Field(description="注文種別。MARKET / LIMIT / NORMAL。", examples=["MARKET"])
-    qty: float = Field(description="注文数量。小数点以下も表示される。", examples=[10.5])
-    limit_price: Decimal | None = Field(default=None, description="指値価格。LIMIT 注文時に設定。", examples=["250.00"])
+    qty: float = Field(description="発注した数量（株）。金額指定時は換算後の値。", examples=[10.5])
+    limit_price: Decimal | None = Field(default=None, description="指値価格（USD）。LIMIT 注文時に設定。", examples=["250.00"])
     filled_qty: float = Field(default=0, description="約定済み数量。", examples=[5.5])
-    filled_price: Decimal | None = Field(default=None, description="約定平均価格。", examples=["255.50"])
+    filled_price: Decimal | None = Field(default=None, description="約定平均価格（USD）。", examples=["255.50"])
     status: str = Field(description="注文ステータス。PENDING / FILLED / PARTIAL / CANCELED / REJECTED。", examples=["FILLED"])
     message: str | None = Field(default=None, description="補足メッセージ。", examples=["Order filled."])
     confirmation_required: bool = Field(
         default=False,
         description="確認待ち状態か。true の場合、confirmed=true で再リクエストが必要。",
         examples=[False],
+    )
+    sizing_method: Literal["qty", "notional_usd", "symbol_budget"] | None = Field(
+        default=None,
+        description="サイズ決定方法。qty=株数指定、notional_usd=金額指定から換算。",
+        examples=["notional_usd"],
+    )
+    order_notional_usd: float | None = Field(
+        default=None,
+        description="金額指定時の USD 建て注文額。",
+        examples=[100.0],
     )
     created_at: datetime | None = Field(default=None, description="注文作成日時（UTC）。")
     updated_at: datetime | None = Field(default=None, description="最終更新日時（UTC）。")

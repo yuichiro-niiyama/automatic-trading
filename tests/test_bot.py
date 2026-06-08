@@ -197,7 +197,7 @@ class MockTradingBroker:
     def get_current_prices(self, symbols: list[str]) -> dict[str, float]:
         return {s: 150.0 for s in symbols}
 
-    def get_account_information(self) -> BrokerAccountResponse:
+    def get_account_information(self, *, currency: str | None = None) -> BrokerAccountResponse:
         return BrokerAccountResponse(
             status="ok",
             trading_env="paper",

@@ -34,6 +34,7 @@ from app.services.broker_order_helpers import (
     pending_qty_for_symbol,
 )
 from app.services.notification_service import NotificationEvent, NotificationService
+from app.services.order_sizing import parameters_from_order_request, resolve_order_qty_with_meta
 from app.services.order_validation_service import OrderValidationService
 from app.services.risk_service import EmergencyStopResult, RiskCheckResult, RiskService
 
@@ -85,35 +86,54 @@ class TradingService:
 
     def place_order(self, request: OrderRequest) -> OrderResponse:
         """注文を受け付け、バリデーション → リスクチェック → moomoo 発注を実行する。"""
+        current_price, _, _ = self._fetch_prices(request.symbol)
+        if current_price <= 0:
+            return self._build_rejected_response(request, "Failed to fetch current price.", qty=0)
+
+        resolved_qty, sizing_method, notional_usd = self._resolve_sizing(
+            request, current_price,
+        )
+        if resolved_qty <= 0:
+            return self._build_rejected_response(
+                request,
+                "注文数量を決定できません（金額が小さすぎる、または株価取得失敗）。",
+                qty=0,
+                sizing_method=sizing_method,
+                order_notional_usd=notional_usd,
+            )
+
         if self.trading_mode == "live" and not request.confirmed:
             return OrderResponse(
                 symbol=request.symbol,
                 side=request.side,
                 order_type=request.order_type,
-                qty=request.qty,
+                qty=resolved_qty,
                 limit_price=Decimal(str(request.limit_price)) if request.limit_price else None,
                 status="CONFIRMATION_REQUIRED",
                 message="Live mode requires order confirmation. Set confirmed=true to proceed.",
                 confirmation_required=True,
+                sizing_method=sizing_method,
+                order_notional_usd=notional_usd,
             )
 
-        current_price, _, _ = self._fetch_prices(request.symbol)
-        available_cash = self._fetch_available_cash()
-        if current_price <= 0:
-            return self._build_rejected_response(request, "Failed to fetch current price.")
+        available_cash = self._fetch_available_cash_usd()
 
-        investment_amount = Decimal(str(current_price)) * Decimal(str(request.qty))
+        investment_amount = Decimal(str(current_price)) * Decimal(str(resolved_qty))
         risk = self.risk_service.check_before_order(
             request.symbol, investment_amount, side=request.side,
         )
         if not risk.passed:
-            self._record_order_rejected(request, risk.message)
+            self._record_order_rejected(request, risk.message, qty=resolved_qty)
             self.notification.notify(
                 NotificationEvent.ORDER_REJECTED,
                 f"{request.symbol} {request.side} rejected: {risk.message}",
-                {"symbol": request.symbol, "side": request.side, "qty": request.qty, "reason": risk.message},
+                {"symbol": request.symbol, "side": request.side, "qty": resolved_qty, "reason": risk.message},
             )
-            return self._build_rejected_response(request, risk.message)
+            return self._build_rejected_response(
+                request, risk.message, qty=resolved_qty,
+                sizing_method=sizing_method,
+                order_notional_usd=notional_usd,
+            )
 
         current_qty = self._fetch_position_qty(request.symbol)
         open_rows = self._fetch_open_order_rows()
@@ -124,7 +144,7 @@ class TradingService:
         validation = self.validator.validate(
             symbol=request.symbol,
             side=request.side,
-            qty=float(request.qty),
+            qty=float(resolved_qty),
             price=current_price,
             available_cash=available_cash,
             current_position_qty=current_qty,
@@ -132,33 +152,43 @@ class TradingService:
             budget_capital=budget_capital,
         )
         if not validation.valid:
-            self._record_order_rejected(request, validation.message)
+            self._record_order_rejected(request, validation.message, qty=resolved_qty)
             self.notification.notify(
                 NotificationEvent.ORDER_REJECTED,
                 f"{request.symbol} {request.side} validation failed: {validation.message}",
-                {"symbol": request.symbol, "side": request.side, "qty": request.qty, "reason": validation.message},
+                {"symbol": request.symbol, "side": request.side, "qty": resolved_qty, "reason": validation.message},
             )
-            return self._build_rejected_response(request, validation.message)
+            return self._build_rejected_response(
+                request, validation.message, qty=resolved_qty,
+                sizing_method=sizing_method,
+                order_notional_usd=notional_usd,
+            )
 
         limit_price = float(request.limit_price) if request.limit_price else None
         result = self.broker.place_order(
             symbol=request.symbol,
             side=request.side,
             order_type=request.order_type,
-            qty=float(request.qty),
+            qty=float(resolved_qty),
             price=limit_price,
             session=request.session,
         )
 
         if result["status"] != "ok":
-            return self._build_rejected_response(request, f"Broker rejected: {result['message']}")
+            return self._build_rejected_response(
+                request, f"Broker rejected: {result['message']}", qty=resolved_qty,
+                sizing_method=sizing_method,
+                order_notional_usd=notional_usd,
+            )
 
         broker_order_id = result["broker_order_id"]
         order_details = {
             "symbol": request.symbol,
             "side": request.side,
             "order_type": request.order_type,
-            "qty": float(request.qty),
+            "qty": float(resolved_qty),
+            "sizing_method": sizing_method,
+            "order_notional_usd": notional_usd,
             "broker_order_id": broker_order_id,
             "trading_mode": self.trading_mode,
             "strategy_name": request.strategy_name,
@@ -177,7 +207,7 @@ class TradingService:
             strategy_type=request.strategy_type,
             signal=request.signal,
             side=request.side,
-            qty=request.qty,
+            qty=resolved_qty,
             price=current_price,
             trading_mode=self.trading_mode,
             broker_order_id=broker_order_id,
@@ -200,7 +230,7 @@ class TradingService:
                     strategy_type=request.strategy_type,
                     signal=request.signal,
                     side=request.side,
-                    qty=synced.filled_qty or request.qty,
+                    qty=synced.filled_qty or resolved_qty,
                     price=fill_price,
                     trading_mode=self.trading_mode,
                     broker_order_id=broker_order_id,
@@ -214,9 +244,11 @@ class TradingService:
             symbol=request.symbol,
             side=request.side,
             order_type=request.order_type,
-            qty=request.qty,
+            qty=resolved_qty,
             limit_price=Decimal(str(limit_price)) if limit_price else None,
             status="PENDING",
+            sizing_method=sizing_method,
+            order_notional_usd=notional_usd,
             message="Order sent to broker.",
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
@@ -574,10 +606,11 @@ class TradingService:
         prices = self.broker.get_current_prices([symbol])
         return prices.get(symbol, 0.0), None, None
 
-    def _fetch_available_cash(self) -> float:
+    def _fetch_available_cash_usd(self) -> float:
+        """米国株注文の資金チェック用。口座残高は USD 建てで取得する。"""
         if self.runtime_snapshot and self.runtime_snapshot.available_cash is not None:
             return self.runtime_snapshot.available_cash
-        account = self.broker.get_account_information()
+        account = self.broker.get_account_information(currency="USD")
         if account.status == "ok" and account.funds:
             funds = account.funds[0]
             raw = funds.get("available_cash") or funds.get("cash", 0) or 0
@@ -587,7 +620,31 @@ class TradingService:
                 return 0.0
         return 0.0
 
-    def _record_order_rejected(self, request: OrderRequest, message: str) -> None:
+    def _resolve_sizing(
+        self,
+        request: OrderRequest,
+        current_price: float,
+    ) -> tuple[float, str | None, float | None]:
+        """リクエストから発注株数を決定する。"""
+        bot_setting = BotSettingRepository(self.db).get_latest()
+        params = parameters_from_order_request(
+            qty=request.qty,
+            order_notional_usd=request.order_notional_usd,
+            use_symbol_budget=request.use_symbol_budget,
+        )
+        return resolve_order_qty_with_meta(
+            params,
+            price_usd=current_price,
+            bot_setting=bot_setting,
+        )
+
+    def _record_order_rejected(
+        self,
+        request: OrderRequest,
+        message: str,
+        *,
+        qty: float | None = None,
+    ) -> None:
         """拒否注文を分析ログに記録する。"""
         minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
         reject_key = (
@@ -601,19 +658,26 @@ class TradingService:
             strategy_type=request.strategy_type,
             signal=request.signal,
             side=request.side,
-            qty=request.qty,
+            qty=qty if qty is not None else request.qty,
             trading_mode=self.trading_mode,
             idempotency_key=reject_key,
             message=message,
         )
 
     @staticmethod
-    def _build_rejected_response(request: OrderRequest, message: str) -> OrderResponse:
+    def _build_rejected_response(
+        request: OrderRequest,
+        message: str,
+        *,
+        qty: float = 0,
+        sizing_method: str | None = None,
+        order_notional_usd: float | None = None,
+    ) -> OrderResponse:
         return OrderResponse(
             symbol=request.symbol,
             side=request.side,
             order_type=request.order_type,
-            qty=request.qty,
+            qty=qty,
             limit_price=Decimal(str(request.limit_price)) if request.limit_price else None,
             broker_order_id=None,
             filled_qty=0,
@@ -621,6 +685,8 @@ class TradingService:
             status="REJECTED",
             message=message,
             confirmation_required=False,
+            sizing_method=sizing_method,  # type: ignore[arg-type]
+            order_notional_usd=order_notional_usd,
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
         )

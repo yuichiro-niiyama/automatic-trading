@@ -20,12 +20,12 @@ MAX_POSITION_PCT = 0.30
 # 5万円デイトレ:  revenge trade 回避。45分≈9本(5分足)で局面が変わるまで待つプロ定石。
 ENTRY_COOLDOWN_AFTER_STOP_LOSS_MIN = 45
 
-# 5万円デイトレ向けリスク設計の参考（実運用値は bot_settings / strategy_configs の DB）
+# 5万円デイトレ向けリスク設計の参考（実運用値は bot_settings / strategy_configs の DB、単位は USD）
 # 損益比 1:1.5・1銘柄集中・ナンピン禁止は小額口座のプロ定石。
-RECOMMENDED_BASE_CAPITAL_JPY = 50_000
+RECOMMENDED_BASE_CAPITAL_USD = 320  # 旧 5万円相当（移行スクリプト参照）
 RECOMMENDED_STOP_LOSS_PCT = 1.0
 RECOMMENDED_TAKE_PROFIT_PCT = 1.5
-RECOMMENDED_MAX_DAILY_LOSS_JPY = 1_500
+RECOMMENDED_MAX_DAILY_LOSS_USD = 10.0  # 旧 1,500円相当
 RECOMMENDED_MAX_POSITIONS = 1
 RECOMMENDED_MAX_CAPITAL_PER_SYMBOL_PCT = 30.0
 

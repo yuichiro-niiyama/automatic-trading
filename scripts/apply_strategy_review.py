@@ -1,0 +1,330 @@
+"""戦略レビュー結果を DB に反映する。
+
+原則:
+- 既存 strategy_configs は更新しない（trade_analytics_events の strategy_name と整合）
+- 新バージョンの StrategyConfig + StrategySet を作成、または v2 セットを拡張
+- 戦略セットには複数戦略を登録可（銘柄 × 各戦略でシグナル評価）
+- 注文サイズは order_notional_usd または use_symbol_budget（株数は自動計算）
+
+使い方:
+  task strategy:apply-review
+  docker compose exec api python scripts/apply_strategy_review.py --dry-run
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from datetime import datetime, timezone
+from typing import Any
+
+sys.path.insert(0, os.getcwd())
+
+from app.core.database import SessionLocal, ensure_session_factory
+from app.models import (  # noqa: F401
+    audit_log,
+    bot_setting,
+    paper_position,
+    strategy_config,
+    strategy_set,
+    system_setting,
+    trade_analytics_event,
+    user,
+    watchlist_item,
+)
+from app.models.strategy_config import StrategyConfig
+from app.models.strategy_set import StrategySet, StrategySetStrategy, StrategySetSymbol
+from app.repositories.bot_setting_repository import BotSettingRepository
+from app.repositories.strategy_set_repository import (
+    StrategySetRepository,
+    StrategySetSymbolRepository,
+)
+from app.repositories.watchlist_repository import WatchlistRepository
+from app.services.cache_service import setting_cache
+
+LEGACY_SET_NAME = "5万円デイトレ"
+LEGACY_VWAP_CONFIG_ID = "01d69af0-2b42-437c-9f57-ef144769c6c1"
+LEGACY_VWAP_PARAMS = {
+    "qty": 5,
+    "ktype": "K_5M",
+    "max_atr_pct": 4.0,
+    "trend_window": 0,
+    "deviation_sigma": 1.3,
+    "volume_multiplier": 0.0,
+}
+LEGACY_SYMBOLS = ("US.SOFI", "US.NIO", "US.RIOT", "US.LCID")
+
+V2_SET_NAME = "5万円デイトレ v2"
+V2_SET_DESCRIPTION = (
+    "2026-06 レビュー。VWAP+ORB。"
+    "order_notional_usd=100（5万円×30%≈$100）で金額指定注文。"
+)
+# 5万円 × 30% ≈ $100/銘柄（株価から株数を自動計算）
+V2_ORDER_NOTIONAL_USD = 100.0
+V2_ORDER_SIZING = {
+    "order_notional_usd": V2_ORDER_NOTIONAL_USD,
+}
+
+V2_STRATEGIES: list[dict[str, Any]] = [
+    {
+        "name": "VWAPリバージョン (5分足) - 5万円 v2",
+        "strategy_type": "vwap_reversion",
+        "parameters": {
+            **V2_ORDER_SIZING,
+            "ktype": "K_5M",
+            "deviation_sigma": 1.8,
+            "trend_window": 50,
+            "volume_multiplier": 1.0,
+            "max_atr_pct": 2.5,
+        },
+    },
+    {
+        "name": "ORBブレイクアウト (5分足) - 5万円 v2",
+        "strategy_type": "orb_breakout",
+        "parameters": {
+            **V2_ORDER_SIZING,
+            "ktype": "K_5M",
+            "opening_minutes": 30,
+            "trend_window": 50,
+            "volume_multiplier": 2.0,
+            "max_atr_pct": 2.5,
+            "candle_minutes": 5,
+        },
+    },
+]
+
+# 高流動（株価が高くても金額指定で自動的に小数株になる）
+V2_SYMBOLS = ("US.PLTR", "US.AMD", "US.AAPL", "US.NVDA")
+
+MAX_POSITIONS = 2
+
+
+def _restore_legacy_set(db, *, dry_run: bool) -> None:
+    import uuid
+
+    repo = StrategySetRepository(db)
+    legacy = next((s for s in repo.get_all() if s.name == LEGACY_SET_NAME), None)
+    if legacy is None:
+        print(f"  旧セット '{LEGACY_SET_NAME}' なし（スキップ）")
+        return
+
+    vwap = db.get(StrategyConfig, uuid.UUID(LEGACY_VWAP_CONFIG_ID))
+    if vwap:
+        print(f"  旧VWAP復元: {vwap.name} → {LEGACY_VWAP_PARAMS}")
+        if not dry_run:
+            vwap.parameters = dict(LEGACY_VWAP_PARAMS)
+
+    for link in legacy.strategies or []:
+        cfg = link.strategy_config
+        if cfg and cfg.strategy_type == "orb_breakout":
+            print(f"  旧ORB有効化: {cfg.name}")
+            if not dry_run:
+                link.enabled = True
+
+    symbol_repo = StrategySetSymbolRepository(db)
+    watch_repo = WatchlistRepository(db)
+    current = {lnk.watchlist_item.symbol for lnk in (legacy.symbols or []) if lnk.watchlist_item}
+
+    for lnk in list(legacy.symbols or []):
+        sym = lnk.watchlist_item.symbol if lnk.watchlist_item else ""
+        if sym not in LEGACY_SYMBOLS:
+            print(f"  旧セットから削除: {sym}")
+            if not dry_run:
+                symbol_repo.delete(lnk)
+
+    for sym in LEGACY_SYMBOLS:
+        if sym in current:
+            continue
+        item = watch_repo.get_by_symbol(sym)
+        if item is None:
+            print(f"  警告: watchlist に無い {sym}")
+            continue
+        print(f"  旧セットに銘柄復元: {sym}")
+        if not dry_run:
+            symbol_repo.create(
+                StrategySetSymbol(
+                    strategy_set_id=legacy.id,
+                    watchlist_item_id=item.id,
+                    enabled=True,
+                )
+            )
+
+    print(f"  旧セット無効化: {LEGACY_SET_NAME}")
+    if not dry_run:
+        legacy.enabled = False
+        repo.update(legacy)
+
+
+def _get_or_create_config(db, spec: dict[str, Any], *, dry_run: bool) -> StrategyConfig | None:
+    existing = (
+        db.query(StrategyConfig)
+        .filter(StrategyConfig.name == spec["name"])
+        .first()
+    )
+    if existing:
+        p = spec["parameters"]
+        sizing = p.get("order_notional_usd") or (
+            "use_symbol_budget" if p.get("use_symbol_budget") else p.get("qty")
+        )
+        print(f"  戦略更新: {spec['name']} sizing={sizing}")
+        if not dry_run:
+            existing.parameters = dict(spec["parameters"])
+        return existing
+
+    sizing = spec["parameters"].get("order_notional_usd") or (
+        "use_symbol_budget" if spec["parameters"].get("use_symbol_budget") else spec["parameters"].get("qty")
+    )
+    print(f"  戦略新規: {spec['name']} sizing={sizing}")
+    if dry_run:
+        return None
+    cfg = StrategyConfig(
+        name=spec["name"],
+        strategy_type=spec["strategy_type"],
+        parameters=dict(spec["parameters"]),
+    )
+    db.add(cfg)
+    db.flush()
+    return cfg
+
+
+def _sync_set_strategies(db, strategy_set: StrategySet, *, dry_run: bool) -> None:
+    linked_types = {
+        link.strategy_config.strategy_type: link
+        for link in (strategy_set.strategies or [])
+        if link.strategy_config
+    }
+
+    for spec in V2_STRATEGIES:
+        cfg = _get_or_create_config(db, spec, dry_run=dry_run)
+        if cfg is None:
+            continue
+        link = linked_types.get(spec["strategy_type"])
+        if link:
+            if link.strategy_config_id != cfg.id and not dry_run:
+                link.strategy_config_id = cfg.id
+            if not link.enabled and not dry_run:
+                link.enabled = True
+            print(f"  セット紐付け維持: {spec['name']}")
+        elif not dry_run:
+            db.add(
+                StrategySetStrategy(
+                    strategy_set_id=strategy_set.id,
+                    strategy_config_id=cfg.id,
+                    enabled=True,
+                )
+            )
+            print(f"  セットに戦略追加: {spec['name']}")
+
+
+def _sync_set_symbols(db, strategy_set: StrategySet, *, dry_run: bool) -> None:
+    symbol_repo = StrategySetSymbolRepository(db)
+    watch_repo = WatchlistRepository(db)
+    current = {
+        lnk.watchlist_item.symbol: lnk
+        for lnk in (strategy_set.symbols or [])
+        if lnk.watchlist_item
+    }
+
+    for sym, lnk in list(current.items()):
+        if sym not in V2_SYMBOLS:
+            print(f"  銘柄削除: {sym}")
+            if not dry_run:
+                symbol_repo.delete(lnk)
+
+    for sym in V2_SYMBOLS:
+        if sym in current:
+            print(f"  銘柄維持: {sym}")
+            continue
+        item = watch_repo.get_by_symbol(sym)
+        if item is None:
+            raise RuntimeError(f"watchlist に未登録: {sym}")
+        print(f"  銘柄追加: {sym}")
+        if not dry_run:
+            symbol_repo.create(
+                StrategySetSymbol(
+                    strategy_set_id=strategy_set.id,
+                    watchlist_item_id=item.id,
+                    enabled=True,
+                )
+            )
+
+
+def _ensure_v2_set(db, *, dry_run: bool) -> None:
+    repo = StrategySetRepository(db)
+    v2 = next((s for s in repo.get_all() if s.name == V2_SET_NAME), None)
+
+    if v2 is None:
+        print(f"  新規セット作成: {V2_SET_NAME}")
+        if dry_run:
+            for spec in V2_STRATEGIES:
+                _get_or_create_config(db, spec, dry_run=True)
+            for sym in V2_SYMBOLS:
+                print(f"  銘柄追加: {sym}")
+            return
+        v2 = StrategySet(
+            name=V2_SET_NAME,
+            description=V2_SET_DESCRIPTION,
+            enabled=False,
+        )
+        db.add(v2)
+        db.flush()
+    else:
+        print(f"  既存セット更新: {V2_SET_NAME}")
+        if not dry_run:
+            v2.description = V2_SET_DESCRIPTION
+
+    detail = repo.get_detail(v2.id) if not dry_run else v2
+    if detail is not None:
+        _sync_set_strategies(db, detail, dry_run=dry_run)
+        _sync_set_symbols(db, detail, dry_run=dry_run)
+
+    print(f"  セット有効化: {V2_SET_NAME}")
+    if not dry_run:
+        repo.activate(v2.id)
+
+
+def apply(*, dry_run: bool = False) -> None:
+    ensure_session_factory()
+    db = SessionLocal()
+    try:
+        print("=== Step 1: 旧セット復元・無効化 ===")
+        _restore_legacy_set(db, dry_run=dry_run)
+
+        print("\n=== Step 2: v2 セット（複数戦略・小数株）===")
+        _ensure_v2_set(db, dry_run=dry_run)
+
+        bot = BotSettingRepository(db).get_latest()
+        print(f"\n  max_positions: {bot.max_positions} → {MAX_POSITIONS}")
+        if not dry_run:
+            bot.max_positions = MAX_POSITIONS
+
+        if dry_run:
+            print("\n[dry-run] 変更はコミットしていません")
+            db.rollback()
+            return
+
+        db.commit()
+        setting_cache.invalidate("active_strategy_set")
+        setting_cache.invalidate("strategies_all")
+        setting_cache.invalidate("strategies_enabled")
+        setting_cache.invalidate("watchlist_all")
+        names = ", ".join(s["name"] for s in V2_STRATEGIES)
+        print(f"\n適用完了（{datetime.now(timezone.utc).date()}）。")
+        print(f"有効戦略: {names}")
+        print(
+            f"注文サイズ: order_notional_usd={V2_ORDER_NOTIONAL_USD}。"
+            f"銘柄×戦略={len(V2_SYMBOLS)}×{len(V2_STRATEGIES)}"
+        )
+    finally:
+        db.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="戦略レビュー結果を DB に反映")
+    parser.add_argument("--dry-run", action="store_true", help="変更を表示のみ")
+    args = parser.parse_args()
+    apply(dry_run=args.dry_run)
+
+
+if __name__ == "__main__":
+    main()

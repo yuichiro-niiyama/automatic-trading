@@ -20,9 +20,11 @@
 
 Manager → Trader（取引時）→ Owner → SE → Tester → `targeted-review` → `ship-note`
 
-## 横断 Skill（SE が読む）
+## 横断 Skill
 
-`coding-standard`, `safe-implement`, `cost-plan`, `minimal-verify`, `targeted-review`, `ship-note`
+**SE が読む**: `coding-standard`, `safe-implement`, `cost-plan`, `minimal-verify`, `targeted-review`, `ship-note`
+
+**定期評価（Manager → us-day-trader）**: `strategy-review`
 
 ## セキュリティ
 

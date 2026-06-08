@@ -4,7 +4,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import JSON, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -12,11 +12,12 @@ from app.core.config import Settings
 from app.models.audit_log import AuditLog
 from app.models.bot_setting import BotSetting
 from app.models.paper_position import PaperPosition
-from app.models.strategy_config import StrategyConfig
+from app.models.strategy_config import StrategyConfig  # noqa: F401
+from app.models.strategy_set import StrategySet, StrategySetStrategy, StrategySetSymbol  # noqa: F401
 from app.models.system_setting import SystemSetting
-from app.models.user import User
-from app.models.watchlist_item import WatchlistItem
-from app.models.strategy_set import StrategySet, StrategySetStrategy, StrategySetSymbol
+from app.models.trade_analytics_event import TradeAnalyticsEvent
+from app.models.user import User  # noqa: F401
+from app.models.watchlist_item import WatchlistItem  # noqa: F401
 from app.repositories.system_setting_repository import SystemSettingRepository
 from app.schemas.broker import BrokerOrdersResponse, BrokerPositionsResponse
 from app.services.risk_service import RiskService, RuntimeRiskSnapshot
@@ -36,6 +37,8 @@ def db_session() -> Session:
     SystemSetting.__table__.create(bind=engine, checkfirst=True)
     PaperPosition.__table__.create(bind=engine, checkfirst=True)
     AuditLog.__table__.create(bind=engine, checkfirst=True)
+    TradeAnalyticsEvent.__table__.c.details.type = JSON()
+    TradeAnalyticsEvent.__table__.create(bind=engine, checkfirst=True)
 
     session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
     yield session
@@ -203,12 +206,23 @@ class TestPositionLimit:
         assert result.passed is False
         assert "position limit" in result.message.lower()
 
-    def test_allows_existing_symbol_at_limit(self, db_session: Session, settings: Settings) -> None:
-        """max_positions=2 で既に2銘柄保有中でも、既存銘柄への追加は許可される。"""
+    def test_position_limit_allows_existing_symbol(self, db_session: Session, settings: Settings) -> None:
+        """max_positions=2 でも既存銘柄はポジション数上限チェックを通過する。"""
         bs = BotSetting(max_daily_loss=Decimal("0"), max_positions=2)
         db_session.add(bs)
-        db_session.add(PaperPosition(symbol="US.AAPL"))
-        db_session.add(PaperPosition(symbol="US.MSFT"))
+        db_session.commit()
+
+        snapshot = RuntimeRiskSnapshot(broker_positions=[
+            {"code": "US.AAPL", "qty": 10, "cost_price": 100.0, "nominal_price": 100.0, "position_id": "p1"},
+            {"code": "US.MSFT", "qty": 5, "cost_price": 300.0, "nominal_price": 300.0, "position_id": "p2"},
+        ])
+        svc = RiskService(db_session, settings, broker=_dummy_broker(), runtime_snapshot=snapshot)
+        assert svc._check_position_limit("US.AAPL") is None
+
+    def test_blocks_pyramiding_on_existing_long(self, db_session: Session, settings: Settings) -> None:
+        """既存ロングへの追加買いはナンピン禁止で拒否される（ポジション数上限とは別チェック）。"""
+        bs = BotSetting(max_daily_loss=Decimal("0"), max_positions=2)
+        db_session.add(bs)
         db_session.commit()
 
         snapshot = RuntimeRiskSnapshot(broker_positions=[
@@ -217,7 +231,8 @@ class TestPositionLimit:
         ])
         svc = RiskService(db_session, settings, broker=_dummy_broker(), runtime_snapshot=snapshot)
         result = svc.check_before_order("US.AAPL", Decimal("500"))
-        assert result.passed is True
+        assert result.passed is False
+        assert "追加買い禁止" in result.message
 
     def test_blocks_when_exactly_at_limit(self, db_session: Session, settings: Settings) -> None:
         """max_positions=1 で1銘柄保有中、別銘柄は拒否される。"""

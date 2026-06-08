@@ -507,15 +507,10 @@ class RiskService:
         return None
 
     def _budget_capital_base(self) -> Decimal:
-        """資金配分・上限計算用の基準元本（口座総資産と base_capital の小さい方）。"""
-        total_asset = self._estimate_total_asset()
+        """資金配分・上限計算用の基準元本（USD）。moomoo 口座通貨とは独立。"""
         bot_setting = self.bot_setting_repo.get_latest()
         base = bot_setting.base_capital if bot_setting else Decimal("0")
-        if base > 0:
-            if total_asset > 0:
-                return min(total_asset, base)
-            return base
-        return total_asset
+        return base if base > 0 else Decimal("0")
 
     def _check_no_pyramiding(self, symbol: str, side: str) -> RiskCheckResult | None:
         """同一銘柄への追加買い（ナンピン）を禁止する。"""

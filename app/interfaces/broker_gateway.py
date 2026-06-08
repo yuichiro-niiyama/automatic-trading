@@ -20,8 +20,8 @@ class BrokerGateway(ABC):
     profile: TradingProfile
 
     @abstractmethod
-    def get_account_information(self) -> BrokerAccountResponse:
-        """口座情報を取得する。"""
+    def get_account_information(self, *, currency: str | None = None) -> BrokerAccountResponse:
+        """口座情報を取得する。currency 省略時はプロファイルの表示通貨。"""
 
     @abstractmethod
     def get_positions(self) -> BrokerPositionsResponse:

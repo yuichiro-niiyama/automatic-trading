@@ -241,7 +241,7 @@ class BrokerService(BrokerGateway):
         market_data_cache.put(cache_key, result)
         return result
 
-    def get_account_information(self) -> BrokerAccountResponse:
+    def get_account_information(self, *, currency: str | None = None) -> BrokerAccountResponse:
         """口座一覧と資金情報を取得する。
 
         `get_acc_list()` と `accinfo_query()` は読み取り系 API です。取引パスワードの unlock や
@@ -290,7 +290,7 @@ class BrokerService(BrokerGateway):
                     fund_kwargs: dict[str, Any] = {
                         "trd_env": self.profile.trade_env,
                         "refresh_cache": True,
-                        "currency": self.profile.currency,
+                        "currency": currency or self.profile.currency,
                     }
                     if acc_id is not None:
                         fund_kwargs["acc_id"] = acc_id
@@ -311,7 +311,7 @@ class BrokerService(BrokerGateway):
                     fund_kwargs_fb: dict[str, Any] = {
                         "trd_env": self.profile.trade_env,
                         "refresh_cache": True,
-                        "currency": self.profile.currency,
+                        "currency": currency or self.profile.currency,
                     }
                     if acc_id is not None:
                         fund_kwargs_fb["acc_id"] = acc_id

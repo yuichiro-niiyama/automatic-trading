@@ -121,7 +121,7 @@ GET /api/market/candles
 GET /api/bot/status
 
 - Bot の現在状態を返す。
-- レスポンス: `trading_mode`（paper/live）, `security_firm`, `market`, `currency`, `emergency_stop_active`, `emergency_stop_reason`, `daily_realized_pl`, `max_daily_loss`, `stop_loss_pct`（信用買い損切ライン%）, `take_profit_pct`（信用買い利確ライン%）, `stop_loss_pct_short`（信用売り損切ライン%）, `take_profit_pct_short`（信用売り利確ライン%）, `max_positions`（同時保有ポジション上限, 0=無制限）, `max_capital_per_symbol_pct`（1銘柄あたり資金配分上限%, 0=無制限）, `bot_enabled`, `long_enabled`（信用買い許可）, `short_enabled`（信用売り許可）, `loop_running`（取引ループがバックグラウンドで実行中か）, `auto_start_enabled`（自動開始/終了の有効状態）, `auto_start_time`（自動開始時刻 JST HH:MM形式）, `auto_end_time`（自動終了時刻 JST HH:MM形式）, `auto_close_before_end`（終了前自動決済の有効状態）, `auto_close_minutes`（終了何分前に決済するか）, `base_capital`（基準元本。損益計算の起点。入金時に更新）。
+- レスポンス: `trading_mode`（paper/live）, `security_firm`, `market`, `currency`（moomoo口座残高の表示通貨）, `emergency_stop_active`, `emergency_stop_reason`, `daily_realized_pl`（USD）, `max_daily_loss`（USD）, `stop_loss_pct`（信用買い損切ライン%）, `take_profit_pct`（信用買い利確ライン%）, `stop_loss_pct_short`（信用売り損切ライン%）, `take_profit_pct_short`（信用売り利確ライン%）, `max_positions`（同時保有ポジション上限, 0=無制限）, `max_capital_per_symbol_pct`（1銘柄あたり資金配分上限%, 0=無制限）, `bot_enabled`, `long_enabled`（信用買い許可）, `short_enabled`（信用売り許可）, `loop_running`（取引ループがバックグラウンドで実行中か）, `auto_start_enabled`（自動開始/終了の有効状態）, `auto_start_time`（自動開始時刻 JST HH:MM形式）, `auto_end_time`（自動終了時刻 JST HH:MM形式）, `auto_close_before_end`（終了前自動決済の有効状態）, `auto_close_minutes`（終了何分前に決済するか）, `base_capital`（基準元本 USD。運用資金上限。入金時に更新）。
 
 PATCH /api/bot/mode
 
@@ -145,7 +145,7 @@ POST /api/bot/stop
 PATCH /api/bot/settings
 
 - Bot のリスク上限や自動運転フラグを更新する。指定された項目のみ部分更新。
-- Body（すべて省略可）: `max_daily_loss`, `stop_loss_pct`（信用買い損切%）, `take_profit_pct`（信用買い利確%）, `stop_loss_pct_short`（信用売り損切%）, `take_profit_pct_short`（信用売り利確%）, `max_positions`, `max_capital_per_symbol_pct`, `enabled`, `long_enabled`（信用買い許可）, `short_enabled`（信用売り許可）, `auto_start_enabled`（自動開始/終了のON/OFF）, `auto_start_time`（開始時刻 JST HH:MM）, `auto_end_time`（終了時刻 JST HH:MM）, `auto_close_before_end`（終了前自動決済のON/OFF）, `auto_close_minutes`（終了何分前に決済か, デフォルト5）, `base_capital`（基準元本）。
+- Body（すべて省略可）: `max_daily_loss`（USD）, `stop_loss_pct`（信用買い損切%）, `take_profit_pct`（信用買い利確%）, `stop_loss_pct_short`（信用売り損切%）, `take_profit_pct_short`（信用売り利確%）, `max_positions`, `max_capital_per_symbol_pct`, `enabled`, `long_enabled`（信用買い許可）, `short_enabled`（信用売り許可）, `auto_start_enabled`（自動開始/終了のON/OFF）, `auto_start_time`（開始時刻 JST HH:MM）, `auto_end_time`（終了時刻 JST HH:MM）, `auto_close_before_end`（終了前自動決済のON/OFF）, `auto_close_minutes`（終了何分前に決済か, デフォルト5）, `base_capital`（基準元本 USD）。
 - 信用買い・信用売り（空売り）で異なる損切・利確ラインを個別設定可能。
 - 自動開始/終了がONの時、指定時刻に取引ループが自動開始・終了する。手動開始/終了は常に可能。
 - 終了前自動決済がONの場合、`auto_end_time` の `auto_close_minutes` 分前に全ポジション（買い・空売りとも）が成行決済される。
@@ -278,7 +278,8 @@ DELETE /api/strategy-sets/{set_id}/symbols/{item_id}
 POST /api/trading/orders
 
 - 注文を発行し、バリデーション → リスクチェック → moomoo 発注を実行する。
-- Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), `qty`, `limit_price` (LIMIT時必須), `session`（任意, `RTH/ETH/ALL/NONE`）, `confirmed`（live モード時に true 必須）。
+- Body: `symbol`, `side` (BUY/SELL), `order_type` (MARKET/LIMIT/NORMAL), サイズ指定（**いずれか必須**）: `qty`（株数） / `order_notional_usd`（USD金額→株数換算） / `use_symbol_budget`（base_capital USD × 1銘柄上限%）, `limit_price` (LIMIT時必須・USD), `session`（任意）, `confirmed`（live 時 true 必須）。
+- レスポンスに `sizing_method`, `order_notional_usd`, 換算後の `qty` を含む。moomoo は金額指定注文非対応のためサーバー側で株数換算する。
 - live モード時、`confirmed: false` では発注されず `CONFIRMATION_REQUIRED` が返る。
 - バリデーション: 資金余力、ポジション上限、broker 未決済注文による二重発注チェック。
 

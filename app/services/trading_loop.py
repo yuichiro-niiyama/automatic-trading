@@ -26,6 +26,7 @@ from app.services.risk_service import RiskService, RuntimeRiskSnapshot
 from app.services.signal_service import SignalService
 from app.services.trading_mode_policy import TradingModePolicy
 from app.services import entry_attribution
+from app.services.order_sizing import resolve_order_qty
 from app.services.trade_analytics_service import TradeAnalyticsService
 from app.services.trading_service import TradingService
 from app.schemas.order import OrderRequest
@@ -381,7 +382,7 @@ class TradingLoop:
 
         available_cash: float | None = None
         total_assets_decimal = None
-        account = broker.get_account_information()
+        account = broker.get_account_information(currency="USD")
         if account.status == "ok" and account.funds:
             funds = account.funds[0]
             cash_raw = funds.get("available_cash") or funds.get("cash", 0) or 0
@@ -443,7 +444,6 @@ class TradingLoop:
             long_ok = bot_setting is None or bot_setting.long_enabled
             short_ok = bot_setting is None or bot_setting.short_enabled
             for st in strategies:
-                qty = float(st.parameters.get("qty", 10))
                 ktype = st.parameters.get("ktype", "K_5M")
                 strategy_type = st.strategy_type
                 req: dict = {
@@ -459,7 +459,8 @@ class TradingLoop:
                     "symbol": item.symbol, "pos": pos,
                     "has_long": has_long, "has_short": has_short,
                     "long_ok": long_ok, "short_ok": short_ok,
-                    "qty": qty, "strategy_name": st.name,
+                    "order_params": dict(st.parameters),
+                    "strategy_name": st.name,
                     "strategy_type": strategy_type,
                 })
 
@@ -493,12 +494,13 @@ class TradingLoop:
                             details={"strategy_name": result.strategy_name},
                         )
                     self._execute_signal(
-                        tgt["symbol"], tgt["pos"], result, tgt["qty"],
+                        tgt["symbol"], tgt["pos"], result, tgt["order_params"],
                         tgt["has_long"], tgt["has_short"],
                         tgt["long_ok"], tgt["short_ok"],
                         trading_svc,
                         paper_eth_mode,
                         block_auto_entry,
+                        bot_setting=bot_setting,
                         strategy_name=tgt["strategy_name"],
                         strategy_type=tgt["strategy_type"],
                     )
@@ -562,7 +564,7 @@ class TradingLoop:
         symbol: str,
         pos,
         result,
-        qty: float,
+        order_params: dict,
         has_long: bool,
         has_short: bool,
         long_ok: bool,
@@ -570,6 +572,7 @@ class TradingLoop:
         trading_svc,
         paper_eth_mode: bool = False,
         block_auto_entry: bool = False,
+        bot_setting=None,
         strategy_name: str = "",
         strategy_type: str = "",
     ) -> None:
@@ -579,7 +582,7 @@ class TradingLoop:
             symbol: 対象銘柄コード。
             pos: ポジション情報（SimpleNamespace）または None。
             result: SignalResult（evaluate_batch の結果）。
-            qty: 注文数量。
+            order_params: 数量決定用の戦略パラメータ（qty または order_notional_usd 等）。
             has_long: 買いポジション保有中か。
             has_short: 空売りポジション保有中か。
             long_ok: 信用買いが許可されているか。
@@ -607,6 +610,15 @@ class TradingLoop:
         limit_price = float(result.latest_price) if (paper_eth_mode and result.latest_price and result.latest_price > 0) else None
         if paper_eth_mode and (limit_price is None or limit_price <= 0):
             logger.info("Skip ETH order due to missing latest_price: %s", symbol)
+            return
+
+        price_usd = float(result.latest_price or limit_price or 0)
+        qty = resolve_order_qty(order_params, price_usd=price_usd, bot_setting=bot_setting)
+        if qty <= 0 and result.signal in ("BUY", "SELL") and not has_long and not has_short:
+            logger.info(
+                "Skip auto %s: unresolved qty for %s (price=%s params=%s)",
+                result.signal, symbol, price_usd, order_params,
+            )
             return
 
         def _order(side: str, order_qty: float):

@@ -14,6 +14,7 @@ from app.interfaces.broker_gateway import BrokerGateway
 from app.schemas.signal import SignalConfidence, SignalResult
 from app.services.broker_service import BrokerService
 from app.services.moomoo_client import MoomooClient
+from app.services.order_sizing import ORDER_SIZING_PARAM_KEYS
 from app.strategies import (
     COMMON_FILTER_PARAM_KEYS,
     DEFAULT_REGISTRY,
@@ -204,7 +205,7 @@ class SignalService:
             # フィルタ専用パラメータは evaluator の引数ではないため、ここで除外する。
             evaluator_params = {
                 k: v for k, v in tgt["params"].items()
-                if k not in COMMON_FILTER_PARAM_KEYS and k != "qty"
+                if k not in COMMON_FILTER_PARAM_KEYS and k not in ORDER_SIZING_PARAM_KEYS and k != "ktype"
             }
             try:
                 primary = evaluator(
@@ -370,7 +371,7 @@ class SignalService:
 
         evaluator_params = {
             k: v for k, v in params.items()
-            if k not in COMMON_FILTER_PARAM_KEYS and k not in ("qty", "ktype")
+            if k not in COMMON_FILTER_PARAM_KEYS and k not in ORDER_SIZING_PARAM_KEYS and k != "ktype"
         }
         try:
             primary = evaluator(
