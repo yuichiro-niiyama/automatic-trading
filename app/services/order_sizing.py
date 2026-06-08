@@ -12,6 +12,7 @@ ORDER_SIZING_PARAM_KEYS = frozenset({
     "qty",
     "order_notional_usd",
     "use_symbol_budget",
+    "whole_shares_only",
 })
 
 MIN_ORDER_QTY = 0.001
@@ -26,6 +27,23 @@ def floor_qty(qty: float, *, decimals: int = QTY_DECIMAL_PLACES) -> float:
         return 0.0
     factor = 10**decimals
     return math.floor(qty * factor) / factor
+
+
+def apply_whole_shares_only(
+    qty: float,
+    *,
+    price_usd: float,
+    notional_usd: float | None,
+) -> float:
+    """ペーパー等の整数株制約向け。予算内で切り捨て、1株未満なら購入可なら1株。"""
+    if qty <= 0:
+        return 0.0
+    whole = math.floor(qty)
+    if whole >= 1:
+        return float(whole)
+    if notional_usd is not None and notional_usd >= price_usd:
+        return 1.0
+    return 0.0
 
 
 def has_notional_sizing(parameters: dict[str, Any]) -> bool:
@@ -127,6 +145,12 @@ def resolve_order_qty(
         qty = 10.0
 
     qty = floor_qty(qty)
+    if parameters.get("whole_shares_only"):
+        qty = apply_whole_shares_only(
+            qty,
+            price_usd=price_usd,
+            notional_usd=notional_usd,
+        )
     return qty if qty >= MIN_ORDER_QTY else 0.0
 
 

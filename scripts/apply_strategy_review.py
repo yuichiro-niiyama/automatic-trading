@@ -56,8 +56,8 @@ LEGACY_SYMBOLS = ("US.SOFI", "US.NIO", "US.RIOT", "US.LCID")
 
 V2_SET_NAME = "5万円デイトレ v2"
 V2_SET_DESCRIPTION = (
-    "2026-06 レビュー。VWAP+ORB。"
-    "order_notional_usd=50 で金額指定注文（基準元本 $320 ≒ 5万円@160円）。"
+    "2026-06 レビュー。VWAP+ORB。大型株（PLTR/AMD/AAPL/NVDA）。"
+    "order_notional_usd=50（本番 live では小数株可。ペーパーは整数株不可のため非推奨）。"
 )
 # 1回 $50/銘柄（株価から株数を自動計算）
 V2_ORDER_NOTIONAL_USD = 50.0
@@ -93,8 +93,46 @@ V2_STRATEGIES: list[dict[str, Any]] = [
     },
 ]
 
-# 高流動（株価が高くても金額指定で自動的に小数株になる）
+# 高流動大型株（live 向け・ペーパーでは小数株が拒否される）
 V2_SYMBOLS = ("US.PLTR", "US.AMD", "US.AAPL", "US.NVDA")
+
+SMALL_CAP_SET_NAME = "5万円デイトレ v2 小型株"
+SMALL_CAP_SET_DESCRIPTION = (
+    "2026-06 小型株向け。SOFI/NIO/RIOT/LCID（株価$5〜$20帯）。"
+    "order_notional_usd=50 + whole_shares_only=true でペーパーでも1株以上。"
+    "基準元本 $320 ≒ 5万円@160円。"
+)
+SMALL_CAP_STRATEGIES: list[dict[str, Any]] = [
+    {
+        "name": "VWAPリバージョン (5分足) - 5万円 v2 小型株",
+        "strategy_type": "vwap_reversion",
+        "parameters": {
+            **V2_ORDER_SIZING,
+            "whole_shares_only": True,
+            "ktype": "K_5M",
+            "deviation_sigma": 1.8,
+            "trend_window": 0,
+            "volume_multiplier": 0.0,
+            "max_atr_pct": 2.5,
+        },
+    },
+    {
+        "name": "ORBブレイクアウト (5分足) - 5万円 v2 小型株",
+        "strategy_type": "orb_breakout",
+        "parameters": {
+            **V2_ORDER_SIZING,
+            "whole_shares_only": True,
+            "ktype": "K_5M",
+            "opening_minutes": 30,
+            "trend_window": 50,
+            "volume_multiplier": 0.0,
+            "max_atr_pct": 2.5,
+            "candle_minutes": 5,
+        },
+    },
+]
+# 5万円デイトレ向け・$50で1株以上になりやすい銘柄
+SMALL_CAP_SYMBOLS = ("US.SOFI", "US.NIO", "US.RIOT", "US.LCID")
 
 MAX_POSITIONS = 2
 
@@ -187,14 +225,20 @@ def _get_or_create_config(db, spec: dict[str, Any], *, dry_run: bool) -> Strateg
     return cfg
 
 
-def _sync_set_strategies(db, strategy_set: StrategySet, *, dry_run: bool) -> None:
+def _sync_set_strategies(
+    db,
+    strategy_set: StrategySet,
+    strategy_specs: list[dict[str, Any]],
+    *,
+    dry_run: bool,
+) -> None:
     linked_types = {
         link.strategy_config.strategy_type: link
         for link in (strategy_set.strategies or [])
         if link.strategy_config
     }
 
-    for spec in V2_STRATEGIES:
+    for spec in strategy_specs:
         cfg = _get_or_create_config(db, spec, dry_run=dry_run)
         if cfg is None:
             continue
@@ -216,7 +260,13 @@ def _sync_set_strategies(db, strategy_set: StrategySet, *, dry_run: bool) -> Non
             print(f"  セットに戦略追加: {spec['name']}")
 
 
-def _sync_set_symbols(db, strategy_set: StrategySet, *, dry_run: bool) -> None:
+def _sync_set_symbols(
+    db,
+    strategy_set: StrategySet,
+    symbols: tuple[str, ...],
+    *,
+    dry_run: bool,
+) -> None:
     symbol_repo = StrategySetSymbolRepository(db)
     watch_repo = WatchlistRepository(db)
     current = {
@@ -226,12 +276,12 @@ def _sync_set_symbols(db, strategy_set: StrategySet, *, dry_run: bool) -> None:
     }
 
     for sym, lnk in list(current.items()):
-        if sym not in V2_SYMBOLS:
+        if sym not in symbols:
             print(f"  銘柄削除: {sym}")
             if not dry_run:
                 symbol_repo.delete(lnk)
 
-    for sym in V2_SYMBOLS:
+    for sym in symbols:
         if sym in current:
             print(f"  銘柄維持: {sym}")
             continue
@@ -249,38 +299,55 @@ def _sync_set_symbols(db, strategy_set: StrategySet, *, dry_run: bool) -> None:
             )
 
 
-def _ensure_v2_set(db, *, dry_run: bool) -> None:
+def _ensure_strategy_set(
+    db,
+    *,
+    name: str,
+    description: str,
+    strategy_specs: list[dict[str, Any]],
+    symbols: tuple[str, ...],
+    activate: bool,
+    dry_run: bool,
+) -> None:
     repo = StrategySetRepository(db)
-    v2 = next((s for s in repo.get_all() if s.name == V2_SET_NAME), None)
+    strategy_set = next((s for s in repo.get_all() if s.name == name), None)
 
-    if v2 is None:
-        print(f"  新規セット作成: {V2_SET_NAME}")
+    if strategy_set is None:
+        print(f"  新規セット作成: {name}")
         if dry_run:
-            for spec in V2_STRATEGIES:
+            for spec in strategy_specs:
                 _get_or_create_config(db, spec, dry_run=True)
-            for sym in V2_SYMBOLS:
+            for sym in symbols:
                 print(f"  銘柄追加: {sym}")
+            if activate:
+                print(f"  セット有効化: {name}")
             return
-        v2 = StrategySet(
-            name=V2_SET_NAME,
-            description=V2_SET_DESCRIPTION,
+        strategy_set = StrategySet(
+            name=name,
+            description=description,
             enabled=False,
         )
-        db.add(v2)
+        db.add(strategy_set)
         db.flush()
     else:
-        print(f"  既存セット更新: {V2_SET_NAME}")
+        print(f"  既存セット更新: {name}")
         if not dry_run:
-            v2.description = V2_SET_DESCRIPTION
+            strategy_set.description = description
 
-    detail = repo.get_detail(v2.id) if not dry_run else v2
+    detail = repo.get_detail(strategy_set.id) if not dry_run else strategy_set
     if detail is not None:
-        _sync_set_strategies(db, detail, dry_run=dry_run)
-        _sync_set_symbols(db, detail, dry_run=dry_run)
+        _sync_set_strategies(db, detail, strategy_specs, dry_run=dry_run)
+        _sync_set_symbols(db, detail, symbols, dry_run=dry_run)
 
-    print(f"  セット有効化: {V2_SET_NAME}")
-    if not dry_run:
-        repo.activate(v2.id)
+    if activate:
+        print(f"  セット有効化: {name}")
+        if not dry_run:
+            repo.activate(strategy_set.id)
+    else:
+        print(f"  セット無効のまま: {name}")
+        if not dry_run and strategy_set.enabled:
+            strategy_set.enabled = False
+            repo.update(strategy_set)
 
 
 def apply(*, dry_run: bool = False) -> None:
@@ -290,8 +357,27 @@ def apply(*, dry_run: bool = False) -> None:
         print("=== Step 1: 旧セット復元・無効化 ===")
         _restore_legacy_set(db, dry_run=dry_run)
 
-        print("\n=== Step 2: v2 セット（複数戦略・小数株）===")
-        _ensure_v2_set(db, dry_run=dry_run)
+        print("\n=== Step 2: v2 大型株セット（live・小数株向け）===")
+        _ensure_strategy_set(
+            db,
+            name=V2_SET_NAME,
+            description=V2_SET_DESCRIPTION,
+            strategy_specs=V2_STRATEGIES,
+            symbols=V2_SYMBOLS,
+            activate=False,
+            dry_run=dry_run,
+        )
+
+        print("\n=== Step 3: v2 小型株セット（ペーパー・整数株向け）===")
+        _ensure_strategy_set(
+            db,
+            name=SMALL_CAP_SET_NAME,
+            description=SMALL_CAP_SET_DESCRIPTION,
+            strategy_specs=SMALL_CAP_STRATEGIES,
+            symbols=SMALL_CAP_SYMBOLS,
+            activate=True,
+            dry_run=dry_run,
+        )
 
         bot = BotSettingRepository(db).get_latest()
         print(f"\n  max_positions: {bot.max_positions} → {MAX_POSITIONS}")
@@ -308,13 +394,15 @@ def apply(*, dry_run: bool = False) -> None:
         setting_cache.invalidate("strategies_all")
         setting_cache.invalidate("strategies_enabled")
         setting_cache.invalidate("watchlist_all")
-        names = ", ".join(s["name"] for s in V2_STRATEGIES)
+        small_names = ", ".join(s["name"] for s in SMALL_CAP_STRATEGIES)
         print(f"\n適用完了（{datetime.now(timezone.utc).date()}）。")
-        print(f"有効戦略: {names}")
+        print(f"有効セット: {SMALL_CAP_SET_NAME}")
+        print(f"有効戦略: {small_names}")
         print(
-            f"注文サイズ: order_notional_usd={V2_ORDER_NOTIONAL_USD}。"
-            f"銘柄×戦略={len(V2_SYMBOLS)}×{len(V2_STRATEGIES)}"
+            f"注文サイズ: order_notional_usd={V2_ORDER_NOTIONAL_USD}、whole_shares_only=true。"
+            f"銘柄×戦略={len(SMALL_CAP_SYMBOLS)}×{len(SMALL_CAP_STRATEGIES)}"
         )
+        print(f"大型株セット（{V2_SET_NAME}）は無効のまま。live 小数株運用時に戦略セット画面で切替。")
     finally:
         db.close()
 

@@ -42,3 +42,30 @@ def test_resolve_qty_zero_when_price_missing() -> None:
 
 def test_floor_qty() -> None:
     assert floor_qty(0.214567) == 0.214
+
+
+def test_whole_shares_only_from_notional() -> None:
+    """$50・株価$15 → 3株（ペーパー整数株）。"""
+    qty = resolve_order_qty(
+        {"order_notional_usd": 50, "whole_shares_only": True},
+        price_usd=15.0,
+    )
+    assert qty == 3.0
+
+
+def test_whole_shares_only_minimum_one_share() -> None:
+    """$50・株価$48 → 1株。"""
+    qty = resolve_order_qty(
+        {"order_notional_usd": 50, "whole_shares_only": True},
+        price_usd=48.0,
+    )
+    assert qty == 1.0
+
+
+def test_whole_shares_only_cannot_afford_one() -> None:
+    """$50・株価$55 → 注文不可。"""
+    qty = resolve_order_qty(
+        {"order_notional_usd": 50, "whole_shares_only": True},
+        price_usd=55.0,
+    )
+    assert qty == 0.0
