@@ -103,14 +103,61 @@ def test_build_tuning_summary(db_session: Session) -> None:
     )
     db_session.commit()
 
-    summary = svc.build_tuning_summary(days=30)
+    db_session.add(
+        TradeAnalyticsEvent(
+            event_type="SESSION_CLOSE_TRIGGERED",
+            symbol="US.SOFI",
+            strategy_name="VWAP (5万円)",
+            side="SELL",
+            qty=Decimal("6"),
+            details={"exit_channel": "session_close", "entry_strategy_name": "VWAP (5万円)"},
+            created_at=now,
+        )
+    )
+    db_session.add(
+        TradeAnalyticsEvent(
+            event_type="ORDER_CREATED",
+            symbol="US.SOFI",
+            strategy_name="VWAP (5万円)",
+            side="BUY",
+            qty=Decimal("3"),
+            created_at=now,
+        )
+    )
+    db_session.commit()
+
+    summary = svc.build_tuning_summary(period="30d")
     symbols = {r["symbol"]: r for r in summary["by_symbol"]}
     assert symbols["US.SOFI"]["take_profit"] == 2
+    assert symbols["US.SOFI"]["session_close"] == 1
+    assert symbols["US.SOFI"]["total_exits"] == 3
     assert symbols["US.SOFI"]["recommendation"] == "keep_watch"
     assert symbols["US.MU"]["stop_loss"] == 1
+    assert summary["totals"]["total_exits"] == 4
 
     strategies = {r["strategy_name"]: r for r in summary["by_strategy"]}
     assert strategies["VWAP (5万円)"]["take_profit"] == 2
+    assert "終場前自動決済" not in strategies
+
+
+def test_record_session_close(db_session: Session) -> None:
+    """終場決済が注文イベントごと記録されること。"""
+    svc = TradeAnalyticsService(db_session)
+    svc.record_session_close(
+        symbol="US.NIO",
+        side="SELL",
+        qty=9,
+        broker_order_id="399499",
+        status="FILLED",
+        trading_mode="paper",
+        reason="auto_session_close",
+    )
+    db_session.commit()
+    events = svc.get_events(symbol="US.NIO", days=7)
+    types = {e.event_type for e in events}
+    assert "SESSION_CLOSE_TRIGGERED" in types
+    assert "ORDER_CREATED" in types
+    assert "ORDER_FILLED" in types
 
 
 def test_recommendation_helpers() -> None:

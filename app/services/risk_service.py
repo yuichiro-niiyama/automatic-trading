@@ -640,6 +640,21 @@ class RiskService:
             status = map_moomoo_status(str(rows[0].get("order_status", "")))
             message = f"Broker status: {rows[0].get('order_status', '')}"
 
+        entry = self._resolve_entry_attribution(pos.symbol)
+        close_reason = "stop_loss" if "Stop Loss" in label else "take_profit"
+        self.analytics.record_broker_order(
+            symbol=pos.symbol,
+            side=side,
+            qty=qty,
+            broker_order_id=broker_order_id,
+            status=status,
+            trading_mode=self.trading_mode,
+            strategy_name=entry.get("strategy_name") if entry else None,
+            strategy_type=entry.get("strategy_type") if entry else None,
+            price=current_price,
+            close_reason=close_reason,
+        )
+
         return CloseOrderResult(
             symbol=pos.symbol,
             status=status,

@@ -15,6 +15,12 @@ RISK_CLOSE_PRICE_DIFF_RATIO = 0.002
 
 # 分析集計: 決済イベントに戦略名が無い場合の表示ラベル
 EXIT_STRATEGY_FALLBACK_LABEL = "リスク決済（損切・利確）"
+SESSION_CLOSE_STRATEGY_LABEL = "終場前自動決済"
+# UI の戦略別テーブルに載せない疑似ラベル（終場決済は別セクション）
+ANALYTICS_PSEUDO_STRATEGIES = frozenset({
+    EXIT_STRATEGY_FALLBACK_LABEL,
+    SESSION_CLOSE_STRATEGY_LABEL,
+})
 
 # system_settings 未設定時の TradingProfile デフォルト（paper/live 別）
 DEFAULT_TRADING_MODE = "paper"

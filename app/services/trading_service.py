@@ -422,6 +422,25 @@ class TradingService:
             })
 
             synced = self._fetch_order_response(broker_order_id)
+            status = synced.status if synced else "PENDING"
+            fill_price = float(synced.filled_price) if synced and synced.filled_price else None
+            entry = entry_attribution.get_entry(symbol) or self.analytics.lookup_entry_strategy(symbol)
+            strategy_name = entry.get("strategy_name") if entry else None
+            strategy_type = entry.get("strategy_type") if entry else None
+            self.analytics.record_session_close(
+                symbol=symbol,
+                side=side,
+                qty=order_qty,
+                broker_order_id=broker_order_id,
+                status=status,
+                trading_mode=self.trading_mode,
+                reason=reason,
+                strategy_name=strategy_name,
+                strategy_type=strategy_type,
+                price=fill_price,
+            )
+            entry_attribution.clear_entry(symbol)
+
             if synced and synced.status in ("FILLED", "PARTIAL"):
                 closed.append(symbol)
             else:

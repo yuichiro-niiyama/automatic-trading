@@ -1,13 +1,13 @@
 """取引分析 API エンドポイント。"""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.schemas.analytics import TradeAnalyticsEventResponse, TuningSummaryResponse
-from app.services.trade_analytics_service import TradeAnalyticsService
+from app.services.trade_analytics_service import TradeAnalyticsService, resolve_period_since
 
 router = APIRouter(prefix="/analytics")
 
@@ -22,7 +22,11 @@ def list_analytics_events(
     event_type: Annotated[str | None, Query(description="イベント種別でフィルタ。")] = None,
     symbol: Annotated[str | None, Query(description="銘柄コードでフィルタ。", examples=["US.SOFI"])] = None,
     strategy_name: Annotated[str | None, Query(description="戦略名でフィルタ。")] = None,
-    days: Annotated[int, Query(description="過去N日分。", ge=1, le=365)] = 7,
+    period: Annotated[
+        Literal["today", "7d", "30d"] | None,
+        Query(description="集計期間。today=米国取引日。"),
+    ] = None,
+    days: Annotated[int, Query(description="過去N日分（period未指定時）。", ge=1, le=365)] = 7,
     limit: Annotated[int, Query(description="取得上限。", ge=1, le=1000)] = 200,
     db: Session = Depends(get_db),
 ) -> list[TradeAnalyticsEventResponse]:
@@ -31,6 +35,7 @@ def list_analytics_events(
         event_type=event_type,
         symbol=symbol,
         strategy_name=strategy_name,
+        period=period,
         days=days,
         limit=limit,
     )
@@ -44,9 +49,20 @@ def list_analytics_events(
     description="銘柄・戦略別の損切/利確/シグナル集計と簡易調整提案を返します。",
 )
 def get_tuning_summary(
-    days: Annotated[int, Query(description="集計対象の過去日数。", ge=1, le=365)] = 30,
+    period: Annotated[
+        Literal["today", "7d", "30d"] | None,
+        Query(description="集計期間。未指定時は today（米国取引日）。"),
+    ] = "today",
+    days: Annotated[
+        int | None,
+        Query(description="period未使用時の過去日数（後方互換）。", ge=1, le=365),
+    ] = None,
     db: Session = Depends(get_db),
 ) -> TuningSummaryResponse:
     """チューニング集計サマリを取得する。"""
-    raw = TradeAnalyticsService(db).build_tuning_summary(days=days)
+    svc = TradeAnalyticsService(db)
+    since, _, _ = resolve_period_since(period, days=days or 30)
+    if svc.repair_missing_entry_fills(since=since):
+        db.commit()
+    raw = svc.build_tuning_summary(period=period, days=days or 30)
     return TuningSummaryResponse.model_validate(raw)
