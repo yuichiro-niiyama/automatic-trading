@@ -94,6 +94,22 @@ class TradeAnalyticsRepository(BaseRepository):
             TradeAnalyticsEvent.details["close_reason"].is_(None),
         )
 
+    @staticmethod
+    def _is_long_entry_filter():
+        """ロング建玉エントリー（BUY・決済注文除く）。"""
+        return (
+            TradeAnalyticsRepository._is_entry_order_filter(),
+            TradeAnalyticsEvent.side == "BUY",
+        )
+
+    @staticmethod
+    def _is_short_entry_filter():
+        """ショート建玉エントリー（SELL・決済注文除く）。"""
+        return (
+            TradeAnalyticsRepository._is_entry_order_filter(),
+            TradeAnalyticsEvent.side == "SELL",
+        )
+
     def count_entry_orders(
         self,
         *,
@@ -108,7 +124,7 @@ class TradeAnalyticsRepository(BaseRepository):
             self.db.query(column, func.count())
             .filter(
                 TradeAnalyticsEvent.event_type == "ORDER_CREATED",
-                self._is_entry_order_filter(),
+                *self._is_long_entry_filter(),
             )
             .group_by(column)
         )
@@ -130,13 +146,138 @@ class TradeAnalyticsRepository(BaseRepository):
             self.db.query(column, func.count())
             .filter(
                 TradeAnalyticsEvent.event_type == "ORDER_FILLED",
-                self._is_entry_order_filter(),
+                *self._is_long_entry_filter(),
             )
             .group_by(column)
         )
         if since:
             q = q.filter(TradeAnalyticsEvent.created_at >= since)
         return [(row[0], row[1]) for row in q.all()]
+
+    def list_long_entry_fills_chronological(
+        self,
+        *,
+        since: datetime | None = None,
+        limit: int = 500,
+    ) -> list[TradeAnalyticsEvent]:
+        """ロング建玉（BUY 約定）を古い順に返す。"""
+        q = (
+            self.db.query(TradeAnalyticsEvent)
+            .filter(
+                TradeAnalyticsEvent.event_type == "ORDER_FILLED",
+                *self._is_long_entry_filter(),
+            )
+        )
+        if since:
+            q = q.filter(TradeAnalyticsEvent.created_at >= since)
+        return q.order_by(TradeAnalyticsEvent.created_at.asc()).limit(limit).all()
+
+    def list_short_entry_fills_chronological(
+        self,
+        *,
+        since: datetime | None = None,
+        limit: int = 500,
+    ) -> list[TradeAnalyticsEvent]:
+        """ショート建玉（SELL 約定）を古い順に返す。"""
+        q = (
+            self.db.query(TradeAnalyticsEvent)
+            .filter(
+                TradeAnalyticsEvent.event_type == "ORDER_FILLED",
+                *self._is_short_entry_filter(),
+            )
+        )
+        if since:
+            q = q.filter(TradeAnalyticsEvent.created_at >= since)
+        return q.order_by(TradeAnalyticsEvent.created_at.asc()).limit(limit).all()
+
+    def list_entry_fills_chronological(
+        self,
+        *,
+        since: datetime | None = None,
+        limit: int = 500,
+    ) -> list[TradeAnalyticsEvent]:
+        """後方互換: ロング建玉約定のみ。"""
+        return self.list_long_entry_fills_chronological(since=since, limit=limit)
+
+    def count_short_entry_fills(
+        self,
+        *,
+        since: datetime | None = None,
+        group_by: str = "symbol",
+    ) -> list[tuple[str | None, int]]:
+        """ショート建玉約定件数。"""
+        column = (
+            TradeAnalyticsEvent.symbol if group_by == "symbol" else TradeAnalyticsEvent.strategy_name
+        )
+        q = (
+            self.db.query(column, func.count())
+            .filter(
+                TradeAnalyticsEvent.event_type == "ORDER_FILLED",
+                *self._is_short_entry_filter(),
+            )
+            .group_by(column)
+        )
+        if since:
+            q = q.filter(TradeAnalyticsEvent.created_at >= since)
+        return [(row[0], row[1]) for row in q.all()]
+
+    def list_strategy_sell_exits_chronological(
+        self,
+        *,
+        since: datetime | None = None,
+        limit: int = 500,
+    ) -> list[TradeAnalyticsEvent]:
+        """戦略シグナルによる売り約定（決済注文除く）を古い順に返す。"""
+        q = (
+            self.db.query(TradeAnalyticsEvent)
+            .filter(
+                TradeAnalyticsEvent.event_type == "ORDER_FILLED",
+                TradeAnalyticsEvent.side == "SELL",
+                self._is_entry_order_filter(),
+            )
+        )
+        if since:
+            q = q.filter(TradeAnalyticsEvent.created_at >= since)
+        return q.order_by(TradeAnalyticsEvent.created_at.asc()).limit(limit).all()
+
+    def list_strategy_buy_exits_chronological(
+        self,
+        *,
+        since: datetime | None = None,
+        limit: int = 500,
+    ) -> list[TradeAnalyticsEvent]:
+        """戦略シグナルによる買い戻し（ショート決済）約定を古い順に返す。"""
+        q = (
+            self.db.query(TradeAnalyticsEvent)
+            .filter(
+                TradeAnalyticsEvent.event_type == "ORDER_FILLED",
+                TradeAnalyticsEvent.side == "BUY",
+                self._is_entry_order_filter(),
+            )
+        )
+        if since:
+            q = q.filter(TradeAnalyticsEvent.created_at >= since)
+        return q.order_by(TradeAnalyticsEvent.created_at.asc()).limit(limit).all()
+
+    def list_exit_events_chronological(
+        self,
+        *,
+        since: datetime | None = None,
+        limit: int = 500,
+    ) -> list[TradeAnalyticsEvent]:
+        """決済イベントを古い順に返す（ラウンドトリップ突合用）。"""
+        exit_types = (
+            "STOP_LOSS_TRIGGERED",
+            "TAKE_PROFIT_TRIGGERED",
+            "SESSION_CLOSE_TRIGGERED",
+            "STRATEGY_EXIT_TRIGGERED",
+        )
+        q = self.db.query(TradeAnalyticsEvent).filter(
+            TradeAnalyticsEvent.event_type.in_(exit_types),
+        )
+        if since:
+            q = q.filter(TradeAnalyticsEvent.created_at >= since)
+        return q.order_by(TradeAnalyticsEvent.created_at.asc()).limit(limit).all()
 
     def list_session_closes(
         self,
@@ -165,6 +306,7 @@ class TradeAnalyticsRepository(BaseRepository):
             "STOP_LOSS_TRIGGERED",
             "TAKE_PROFIT_TRIGGERED",
             "SESSION_CLOSE_TRIGGERED",
+            "STRATEGY_EXIT_TRIGGERED",
         )
         q = self.db.query(TradeAnalyticsEvent).filter(
             TradeAnalyticsEvent.event_type.in_(ledger_types),
@@ -173,26 +315,63 @@ class TradeAnalyticsRepository(BaseRepository):
             q = q.filter(TradeAnalyticsEvent.created_at >= since)
         return q.order_by(TradeAnalyticsEvent.created_at.desc()).limit(limit).all()
 
-    def latest_entry_strategy_for_symbol(
+    def latest_stop_loss_at(
         self,
         symbol: str,
         *,
         since: datetime | None = None,
-    ) -> tuple[str | None, str | None]:
-        """銘柄の直近 BUY 注文から戦略名を推定する（再起動後のフォールバック用）。"""
+    ) -> datetime | None:
+        """銘柄の直近損切イベント時刻を返す（クールダウン復元用）。"""
         q = (
-            self.db.query(TradeAnalyticsEvent)
+            self.db.query(TradeAnalyticsEvent.created_at)
             .filter(
                 TradeAnalyticsEvent.symbol == symbol,
-                TradeAnalyticsEvent.event_type == "ORDER_CREATED",
-                TradeAnalyticsEvent.side == "BUY",
-                TradeAnalyticsEvent.strategy_name.isnot(None),
+                TradeAnalyticsEvent.event_type == "STOP_LOSS_TRIGGERED",
             )
             .order_by(TradeAnalyticsEvent.created_at.desc())
         )
         if since:
             q = q.filter(TradeAnalyticsEvent.created_at >= since)
         row = q.first()
-        if row is None:
+        return row[0] if row else None
+
+    def latest_entry_strategy_for_symbol(
+        self,
+        symbol: str,
+        *,
+        since: datetime | None = None,
+        before: datetime | None = None,
+    ) -> tuple[str | None, str | None]:
+        """銘柄の直近建玉約定（ロング BUY / ショート SELL）から戦略名を推定する。"""
+        long_q = (
+            self.db.query(TradeAnalyticsEvent)
+            .filter(
+                TradeAnalyticsEvent.symbol == symbol,
+                TradeAnalyticsEvent.event_type == "ORDER_FILLED",
+                TradeAnalyticsEvent.strategy_name.isnot(None),
+                *self._is_long_entry_filter(),
+            )
+        )
+        short_q = (
+            self.db.query(TradeAnalyticsEvent)
+            .filter(
+                TradeAnalyticsEvent.symbol == symbol,
+                TradeAnalyticsEvent.event_type == "ORDER_FILLED",
+                TradeAnalyticsEvent.strategy_name.isnot(None),
+                *self._is_short_entry_filter(),
+            )
+        )
+        if since:
+            long_q = long_q.filter(TradeAnalyticsEvent.created_at >= since)
+            short_q = short_q.filter(TradeAnalyticsEvent.created_at >= since)
+        if before is not None:
+            long_q = long_q.filter(TradeAnalyticsEvent.created_at < before)
+            short_q = short_q.filter(TradeAnalyticsEvent.created_at < before)
+        candidates = [
+            *long_q.order_by(TradeAnalyticsEvent.created_at.desc()).limit(1).all(),
+            *short_q.order_by(TradeAnalyticsEvent.created_at.desc()).limit(1).all(),
+        ]
+        if not candidates:
             return None, None
+        row = max(candidates, key=lambda e: e.created_at)
         return row.strategy_name, row.strategy_type

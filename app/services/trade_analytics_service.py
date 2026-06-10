@@ -22,6 +22,24 @@ EXIT_EVENT_TYPES = (
     "TAKE_PROFIT_TRIGGERED",
     "SESSION_CLOSE_TRIGGERED",
 )
+EXIT_KIND_LABELS = {
+    "STOP_LOSS_TRIGGERED": "損切",
+    "TAKE_PROFIT_TRIGGERED": "利確",
+    "SESSION_CLOSE_TRIGGERED": "終場決済",
+    "STRATEGY_EXIT_TRIGGERED": "戦略決済",
+    "ORDER_FILLED": "戦略決済",
+}
+UNMATCHED_ENTRY_EXPLANATION = (
+    "建玉後に損切・利確・終場・戦略決済のいずれのイベントも記録されていません。"
+    "実際に決済済みなら分析ログの書き込み失敗です。"
+)
+_TRIP_EXIT_FIELD: dict[str, str] = {
+    "STOP_LOSS_TRIGGERED": "stop_loss",
+    "TAKE_PROFIT_TRIGGERED": "take_profit",
+    "SESSION_CLOSE_TRIGGERED": "session_close",
+    "ORDER_FILLED": "strategy_exit",
+    "STRATEGY_EXIT_TRIGGERED": "strategy_exit",
+}
 ORDER_EVENT_TYPES = ("ORDER_CREATED", "ORDER_FILLED", "ORDER_REJECTED")
 SIGNAL_EVENT_TYPES = ("SIGNAL_BUY", "SIGNAL_SELL", "SIGNAL_FILTERED")
 
@@ -165,6 +183,11 @@ class TradeAnalyticsService:
             created_at=created_at,
         )
         if status in ("FILLED", "PARTIAL"):
+            fill_at = created_at
+            if fill_at is not None:
+                if fill_at.tzinfo is None:
+                    fill_at = fill_at.replace(tzinfo=timezone.utc)
+                fill_at = fill_at + timedelta(milliseconds=1)
             self.record(
                 "ORDER_FILLED",
                 symbol=symbol,
@@ -177,7 +200,7 @@ class TradeAnalyticsService:
                 broker_order_id=broker_order_id,
                 idempotency_key=self.order_idempotency_key("ORDER_FILLED", broker_order_id),
                 details=details,
-                created_at=created_at,
+                created_at=fill_at,
             )
 
     def record_session_close(
@@ -203,6 +226,9 @@ class TradeAnalyticsService:
         }
         if strategy_name:
             details["entry_strategy_name"] = strategy_name
+        base_at = created_at or datetime.now(timezone.utc)
+        if base_at.tzinfo is None:
+            base_at = base_at.replace(tzinfo=timezone.utc)
         self.record(
             "SESSION_CLOSE_TRIGGERED",
             symbol=symbol,
@@ -216,7 +242,7 @@ class TradeAnalyticsService:
             message=reason,
             idempotency_key=self.session_close_idempotency_key(broker_order_id),
             details=details,
-            created_at=created_at,
+            created_at=base_at,
         )
         self.record_broker_order(
             symbol=symbol,
@@ -229,8 +255,241 @@ class TradeAnalyticsService:
             strategy_type=strategy_type,
             price=price,
             close_reason=reason,
-            created_at=created_at,
+            created_at=base_at + timedelta(milliseconds=1),
         )
+
+    def repair_exit_strategy_attribution(self, *, since: datetime | None = None) -> int:
+        """戦略名欠落の決済イベントに、直前のエントリー戦略を書き戻す。"""
+        since = since or (datetime.now(timezone.utc) - timedelta(days=30))
+        repaired = 0
+        for ev in self.repo.list_exit_events_chronological(since=since, limit=500):
+            if ev.strategy_name:
+                continue
+            looked = (
+                self.lookup_entry_strategy(ev.symbol or "", before=ev.created_at)
+                if ev.symbol
+                else None
+            )
+            name = self.resolve_exit_strategy_name(ev, fallback_lookup=looked)
+            if not name:
+                continue
+            ev.strategy_name = name
+            details = dict(ev.details or {})
+            details["entry_strategy_name"] = name
+            if looked and looked.get("strategy_type"):
+                details["strategy_type"] = looked["strategy_type"]
+                ev.strategy_type = looked["strategy_type"]
+            ev.details = details
+            repaired += 1
+        if repaired:
+            self.db.commit()
+        return repaired
+
+    @staticmethod
+    def _merge_exit_events(
+        risk_exits: list[TradeAnalyticsEvent],
+        strategy_sell_fills: list[TradeAnalyticsEvent],
+        strategy_buy_fills: list[TradeAnalyticsEvent],
+    ) -> list[TradeAnalyticsEvent]:
+        """リスク決済と戦略決済注文を統合する。"""
+        merged = list(risk_exits)
+        risk_order_ids = {
+            (ev.details or {}).get("broker_order_id")
+            for ev in risk_exits
+            if ev.details
+        }
+        risk_order_ids |= {ev.broker_order_id for ev in risk_exits if ev.broker_order_id}
+        for fill in (*strategy_sell_fills, *strategy_buy_fills):
+            if fill.broker_order_id and fill.broker_order_id in risk_order_ids:
+                continue
+            merged.append(fill)
+        merged.sort(key=lambda e: e.created_at)
+        return merged
+
+    @staticmethod
+    def _aggregate_trip_exits(
+        matched_trips: list[dict[str, Any]],
+        unmatched_entries: list[dict[str, Any]],
+    ) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, int]]]:
+        """突合結果から銘柄別・戦略別の決済内訳を作る。"""
+        from collections import defaultdict
+
+        def _empty() -> dict[str, int]:
+            return {
+                "stop_loss": 0,
+                "take_profit": 0,
+                "session_close": 0,
+                "strategy_exit": 0,
+                "matched": 0,
+                "open": 0,
+            }
+
+        by_symbol: dict[str, dict[str, int]] = defaultdict(_empty)
+        by_strategy: dict[str, dict[str, int]] = defaultdict(_empty)
+        for trip in matched_trips:
+            sym = trip.get("symbol") or ""
+            field = _TRIP_EXIT_FIELD.get(trip.get("exit_event_type") or "", "strategy_exit")
+            by_symbol[sym][field] += 1
+            by_symbol[sym]["matched"] += 1
+            strat = trip.get("entry_strategy")
+            if strat and strat not in ANALYTICS_PSEUDO_STRATEGIES:
+                by_strategy[strat][field] += 1
+        for row in unmatched_entries:
+            sym = row.get("symbol") or ""
+            by_symbol[sym]["open"] += 1
+        return dict(by_symbol), dict(by_strategy)
+
+    @staticmethod
+    def _ledger_sort_instant(ev: TradeAnalyticsEvent) -> datetime:
+        """台帳表示用。約定は注文よりわずかに後として並べる。"""
+        at = ev.created_at
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        if ev.event_type == "ORDER_FILLED":
+            return at + timedelta(milliseconds=1)
+        return at
+
+    @staticmethod
+    def close_direction(ev: TradeAnalyticsEvent) -> str | None:
+        """決済がロング側かショート側か。SELL決済=ロング、BUY決済=ショート。"""
+        side = (ev.side or "").upper()
+        if side == "SELL":
+            return "long"
+        if side == "BUY":
+            return "short"
+        if ev.event_type == "ORDER_FILLED":
+            return None
+        details = ev.details or {}
+        pos_type = str(details.get("pos_type") or "").lower()
+        if pos_type == "short":
+            return "short"
+        if pos_type == "long":
+            return "long"
+        if ev.event_type in (
+            "STOP_LOSS_TRIGGERED",
+            "TAKE_PROFIT_TRIGGERED",
+            "SESSION_CLOSE_TRIGGERED",
+            "STRATEGY_EXIT_TRIGGERED",
+        ):
+            return "long"
+        return None
+
+    @staticmethod
+    def entry_direction(ent: TradeAnalyticsEvent) -> str:
+        """建玉方向。BUY=ロング、SELL=ショート。"""
+        return "long" if (ent.side or "").upper() == "BUY" else "short"
+
+    @staticmethod
+    def _filter_exits_for_direction(
+        exit_events: list[TradeAnalyticsEvent],
+        direction: str,
+    ) -> list[TradeAnalyticsEvent]:
+        return [
+            ev for ev in exit_events
+            if TradeAnalyticsService.close_direction(ev) == direction
+        ]
+
+    @staticmethod
+    def _exit_kind_for_event(ev: TradeAnalyticsEvent) -> str:
+        if ev.event_type == "ORDER_FILLED":
+            return EXIT_KIND_LABELS["STRATEGY_EXIT_TRIGGERED"]
+        return EXIT_KIND_LABELS.get(ev.event_type, ev.event_type)
+
+    @staticmethod
+    def _direction_summary_block(
+        direction: str,
+        entry_fills: list[TradeAnalyticsEvent],
+        exit_events: list[TradeAnalyticsEvent],
+    ) -> dict[str, Any]:
+        """ロング/ショート片側の集計。"""
+        filtered_exits = TradeAnalyticsService._filter_exits_for_direction(exit_events, direction)
+        matched, unmatched = TradeAnalyticsService.match_round_trips(
+            entry_fills, filtered_exits, direction=direction,
+        )
+        sl = sum(1 for e in filtered_exits if e.event_type == "STOP_LOSS_TRIGGERED")
+        tp = sum(1 for e in filtered_exits if e.event_type == "TAKE_PROFIT_TRIGGERED")
+        session = sum(1 for e in filtered_exits if e.event_type == "SESSION_CLOSE_TRIGGERED")
+        risk = sl + tp
+        label = "ロング" if direction == "long" else "ショート"
+        return {
+            "direction": direction,
+            "label": label,
+            "entries": len(entry_fills),
+            "matched_round_trips": len(matched),
+            "open_round_trips": len(unmatched),
+            "stop_loss": sl,
+            "take_profit": tp,
+            "session_close": session,
+            "total_exits": len(filtered_exits),
+            "risk_exits": risk,
+            "win_rate_pct": round(100.0 * tp / risk, 1) if risk else None,
+            "matched_trips": matched,
+            "unmatched_entries": unmatched,
+        }
+
+    @staticmethod
+    def match_round_trips(
+        entry_fills: list[TradeAnalyticsEvent],
+        exit_events: list[TradeAnalyticsEvent],
+        *,
+        direction: str = "long",
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """建玉約定と決済を FIFO で突合する。"""
+        from collections import defaultdict
+
+        exits_by_symbol: dict[str, list[TradeAnalyticsEvent]] = defaultdict(list)
+        for ex in exit_events:
+            if ex.symbol:
+                exits_by_symbol[ex.symbol].append(ex)
+
+        used_exit_ids: set[Any] = set()
+        matched: list[dict[str, Any]] = []
+        unmatched_entries: list[dict[str, Any]] = []
+
+        for ent in entry_fills:
+            sym = ent.symbol or ""
+            pool = exits_by_symbol.get(sym, [])
+            paired: TradeAnalyticsEvent | None = None
+            for ex in pool:
+                if ex.id in used_exit_ids:
+                    continue
+                ent_at = ent.created_at
+                ex_at = ex.created_at
+                if ent_at.tzinfo is None:
+                    ent_at = ent_at.replace(tzinfo=timezone.utc)
+                if ex_at.tzinfo is None:
+                    ex_at = ex_at.replace(tzinfo=timezone.utc)
+                if ex_at >= ent_at:
+                    paired = ex
+                    used_exit_ids.add(ex.id)
+                    break
+
+            dir_label = "ロング" if direction == "long" else "ショート"
+            if paired is not None:
+                matched.append({
+                    "direction": direction,
+                    "direction_label": dir_label,
+                    "symbol": sym,
+                    "entry_at": ent.created_at.isoformat(),
+                    "exit_at": paired.created_at.isoformat(),
+                    "entry_strategy": ent.strategy_name,
+                    "exit_kind": TradeAnalyticsService._exit_kind_for_event(paired),
+                    "exit_event_type": paired.event_type,
+                    "qty": float(ent.qty) if ent.qty is not None else None,
+                })
+            else:
+                unmatched_entries.append({
+                    "direction": direction,
+                    "direction_label": dir_label,
+                    "symbol": sym,
+                    "entry_at": ent.created_at.isoformat(),
+                    "strategy_name": ent.strategy_name,
+                    "qty": float(ent.qty) if ent.qty is not None else None,
+                    "status": "exit_not_recorded",
+                    "explanation": UNMATCHED_ENTRY_EXPLANATION,
+                })
+
+        return matched, unmatched_entries
 
     def repair_missing_entry_fills(self, *, since: datetime | None = None) -> int:
         """ORDER_CREATED 済み・ORDER_FILLED 未記録のエントリー注文に約定イベントを補完する。"""
@@ -248,6 +507,9 @@ class TradeAnalyticsService:
             fill_key = self.order_idempotency_key("ORDER_FILLED", row.broker_order_id)
             if self.repo.exists_by_idempotency_key(fill_key):
                 continue
+            fill_at = row.created_at
+            if fill_at.tzinfo is None:
+                fill_at = fill_at.replace(tzinfo=timezone.utc)
             self.record(
                 "ORDER_FILLED",
                 symbol=row.symbol,
@@ -260,7 +522,7 @@ class TradeAnalyticsService:
                 broker_order_id=row.broker_order_id,
                 idempotency_key=fill_key,
                 details=row.details,
-                created_at=row.created_at,
+                created_at=fill_at + timedelta(milliseconds=1),
             )
             repaired += 1
         return repaired
@@ -295,11 +557,32 @@ class TradeAnalyticsService:
         """損切・利確時にエントリー戦略を復元する（再起動後フォールバック）。"""
         since = datetime.now(timezone.utc) - timedelta(days=max(lookback_days, 1))
         if before is not None:
-            since = min(since, before - timedelta(days=lookback_days))
-        name, stype = self.repo.latest_entry_strategy_for_symbol(symbol, since=since)
+            before_utc = before if before.tzinfo else before.replace(tzinfo=timezone.utc)
+            since = min(since, before_utc - timedelta(days=lookback_days))
+        name, stype = self.repo.latest_entry_strategy_for_symbol(
+            symbol, since=since, before=before,
+        )
         if not name:
             return None
         return {"strategy_name": name, "strategy_type": stype}
+
+    @staticmethod
+    def resolve_exit_strategy_name(
+        event: TradeAnalyticsEvent,
+        *,
+        fallback_lookup: dict[str, str | None] | None = None,
+    ) -> str | None:
+        """決済イベントのエントリー戦略名を解決する。"""
+        if event.strategy_name:
+            return event.strategy_name
+        details = event.details or {}
+        for key in ("entry_strategy_name", "strategy_name"):
+            name = details.get(key)
+            if name:
+                return str(name)
+        if fallback_lookup:
+            return fallback_lookup.get("strategy_name")
+        return None
 
     def build_tuning_summary(
         self,
@@ -309,6 +592,24 @@ class TradeAnalyticsService:
     ) -> dict[str, Any]:
         """銘柄・戦略別の集計と調整提案を返す。"""
         since, period_key, period_label = resolve_period_since(period, days=days)
+        self.repair_missing_entry_fills(since=since)
+        self.repair_exit_strategy_attribution(since=since)
+
+        long_entries = self.repo.list_long_entry_fills_chronological(since=since, limit=500)
+        short_entries = self.repo.list_short_entry_fills_chronological(since=since, limit=500)
+        risk_exits = self.repo.list_exit_events_chronological(since=since, limit=500)
+        strategy_sells = self.repo.list_strategy_sell_exits_chronological(since=since, limit=500)
+        strategy_buys = self.repo.list_strategy_buy_exits_chronological(since=since, limit=500)
+        exit_events = self._merge_exit_events(risk_exits, strategy_sells, strategy_buys)
+
+        long_block = self._direction_summary_block("long", long_entries, exit_events)
+        short_block = self._direction_summary_block("short", short_entries, exit_events)
+        matched_trips = long_block["matched_trips"] + short_block["matched_trips"]
+        unmatched_entries = long_block["unmatched_entries"] + short_block["unmatched_entries"]
+        sym_trip_exits, strat_trip_exits = self._aggregate_trip_exits(
+            matched_trips, unmatched_entries,
+        )
+
         track_types = list(EXIT_EVENT_TYPES + ORDER_EVENT_TYPES + SIGNAL_EVENT_TYPES)
 
         by_symbol: dict[str, dict[str, int]] = {}
@@ -319,7 +620,9 @@ class TradeAnalyticsService:
         entry_by_symbol = dict(self.repo.count_entry_orders(since=since, group_by="symbol"))
         entry_by_strategy = dict(self.repo.count_entry_orders(since=since, group_by="strategy"))
         fill_by_symbol = dict(self.repo.count_entry_fills(since=since, group_by="symbol"))
+        short_fill_by_symbol = dict(self.repo.count_short_entry_fills(since=since, group_by="symbol"))
         fill_by_strategy = dict(self.repo.count_entry_fills(since=since, group_by="strategy"))
+        short_fill_by_strategy = dict(self.repo.count_short_entry_fills(since=since, group_by="strategy"))
 
         by_strategy: dict[str, dict[str, int]] = {}
         for strat, etype, cnt in self.repo.count_by_strategy_and_type(track_types, since=since):
@@ -330,6 +633,31 @@ class TradeAnalyticsService:
                 continue
             by_strategy.setdefault(key, {})[etype] = cnt
 
+        # 戦略名欠落の決済をエントリー戦略へ再帰属（集計の信頼性）
+        for ev in self.repo.list_events(
+            event_type=None,
+            since=since,
+            limit=500,
+        ):
+            if ev.event_type not in (
+                "STOP_LOSS_TRIGGERED", "TAKE_PROFIT_TRIGGERED", "STRATEGY_EXIT_TRIGGERED",
+            ):
+                continue
+            if ev.strategy_name:
+                continue
+            looked = self.lookup_entry_strategy(
+                ev.symbol or "",
+                before=ev.created_at,
+            ) if ev.symbol else None
+            strat = self.resolve_exit_strategy_name(ev, fallback_lookup=looked)
+            if not strat or strat in ANALYTICS_PSEUDO_STRATEGIES:
+                continue
+            bucket = by_strategy.setdefault(strat, {})
+            bucket[ev.event_type] = bucket.get(ev.event_type, 0) + 1
+            fallback = EXIT_STRATEGY_FALLBACK_LABEL
+            if fallback in by_strategy and by_strategy[fallback].get(ev.event_type, 0) > 0:
+                by_strategy[fallback][ev.event_type] -= 1
+
         def _score_row(
             key: str,
             counts: dict[str, int],
@@ -337,24 +665,37 @@ class TradeAnalyticsService:
             kind: str,
             entries: int,
             entries_filled: int,
+            trip_exits: dict[str, int] | None = None,
         ) -> dict[str, Any]:
-            sl = counts.get("STOP_LOSS_TRIGGERED", 0)
-            tp = counts.get("TAKE_PROFIT_TRIGGERED", 0)
-            session_close = counts.get("SESSION_CLOSE_TRIGGERED", 0)
+            te = trip_exits or {}
+            sl = te.get("stop_loss", counts.get("STOP_LOSS_TRIGGERED", 0))
+            tp = te.get("take_profit", counts.get("TAKE_PROFIT_TRIGGERED", 0))
+            session_close = te.get("session_close", counts.get("SESSION_CLOSE_TRIGGERED", 0))
+            strategy_exit = te.get("strategy_exit", 0)
             risk_exits = sl + tp
-            total_exits = risk_exits + session_close
+            total_exits = sl + tp + session_close + strategy_exit
             tp_rate = round(100.0 * tp / risk_exits, 1) if risk_exits else None
+            long_ent = entries
+            if kind == "symbol":
+                short_ent = short_fill_by_symbol.get(key, 0)
+            else:
+                short_ent = short_fill_by_strategy.get(key, 0)
             row: dict[str, Any] = {
                 "stop_loss": sl,
                 "take_profit": tp,
                 "session_close": session_close,
+                "strategy_exit": strategy_exit,
                 "total_exits": total_exits,
+                "matched_round_trips": te.get("matched", 0),
+                "open_round_trips": te.get("open", 0),
                 "tp_rate_pct": tp_rate,
                 "signals": counts.get("SIGNAL_BUY", 0) + counts.get("SIGNAL_SELL", 0),
-                "entries": entries,
-                "entries_filled": entries_filled,
-                "orders": entries,
-                "orders_filled": entries_filled,
+                "entries": long_ent + short_ent,
+                "entries_filled": entries_filled + short_ent,
+                "long_entries": long_ent,
+                "short_entries": short_ent,
+                "orders": long_ent + short_ent,
+                "orders_filled": entries_filled + short_ent,
             }
             if kind == "symbol":
                 row["symbol"] = key
@@ -364,21 +705,29 @@ class TradeAnalyticsService:
                 row["recommendation"] = _strategy_recommendation(sl, tp, tp_rate)
             return row
 
+        symbol_keys = set(by_symbol.keys()) | set(sym_trip_exits.keys())
         symbol_scores = [
             _score_row(
-                symbol, counts, kind="symbol",
+                symbol, by_symbol.get(symbol, {}), kind="symbol",
                 entries=entry_by_symbol.get(symbol, 0),
                 entries_filled=fill_by_symbol.get(symbol, 0),
+                trip_exits=sym_trip_exits.get(symbol),
             )
-            for symbol, counts in sorted(by_symbol.items())
+            for symbol in sorted(symbol_keys)
         ]
+        strategy_keys = (
+            set(by_strategy.keys())
+            | set(entry_by_strategy.keys())
+            | set(strat_trip_exits.keys())
+        )
         strategy_scores = [
             _score_row(
-                strategy, counts, kind="strategy",
+                strategy, by_strategy.get(strategy, {}), kind="strategy",
                 entries=entry_by_strategy.get(strategy, 0),
                 entries_filled=fill_by_strategy.get(strategy, 0),
+                trip_exits=strat_trip_exits.get(strategy),
             )
-            for strategy, counts in sorted(by_strategy.items())
+            for strategy in sorted(strategy_keys)
         ]
 
         active_symbols = [
@@ -387,39 +736,73 @@ class TradeAnalyticsService:
         ]
         active_strategies = [
             r for r in strategy_scores
-            if r["entries"] > 0 or r["stop_loss"] > 0 or r["take_profit"] > 0
+            if r["entries"] > 0 or r["total_exits"] > 0
         ]
 
-        session_close_rows = [
-            {
+        # 終場決済とエントリーの突合（表示用戦略名）
+        session_entry_strategy: dict[str, str] = {}
+        for trip in matched_trips:
+            if trip.get("exit_event_type") == "SESSION_CLOSE_TRIGGERED" and trip.get("entry_strategy"):
+                session_entry_strategy[f"{trip['symbol']}:{trip['exit_at']}"] = trip["entry_strategy"]
+
+        session_close_rows = []
+        for ev in self.repo.list_session_closes(since=since, limit=50):
+            looked = (
+                self.lookup_entry_strategy(ev.symbol or "", before=ev.created_at)
+                if ev.symbol and not ev.strategy_name
+                else None
+            )
+            trip_key = f"{ev.symbol}:{ev.created_at.isoformat()}"
+            entry_strat = (
+                session_entry_strategy.get(trip_key)
+                or (ev.details or {}).get("entry_strategy_name")
+                or ev.strategy_name
+                or (looked or {}).get("strategy_name")
+            )
+            reason = ev.message or "auto_session_close"
+            if reason == "auto_session_close":
+                reason = "取引セッション終了前の自動決済（Bot設定）"
+            session_close_rows.append({
                 "symbol": ev.symbol,
                 "side": ev.side,
                 "qty": float(ev.qty) if ev.qty is not None else None,
-                "entry_strategy": (
-                    (ev.details or {}).get("entry_strategy_name")
-                    or ev.strategy_name
-                ),
+                "entry_strategy": entry_strat or "（記録漏れ・台帳から復元できず）",
                 "created_at": ev.created_at.isoformat(),
-                "message": ev.message,
-            }
-            for ev in self.repo.list_session_closes(since=since, limit=50)
-        ]
+                "message": reason,
+            })
 
-        ledger = [
-            _ledger_item(ev)
-            for ev in reversed(self.repo.list_trade_ledger_events(since=since, limit=80))
-        ]
+        ledger_events = self.repo.list_trade_ledger_events(since=since, limit=80)
+        ledger_events.sort(key=self._ledger_sort_instant, reverse=True)
+        ledger = [_ledger_item(ev) for ev in ledger_events]
+
+        total_long_entries = long_block["entries"]
+        total_short_entries = short_block["entries"]
+        stop_loss = long_block["stop_loss"] + short_block["stop_loss"]
+        take_profit = long_block["take_profit"] + short_block["take_profit"]
+        session_close = long_block["session_close"] + short_block["session_close"]
+        risk_exits = stop_loss + take_profit
+        win_rate_pct = round(100.0 * take_profit / risk_exits, 1) if risk_exits else None
 
         totals = {
-            "entries": sum(r["entries"] for r in symbol_scores),
-            "entries_filled": sum(r["entries_filled"] for r in symbol_scores),
-            "stop_loss": sum(r["stop_loss"] for r in symbol_scores),
-            "take_profit": sum(r["take_profit"] for r in symbol_scores),
-            "session_close": sum(r["session_close"] for r in symbol_scores),
-            "total_exits": sum(r["total_exits"] for r in symbol_scores),
-            "orders": sum(r["entries"] for r in symbol_scores),
-            "orders_filled": sum(r["entries_filled"] for r in symbol_scores),
+            "entries": total_long_entries + total_short_entries,
+            "entries_filled": total_long_entries + total_short_entries,
+            "long_entries": total_long_entries,
+            "short_entries": total_short_entries,
+            "stop_loss": stop_loss,
+            "take_profit": take_profit,
+            "session_close": session_close,
+            "total_exits": long_block["total_exits"] + short_block["total_exits"],
+            "risk_exits": risk_exits,
+            "win_rate_pct": win_rate_pct,
+            "matched_round_trips": len(matched_trips),
+            "open_round_trips": len(unmatched_entries),
+            "orders": total_long_entries + total_short_entries,
+            "orders_filled": total_long_entries + total_short_entries,
         }
+        by_direction = [
+            {k: v for k, v in long_block.items() if k not in ("matched_trips", "unmatched_entries")},
+            {k: v for k, v in short_block.items() if k not in ("matched_trips", "unmatched_entries")},
+        ]
 
         return {
             "period": period_key,
@@ -428,7 +811,10 @@ class TradeAnalyticsService:
             "since": since.isoformat(),
             "total_events": sum(sum(c.values()) for c in by_symbol.values()),
             "totals": totals,
+            "by_direction": by_direction,
             "ledger": ledger,
+            "matched_round_trips": matched_trips,
+            "unmatched_entries": unmatched_entries,
             "session_closes": session_close_rows,
             "by_symbol": sorted(
                 active_symbols,
@@ -442,28 +828,69 @@ class TradeAnalyticsService:
             ),
             "notes": [
                 f"表示期間: {period_label}（米国株は ET 4:00 区切りの取引日）。",
-                "エントリー = 新規建玉の注文。決済 = 損切 + 利確 + 終場前自動決済。",
-                "注文7件・決済3件なら、残り4件はエントリーです（上の取引台帳で確認できます）。",
-                "終場決済は戦略の失敗ではなく、引け前に残ポジションを閉じる運用ルールです。",
+                "ロング建玉=BUY / ショート建玉=SELL。決済はロング=SELL・ショート=BUY（損切/利確/終場/戦略）。",
+                "利確率 = 利確÷（損切+利確）。終場決済は勝率に含めません。",
             ],
         }
 
 
+def _ledger_position_and_action(ev: TradeAnalyticsEvent) -> tuple[str, str]:
+    """台帳用のポジション方向と建玉/決済ラベル。"""
+    side = (ev.side or "").upper()
+    et = ev.event_type
+    close_reason = (ev.details or {}).get("close_reason")
+
+    if et == "STOP_LOSS_TRIGGERED":
+        return ("ロング", "損切") if side == "SELL" else ("ショート", "損切")
+    if et == "TAKE_PROFIT_TRIGGERED":
+        return ("ロング", "利確") if side == "SELL" else ("ショート", "利確")
+    if et == "SESSION_CLOSE_TRIGGERED":
+        return ("ロング", "終場") if side == "SELL" else ("ショート", "終場")
+    if et == "STRATEGY_EXIT_TRIGGERED":
+        return ("ロング", "戦略決") if side == "SELL" else ("ショート", "戦略決")
+    if et in ("ORDER_CREATED", "ORDER_FILLED"):
+        if close_reason:
+            pos = "ロング" if side == "SELL" else "ショート"
+            reason_l = str(close_reason).lower()
+            if (
+                "session" in reason_l
+                or "終場" in str(close_reason)
+                or "終了前" in str(close_reason)
+                or "セッション終了" in str(close_reason)
+                or reason_l in {"auto_session_close", "session_close"}
+            ):
+                return (pos, "終場")
+            if "stop" in reason_l or reason_l == "stop_loss":
+                return (pos, "損切")
+            if "profit" in reason_l or reason_l == "take_profit":
+                return (pos, "利確")
+            return (pos, "リスク決")
+        if side == "BUY":
+            return ("ロング", "建")
+        if side == "SELL":
+            return ("ショート", "建")
+    return ("—", "—")
+
+
 def _ledger_item(ev: TradeAnalyticsEvent) -> dict[str, Any]:
     """取引台帳1行分の表示用 dict。"""
-    labels = {
+    kind_labels = {
         "ORDER_CREATED": "注文",
         "ORDER_FILLED": "約定",
         "STOP_LOSS_TRIGGERED": "損切",
         "TAKE_PROFIT_TRIGGERED": "利確",
-        "SESSION_CLOSE_TRIGGERED": "終場決済",
+        "SESSION_CLOSE_TRIGGERED": "終場",
+        "STRATEGY_EXIT_TRIGGERED": "戦略決",
     }
+    position_side, action = _ledger_position_and_action(ev)
     return {
         "at": ev.created_at.isoformat(),
-        "kind": labels.get(ev.event_type, ev.event_type),
+        "kind": kind_labels.get(ev.event_type, ev.event_type),
         "event_type": ev.event_type,
         "symbol": ev.symbol,
         "side": ev.side,
+        "position_side": position_side,
+        "action": action,
         "qty": float(ev.qty) if ev.qty is not None else None,
         "strategy_name": ev.strategy_name,
         "message": ev.message,

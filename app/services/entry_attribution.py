@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import threading
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
 
 _lock = threading.Lock()
 
@@ -45,16 +49,51 @@ def record_stop_loss(symbol: str, cooldown_minutes: int = _DEFAULT_COOLDOWN_MIN)
         _entry_by_symbol.pop(symbol, None)
 
 
-def is_entry_blocked(symbol: str) -> tuple[bool, str]:
-    """損切後クールダウン中なら (True, 理由) を返す。"""
-    with _lock:
-        until = _stop_loss_cooldown_until.get(symbol)
-    if until is None:
-        return False, ""
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _cooldown_remaining(until: datetime) -> tuple[bool, str]:
     now = datetime.now(timezone.utc)
+    until = _as_utc(until)
     if now >= until:
-        with _lock:
-            _stop_loss_cooldown_until.pop(symbol, None)
         return False, ""
     remaining = int((until - now).total_seconds() // 60) + 1
     return True, f"損切後クールダウン中（あと約{remaining}分）"
+
+
+def is_entry_blocked(
+    symbol: str,
+    *,
+    db: Session | None = None,
+    cooldown_minutes: int = _DEFAULT_COOLDOWN_MIN,
+) -> tuple[bool, str]:
+    """損切後クールダウン中なら (True, 理由) を返す。
+
+    メモリ上の状態に加え、DB の直近損切イベントからも復元する（再起動後も有効）。
+    """
+    with _lock:
+        until = _stop_loss_cooldown_until.get(symbol)
+    if until is not None:
+        blocked, reason = _cooldown_remaining(until)
+        if blocked:
+            return True, reason
+        with _lock:
+            _stop_loss_cooldown_until.pop(symbol, None)
+
+    if db is not None and cooldown_minutes > 0:
+        from app.repositories.trade_analytics_repository import TradeAnalyticsRepository
+
+        since = datetime.now(timezone.utc) - timedelta(minutes=cooldown_minutes + 5)
+        sl_at = TradeAnalyticsRepository(db).latest_stop_loss_at(symbol, since=since)
+        if sl_at is not None:
+            until = _as_utc(sl_at) + timedelta(minutes=cooldown_minutes)
+            blocked, reason = _cooldown_remaining(until)
+            if blocked:
+                with _lock:
+                    _stop_loss_cooldown_until[symbol] = until
+                return True, reason
+
+    return False, ""

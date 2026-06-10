@@ -3,7 +3,7 @@
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
@@ -32,6 +32,7 @@ from app.services.broker_order_helpers import (
     is_open_order_status,
     map_moomoo_status,
     pending_qty_for_symbol,
+    sync_order_with_retry,
 )
 from app.services.notification_service import NotificationEvent, NotificationService
 from app.services.order_sizing import parameters_from_order_request, resolve_order_qty_with_meta
@@ -202,7 +203,11 @@ class TradingService:
             "signal": request.signal,
         }
         self.audit.log("ORDER_CREATED", "order", broker_order_id, order_details)
-        if request.side == "BUY" and request.strategy_name:
+        if request.strategy_name and request.signal == "BUY" and request.side == "BUY" and current_qty >= 0:
+            entry_attribution.record_entry(
+                request.symbol, request.strategy_name, request.strategy_type,
+            )
+        elif request.strategy_name and request.signal == "SELL" and request.side == "SELL" and current_qty <= 0:
             entry_attribution.record_entry(
                 request.symbol, request.strategy_name, request.strategy_type,
             )
@@ -224,11 +229,81 @@ class TradingService:
         synced = self._fetch_order_response(broker_order_id)
         if synced is not None:
             if synced.status in ("FILLED", "PARTIAL"):
-                if request.side == "BUY" and request.strategy_name:
+                if request.strategy_name and request.signal == "BUY" and request.side == "BUY" and current_qty >= 0:
+                    entry_attribution.record_entry(
+                        request.symbol, request.strategy_name, request.strategy_type,
+                    )
+                elif request.strategy_name and request.signal == "SELL" and request.side == "SELL" and current_qty <= 0:
                     entry_attribution.record_entry(
                         request.symbol, request.strategy_name, request.strategy_type,
                     )
                 fill_price = float(synced.filled_price) if synced.filled_price else current_price
+                if (
+                    request.side == "SELL"
+                    and request.strategy_name
+                    and request.signal == "SELL"
+                    and current_qty > 0
+                ):
+                    entry = entry_attribution.get_entry(request.symbol) or (
+                        self.analytics.lookup_entry_strategy(request.symbol)
+                    )
+                    entry_name = entry.get("strategy_name") if entry else request.strategy_name
+                    entry_type = entry.get("strategy_type") if entry else request.strategy_type
+                    self.analytics.record(
+                        "STRATEGY_EXIT_TRIGGERED",
+                        symbol=request.symbol,
+                        strategy_name=entry_name,
+                        strategy_type=entry_type,
+                        side="SELL",
+                        qty=synced.filled_qty or resolved_qty,
+                        price=fill_price,
+                        trading_mode=self.trading_mode,
+                        broker_order_id=broker_order_id,
+                        message="Strategy signal SELL (close long)",
+                        idempotency_key=TradeAnalyticsService.order_idempotency_key(
+                            "STRATEGY_EXIT_TRIGGERED", broker_order_id,
+                        ),
+                        details={
+                            "entry_strategy_name": entry_name,
+                            "exit_channel": "strategy_signal",
+                            "broker_order_id": broker_order_id,
+                        },
+                    )
+                    entry_attribution.clear_entry(request.symbol)
+                if (
+                    request.side == "BUY"
+                    and request.strategy_name
+                    and request.signal == "BUY"
+                    and current_qty < 0
+                ):
+                    entry = entry_attribution.get_entry(request.symbol) or (
+                        self.analytics.lookup_entry_strategy(request.symbol)
+                    )
+                    entry_name = entry.get("strategy_name") if entry else request.strategy_name
+                    entry_type = entry.get("strategy_type") if entry else request.strategy_type
+                    self.analytics.record(
+                        "STRATEGY_EXIT_TRIGGERED",
+                        symbol=request.symbol,
+                        strategy_name=entry_name,
+                        strategy_type=entry_type,
+                        side="BUY",
+                        qty=synced.filled_qty or resolved_qty,
+                        price=fill_price,
+                        trading_mode=self.trading_mode,
+                        broker_order_id=broker_order_id,
+                        message="Strategy signal BUY (cover short)",
+                        idempotency_key=TradeAnalyticsService.order_idempotency_key(
+                            "STRATEGY_EXIT_TRIGGERED", broker_order_id,
+                        ),
+                        details={
+                            "entry_strategy_name": entry_name,
+                            "exit_channel": "strategy_signal",
+                            "position_side": "short",
+                            "broker_order_id": broker_order_id,
+                        },
+                    )
+                    entry_attribution.clear_entry(request.symbol)
+                fill_recorded_at = datetime.now(timezone.utc)
                 self.analytics.record(
                     "ORDER_FILLED",
                     symbol=request.symbol,
@@ -242,6 +317,7 @@ class TradingService:
                     broker_order_id=broker_order_id,
                     idempotency_key=TradeAnalyticsService.order_idempotency_key("ORDER_FILLED", broker_order_id),
                     details={"status": synced.status},
+                    created_at=fill_recorded_at,
                 )
             return synced
 
@@ -421,12 +497,15 @@ class TradingService:
                 "broker_order_id": broker_order_id,
             })
 
-            synced = self._fetch_order_response(broker_order_id)
+            synced = sync_order_with_retry(self.broker, broker_order_id)
             status = synced.status if synced else "PENDING"
             fill_price = float(synced.filled_price) if synced and synced.filled_price else None
             entry = entry_attribution.get_entry(symbol) or self.analytics.lookup_entry_strategy(symbol)
             strategy_name = entry.get("strategy_name") if entry else None
             strategy_type = entry.get("strategy_type") if entry else None
+            close_label = reason
+            if reason == "auto_session_close":
+                close_label = "取引セッション終了前の自動決済（Bot設定）"
             self.analytics.record_session_close(
                 symbol=symbol,
                 side=side,
@@ -434,7 +513,7 @@ class TradingService:
                 broker_order_id=broker_order_id,
                 status=status,
                 trading_mode=self.trading_mode,
-                reason=reason,
+                reason=close_label,
                 strategy_name=strategy_name,
                 strategy_type=strategy_type,
                 price=fill_price,
@@ -521,6 +600,52 @@ class TradingService:
         if not rows or rows[0].get("status") == "error":
             return None
         return broker_row_to_response(rows[0])
+
+    def repair_pending_close_fills(self, *, since: datetime | None = None, limit: int = 100) -> int:
+        """決済注文（終場・損切・利確）の未記録約定をブローカー照会で補完する。"""
+        since = since or (datetime.now(timezone.utc) - timedelta(days=7))
+        repaired = 0
+        rows = self.analytics.repo.list_events(
+            event_type="ORDER_CREATED",
+            since=since,
+            limit=limit,
+        )
+        for row in rows:
+            details = row.details or {}
+            if not details.get("close_reason"):
+                continue
+            if not row.broker_order_id:
+                continue
+            fill_key = TradeAnalyticsService.order_idempotency_key(
+                "ORDER_FILLED", row.broker_order_id,
+            )
+            if self.analytics.repo.exists_by_idempotency_key(fill_key):
+                continue
+            synced = self._fetch_order_response(row.broker_order_id)
+            if not synced or synced.status not in ("FILLED", "PARTIAL"):
+                continue
+            fill_price = float(synced.filled_price) if synced.filled_price else (
+                float(row.price) if row.price is not None else None
+            )
+            order_at = row.created_at
+            if order_at.tzinfo is None:
+                order_at = order_at.replace(tzinfo=timezone.utc)
+            self.analytics.record(
+                "ORDER_FILLED",
+                symbol=row.symbol,
+                strategy_name=row.strategy_name,
+                strategy_type=row.strategy_type,
+                side=row.side,
+                qty=synced.filled_qty or row.qty,
+                price=fill_price,
+                trading_mode=row.trading_mode,
+                broker_order_id=row.broker_order_id,
+                idempotency_key=fill_key,
+                details={**details, "status": synced.status},
+                created_at=order_at + timedelta(milliseconds=1),
+            )
+            repaired += 1
+        return repaired
 
     def _fetch_position_qty(self, symbol: str) -> float:
         resp = self.broker.get_positions()

@@ -1,6 +1,6 @@
 """取引分析イベントの記録・集計テスト。"""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -158,6 +158,123 @@ def test_record_session_close(db_session: Session) -> None:
     assert "SESSION_CLOSE_TRIGGERED" in types
     assert "ORDER_CREATED" in types
     assert "ORDER_FILLED" in types
+
+
+def test_match_round_trips_pairs_fifo(db_session: Session) -> None:
+    """エントリーと決済が時系列で突合されること。"""
+    now = datetime.now(timezone.utc)
+    ent = TradeAnalyticsEvent(
+        event_type="ORDER_FILLED",
+        symbol="US.NIO",
+        strategy_name="ORB",
+        side="BUY",
+        qty=Decimal("9"),
+        created_at=now,
+    )
+    ex_sl = TradeAnalyticsEvent(
+        event_type="STOP_LOSS_TRIGGERED",
+        symbol="US.NIO",
+        created_at=now + timedelta(minutes=1),
+    )
+    ex_close = TradeAnalyticsEvent(
+        event_type="SESSION_CLOSE_TRIGGERED",
+        symbol="US.NIO",
+        created_at=now + timedelta(hours=2),
+    )
+    matched, unmatched = TradeAnalyticsService.match_round_trips([ent], [ex_sl, ex_close])
+    assert len(matched) == 1
+    assert matched[0]["exit_kind"] == "損切"
+    assert len(unmatched) == 0
+
+
+def test_build_tuning_summary_includes_unmatched(db_session: Session) -> None:
+    """決済未記録エントリーが unmatched_entries に載ること。"""
+    svc = TradeAnalyticsService(db_session)
+    now = datetime.now(timezone.utc)
+    db_session.add(
+        TradeAnalyticsEvent(
+            event_type="ORDER_FILLED",
+            symbol="US.ORPHAN",
+            strategy_name="VWAP",
+            side="BUY",
+            qty=Decimal("1"),
+            created_at=now,
+        )
+    )
+    db_session.commit()
+    summary = svc.build_tuning_summary(period="30d")
+    assert summary["totals"]["open_round_trips"] >= 1
+    assert any(r["symbol"] == "US.ORPHAN" for r in summary["unmatched_entries"])
+
+
+def test_repair_pending_close_fills(db_session: Session, monkeypatch) -> None:
+    """PENDING の決済注文が後から FILLED になれば約定を補完できること。"""
+    from decimal import Decimal
+    from unittest.mock import MagicMock
+
+    from app.schemas.order import OrderResponse
+    from app.services.trading_service import TradingService
+
+    analytics = TradeAnalyticsService(db_session)
+    analytics.record_broker_order(
+        symbol="US.RIOT",
+        side="BUY",
+        qty=1,
+        broker_order_id="400258",
+        status="PENDING",
+        trading_mode="paper",
+        close_reason="auto_session_close",
+    )
+    db_session.commit()
+
+    trading = TradingService.__new__(TradingService)
+    trading.db = db_session
+    trading.analytics = analytics
+    filled = OrderResponse(
+        broker_order_id="400258",
+        symbol="US.RIOT",
+        side="BUY",
+        order_type="MARKET",
+        qty=Decimal("1"),
+        limit_price=None,
+        status="FILLED",
+        sizing_method=None,
+        order_notional_usd=None,
+        message="ok",
+        created_at=datetime.now(timezone.utc),
+        filled_price=Decimal("10.5"),
+        filled_qty=Decimal("1"),
+    )
+    monkeypatch.setattr(trading, "_fetch_order_response", lambda _id: filled)
+    assert trading.repair_pending_close_fills() == 1
+    db_session.commit()
+    types = {e.event_type for e in analytics.get_events(symbol="US.RIOT", days=7)}
+    assert "ORDER_FILLED" in types
+
+
+def test_session_close_order_ledger_action(db_session: Session) -> None:
+    """終場決済の注文行が建/決=終場になること。"""
+    from app.services.trade_analytics_service import _ledger_item
+
+    svc = TradeAnalyticsService(db_session)
+    svc.record_session_close(
+        symbol="US.RIOT",
+        side="BUY",
+        qty=1,
+        broker_order_id="400258",
+        status="PENDING",
+        trading_mode="paper",
+        reason="取引セッション終了前の自動決済（Bot設定）",
+        strategy_name="ORB",
+    )
+    db_session.commit()
+    order_ev = next(
+        e for e in svc.get_events(symbol="US.RIOT", days=7)
+        if e.event_type == "ORDER_CREATED"
+    )
+    row = _ledger_item(order_ev)
+    assert row["action"] == "終場"
+    assert row["position_side"] == "ショート"
 
 
 def test_recommendation_helpers() -> None:

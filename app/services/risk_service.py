@@ -96,9 +96,12 @@ class RiskService:
     def _resolve_entry_attribution(self, symbol: str) -> dict[str, str | None] | None:
         """損切・利確記録用にエントリー戦略を解決する。"""
         entry = entry_attribution.get_entry(symbol)
-        if entry:
+        if entry and entry.get("strategy_name"):
             return entry
-        return self.analytics.lookup_entry_strategy(symbol)
+        looked = self.analytics.lookup_entry_strategy(symbol)
+        if looked and looked.get("strategy_name"):
+            return looked
+        return entry or looked
 
     # ------------------------------------------------------------------
     # moomoo 直参照ヘルパー
@@ -345,19 +348,23 @@ class RiskService:
                         "change_pct": round(change_pct, 2), "threshold_pct": sl_pct,
                     })
                     entry = self._resolve_entry_attribution(pos.symbol)
+                    entry_name = entry.get("strategy_name") if entry else None
+                    entry_type = entry.get("strategy_type") if entry else None
                     sl_details = {
                         "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
                         "price": current_price, "change_pct": round(change_pct, 2),
                     }
-                    if entry:
-                        sl_details["strategy_name"] = entry.get("strategy_name")
-                        sl_details["strategy_type"] = entry.get("strategy_type")
+                    if entry_name:
+                        sl_details["strategy_name"] = entry_name
+                        sl_details["entry_strategy_name"] = entry_name
+                    if entry_type:
+                        sl_details["strategy_type"] = entry_type
                     self.audit.log("STOP_LOSS_TRIGGERED", "position", pos.position_id, sl_details)
                     self.analytics.record(
                         "STOP_LOSS_TRIGGERED",
                         symbol=pos.symbol,
-                        strategy_name=entry.get("strategy_name") if entry else None,
-                        strategy_type=entry.get("strategy_type") if entry else None,
+                        strategy_name=entry_name,
+                        strategy_type=entry_type,
                         side="SELL" if pos_type == "long" else "BUY",
                         qty=abs(pos.qty),
                         price=current_price,
@@ -388,19 +395,23 @@ class RiskService:
                         "change_pct": round(change_pct, 2), "threshold_pct": tp_pct,
                     })
                     entry = self._resolve_entry_attribution(pos.symbol)
+                    entry_name = entry.get("strategy_name") if entry else None
+                    entry_type = entry.get("strategy_type") if entry else None
                     tp_details = {
                         "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
                         "price": current_price, "change_pct": round(change_pct, 2),
                     }
-                    if entry:
-                        tp_details["strategy_name"] = entry.get("strategy_name")
-                        tp_details["strategy_type"] = entry.get("strategy_type")
+                    if entry_name:
+                        tp_details["strategy_name"] = entry_name
+                        tp_details["entry_strategy_name"] = entry_name
+                    if entry_type:
+                        tp_details["strategy_type"] = entry_type
                     self.audit.log("TAKE_PROFIT_TRIGGERED", "position", pos.position_id, tp_details)
                     self.analytics.record(
                         "TAKE_PROFIT_TRIGGERED",
                         symbol=pos.symbol,
-                        strategy_name=entry.get("strategy_name") if entry else None,
-                        strategy_type=entry.get("strategy_type") if entry else None,
+                        strategy_name=entry_name,
+                        strategy_type=entry_type,
                         side="SELL" if pos_type == "long" else "BUY",
                         qty=abs(pos.qty),
                         price=current_price,
@@ -633,14 +644,17 @@ class RiskService:
             )
 
         broker_order_id = result["broker_order_id"]
-        rows = self.broker.sync_order_status(broker_order_id=broker_order_id)
-        status = "PENDING"
+        from app.services.broker_order_helpers import sync_order_with_retry
+
+        synced = sync_order_with_retry(self.broker, broker_order_id)
+        status = synced.status if synced else "PENDING"
         message = "Risk management close."
-        if rows and rows[0].get("status") != "error":
-            status = map_moomoo_status(str(rows[0].get("order_status", "")))
-            message = f"Broker status: {rows[0].get('order_status', '')}"
+        if synced:
+            message = f"Broker status: {status}"
 
         entry = self._resolve_entry_attribution(pos.symbol)
+        entry_name = entry.get("strategy_name") if entry else None
+        entry_type = entry.get("strategy_type") if entry else None
         close_reason = "stop_loss" if "Stop Loss" in label else "take_profit"
         self.analytics.record_broker_order(
             symbol=pos.symbol,
@@ -649,8 +663,8 @@ class RiskService:
             broker_order_id=broker_order_id,
             status=status,
             trading_mode=self.trading_mode,
-            strategy_name=entry.get("strategy_name") if entry else None,
-            strategy_type=entry.get("strategy_type") if entry else None,
+            strategy_name=entry_name,
+            strategy_type=entry_type,
             price=current_price,
             close_reason=close_reason,
         )

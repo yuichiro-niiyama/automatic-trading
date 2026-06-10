@@ -5,9 +5,11 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.schemas.analytics import TradeAnalyticsEventResponse, TuningSummaryResponse
 from app.services.trade_analytics_service import TradeAnalyticsService, resolve_period_since
+from app.services.trading_service import TradingService
 
 router = APIRouter(prefix="/analytics")
 
@@ -58,10 +60,14 @@ def get_tuning_summary(
         Query(description="period未使用時の過去日数（後方互換）。", ge=1, le=365),
     ] = None,
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> TuningSummaryResponse:
     """チューニング集計サマリを取得する。"""
     svc = TradeAnalyticsService(db)
     since, _, _ = resolve_period_since(period, days=days or 30)
+    trading = TradingService(db, settings)
+    if trading.repair_pending_close_fills(since=since):
+        db.commit()
     if svc.repair_missing_entry_fills(since=since):
         db.commit()
     raw = svc.build_tuning_summary(period=period, days=days or 30)

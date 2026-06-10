@@ -20,7 +20,7 @@ from app.repositories.strategy_set_repository import (
 from app.repositories.watchlist_repository import WatchlistRepository
 from app.core.trading_constants import AUTO_SCHEDULE_INTERVAL_SEC, DEFAULT_CYCLE_INTERVAL_SEC, USMarketSession
 from app.factories.broker_factory import BrokerFactory
-from app.services.broker_order_helpers import filter_open_orders
+from app.services.broker_order_helpers import filter_open_orders, pending_qty_for_symbol
 from app.services.cache_service import setting_cache
 from app.services.risk_service import RiskService, RuntimeRiskSnapshot
 from app.services.signal_service import SignalService
@@ -304,6 +304,14 @@ class TradingLoop:
         Raises:
             内部例外はすべて捕捉しログ出力する（サイクルは継続）。
         """
+        try:
+            repaired = TradingService(db, self.settings).repair_pending_close_fills()
+            if repaired:
+                db.commit()
+                logger.info("Repaired %s pending close fill(s) in analytics.", repaired)
+        except Exception:
+            logger.exception("repair_pending_close_fills failed")
+
         # キャッシュ越しに別セッションへ持ち越すため、ORM オブジェクトはロード直後に
         # 現セッションから切り離す（expunge）。これにより、後続の commit による属性 expire と
         # close 後の DetachedInstanceError を防ぐ。
@@ -361,20 +369,9 @@ class TradingLoop:
 
         # moomoo から最新ポジションを直接取得（ローカルDB不使用）
         broker = BrokerFactory.create(self.settings, db_system=system_setting)
-        broker_resp = broker.get_positions()
-        positions_all: dict[str, SimpleNamespace] = {}
-        price_by_symbol: dict[str, float] = {}
-        broker_positions_rows: list[dict] | None = None
-        if broker_resp.status == "ok":
-            broker_positions_rows = broker_resp.positions
-            for bp in broker_resp.positions:
-                sym = str(bp.get("code", ""))
-                qty = float(bp.get("qty", 0) or 0)
-                if qty != 0 and sym:
-                    positions_all[sym] = SimpleNamespace(symbol=sym, qty=qty)
-                nominal_price = float(bp.get("nominal_price", 0) or 0)
-                if sym and nominal_price > 0:
-                    price_by_symbol[sym] = nominal_price
+        positions_all, price_by_symbol, broker_positions_rows = self._snapshot_positions(
+            broker.get_positions(),
+        )
         excluded_symbols = PaperPositionRepository(
             db,
             trading_mode=system_setting.trading_mode,
@@ -411,6 +408,22 @@ class TradingLoop:
             excluded_symbols=excluded_symbols,
         )
         risk_svc = RiskService(db, self.settings, broker=broker, runtime_snapshot=risk_snapshot)
+        signal_svc = SignalService(self.settings, profile=broker.profile)
+        analytics = TradeAnalyticsService(db)
+        block_auto_entry = bool(bot_setting.auto_close_before_end and self._auto_close_done)
+        cooldown_min = int(bot_setting.entry_cooldown_after_stop_loss_min or 0)
+
+        # 損切・利確をシグナル評価より先に実行（決済前の新規エントリーを防ぐ）
+        managed_symbols = [s for s in positions_all if s not in excluded_symbols]
+        if managed_symbols:
+            try:
+                risk_svc.evaluate_positions()
+            except Exception:
+                logger.exception("Risk evaluation failed")
+
+        positions_all, price_by_symbol, broker_positions_rows = self._snapshot_positions(
+            broker.get_positions(),
+        )
         open_orders_resp = broker.get_orders(history=False)
         open_order_rows = (
             filter_open_orders(open_orders_resp.orders)
@@ -428,21 +441,15 @@ class TradingLoop:
             risk_service=risk_svc,
             runtime_snapshot=trading_snapshot,
         )
-        signal_svc = SignalService(self.settings, profile=broker.profile)
-        analytics = TradeAnalyticsService(db)
-        block_auto_entry = bool(bot_setting.auto_close_before_end and self._auto_close_done)
 
         # 全銘柄×全戦略のシグナル評価リクエストを収集し、一括でローソク足取得
         eval_requests: list[dict] = []
         eval_targets: list[dict] = []
+        long_ok = bot_setting is None or bot_setting.long_enabled
+        short_ok = bot_setting is None or bot_setting.short_enabled
         for item in watchlist:
             if item.symbol in excluded_symbols:
                 continue
-            pos = positions_all.get(item.symbol)
-            has_long = pos is not None and pos.qty > 0
-            has_short = pos is not None and pos.qty < 0
-            long_ok = bot_setting is None or bot_setting.long_enabled
-            short_ok = bot_setting is None or bot_setting.short_enabled
             for st in strategies:
                 ktype = st.parameters.get("ktype", "K_5M")
                 strategy_type = st.strategy_type
@@ -456,9 +463,9 @@ class TradingLoop:
                 req.update(st.parameters)
                 eval_requests.append(req)
                 eval_targets.append({
-                    "symbol": item.symbol, "pos": pos,
-                    "has_long": has_long, "has_short": has_short,
-                    "long_ok": long_ok, "short_ok": short_ok,
+                    "symbol": item.symbol,
+                    "long_ok": long_ok,
+                    "short_ok": short_ok,
                     "order_params": dict(st.parameters),
                     "strategy_name": st.name,
                     "strategy_type": strategy_type,
@@ -511,25 +518,24 @@ class TradingLoop:
                             details={"strategy_name": result.strategy_name, "filtered": True},
                         )
                     self._execute_signal(
-                        tgt["symbol"], tgt["pos"], result, tgt["order_params"],
-                        tgt["has_long"], tgt["has_short"],
-                        tgt["long_ok"], tgt["short_ok"],
+                        tgt["symbol"],
+                        result,
+                        tgt["order_params"],
+                        tgt["long_ok"],
+                        tgt["short_ok"],
                         trading_svc,
                         paper_eth_mode,
                         block_auto_entry,
+                        positions_all=positions_all,
+                        open_order_rows=open_order_rows,
+                        db=db,
+                        cooldown_minutes=cooldown_min,
                         bot_setting=bot_setting,
                         strategy_name=tgt["strategy_name"],
                         strategy_type=tgt["strategy_type"],
                     )
                 except Exception:
                     logger.exception("Error processing signal for %s", tgt.get("symbol", "?"))
-
-        managed_positions = [s for s in positions_all if s not in excluded_symbols]
-        if managed_positions:
-            try:
-                risk_svc.evaluate_positions()
-            except Exception:
-                logger.exception("Risk evaluation failed")
 
         try:
             trading_svc.evaluate_pending_orders()
@@ -576,40 +582,47 @@ class TradingLoop:
             ))
         return result
 
+    @staticmethod
+    def _snapshot_positions(broker_resp) -> tuple[dict[str, SimpleNamespace], dict[str, float], list[dict] | None]:
+        """ブローカーポジション応答をループ用の辞書に変換する。"""
+        positions_all: dict[str, SimpleNamespace] = {}
+        price_by_symbol: dict[str, float] = {}
+        rows: list[dict] | None = None
+        if broker_resp.status == "ok":
+            rows = broker_resp.positions
+            for bp in broker_resp.positions:
+                sym = str(bp.get("code", ""))
+                qty = float(bp.get("qty", 0) or 0)
+                if qty != 0 and sym:
+                    positions_all[sym] = SimpleNamespace(symbol=sym, qty=qty)
+                nominal_price = float(bp.get("nominal_price", 0) or 0)
+                if sym and nominal_price > 0:
+                    price_by_symbol[sym] = nominal_price
+        return positions_all, price_by_symbol, rows
+
     def _execute_signal(
         self,
         symbol: str,
-        pos,
         result,
         order_params: dict,
-        has_long: bool,
-        has_short: bool,
         long_ok: bool,
         short_ok: bool,
         trading_svc,
         paper_eth_mode: bool = False,
         block_auto_entry: bool = False,
+        *,
+        positions_all: dict[str, SimpleNamespace],
+        open_order_rows: list[dict],
+        db,
+        cooldown_minutes: int = 0,
         bot_setting=None,
         strategy_name: str = "",
         strategy_type: str = "",
     ) -> None:
-        """シグナル評価結果に基づいて売買注文を実行する。
-
-        Args:
-            symbol: 対象銘柄コード。
-            pos: ポジション情報（SimpleNamespace）または None。
-            result: SignalResult（evaluate_batch の結果）。
-            order_params: 数量決定用の戦略パラメータ（qty または order_notional_usd 等）。
-            has_long: 買いポジション保有中か。
-            has_short: 空売りポジション保有中か。
-            long_ok: 信用買いが許可されているか。
-            short_ok: 信用売りが許可されているか。
-            trading_svc: TradingService インスタンス。
-            paper_eth_mode: paper かつ ETH 取引許可モードか。
-            block_auto_entry: True の場合、シグナル由来の新規注文を抑止する。
-            strategy_name: 発注元の戦略名（分析ログ用）。
-            strategy_type: 発注元の戦略種別（分析ログ用）。
-        """
+        """シグナル評価結果に基づいて売買注文を実行する。"""
+        pos = positions_all.get(symbol)
+        has_long = pos is not None and pos.qty > 0
+        has_short = pos is not None and pos.qty < 0
         order_ctx = {
             "strategy_name": strategy_name or None,
             "strategy_type": strategy_type or None,
@@ -656,8 +669,21 @@ class TradingLoop:
             logger.info("Skip auto %s due to post-auto-close guard: %s", result.signal, symbol)
             return
 
+        if result.signal == "BUY" and not has_long and not has_short:
+            pending_buy = pending_qty_for_symbol(open_order_rows, symbol, "BUY")
+            if pending_buy > 0:
+                logger.info(
+                    "Skip auto BUY: pending buy order exists for %s (qty=%s)",
+                    symbol, pending_buy,
+                )
+                return
+
         if result.signal == "BUY":
-            blocked, reason = entry_attribution.is_entry_blocked(symbol)
+            blocked, reason = entry_attribution.is_entry_blocked(
+                symbol,
+                db=db,
+                cooldown_minutes=cooldown_minutes,
+            )
             if blocked:
                 logger.info("Skip auto BUY due to stop-loss cooldown: %s (%s)", symbol, reason)
                 return
@@ -669,12 +695,31 @@ class TradingLoop:
             self._placed_minute_keys.add(key)
             return True
 
+        def _track_position(side: str, order_qty: float, resp) -> None:
+            """約定後にローカルポジションスナップショットを更新し、同一サイクル内の二重エントリーを防ぐ。"""
+            if resp.status not in {"PENDING", "PARTIAL", "FILLED"}:
+                return
+            filled = float(resp.filled_qty or order_qty or 0)
+            if filled <= 0:
+                return
+            current = positions_all.get(symbol)
+            current_qty = float(current.qty) if current is not None else 0.0
+            if side == "BUY":
+                new_qty = current_qty + filled
+            else:
+                new_qty = current_qty - filled
+            if abs(new_qty) < 1e-9:
+                positions_all.pop(symbol, None)
+            else:
+                positions_all[symbol] = SimpleNamespace(symbol=symbol, qty=new_qty)
+
         if result.signal == "BUY" and long_ok:
             if has_short:
                 cover_qty = min(qty, abs(pos.qty))
                 if not _should_place("auto_cover"):
                     return
                 resp = _order("BUY", cover_qty)
+                _track_position("BUY", cover_qty, resp)
                 logger.info(
                     "Auto %s COVER(SHORT) qty=%s status=%s: %s",
                     symbol, cover_qty, resp.status, resp.message,
@@ -683,6 +728,7 @@ class TradingLoop:
                 if not _should_place("auto_long"):
                     return
                 resp = _order("BUY", qty)
+                _track_position("BUY", qty, resp)
                 logger.info(
                     "Auto %s LONG(BUY) qty=%s status=%s: %s",
                     symbol, qty, resp.status, resp.message,
@@ -694,6 +740,7 @@ class TradingLoop:
                 if not _should_place("auto_sell"):
                     return
                 resp = _order("SELL", sell_qty)
+                _track_position("SELL", sell_qty, resp)
                 logger.info(
                     "Auto %s SELL(LONG) qty=%s status=%s: %s",
                     symbol, sell_qty, resp.status, resp.message,
@@ -702,6 +749,7 @@ class TradingLoop:
                 if not _should_place("auto_short"):
                     return
                 resp = _order("SELL", qty)
+                _track_position("SELL", qty, resp)
                 logger.info(
                     "Auto %s SHORT(SELL) qty=%s status=%s: %s",
                     symbol, qty, resp.status, resp.message,

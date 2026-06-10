@@ -1,12 +1,18 @@
 """moomoo 注文行の変換・未決済数量計算ヘルパー。"""
 
 import logging
+import time
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any
+from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
-from app.core.trading_constants import MOOMOO_ORDER_STATUS_MAP, OPEN_ORDER_STATUSES
+from app.core.trading_constants import (
+    CLOSE_ORDER_SYNC_ATTEMPTS,
+    CLOSE_ORDER_SYNC_INTERVAL_SEC,
+    MOOMOO_ORDER_STATUS_MAP,
+    OPEN_ORDER_STATUSES,
+)
 from app.schemas.order import OrderResponse
 
 logger = logging.getLogger(__name__)
@@ -154,3 +160,29 @@ def filter_open_orders(orders: list[dict]) -> list[dict]:
         if is_open_order_status(status):
             result.append(row)
     return result
+
+
+class OrderStatusSyncBroker(Protocol):
+    """注文状態照会を行うブローカー。"""
+
+    def sync_order_status(self, *, broker_order_id: str) -> list[dict]: ...
+
+
+def sync_order_with_retry(
+    broker: OrderStatusSyncBroker,
+    broker_order_id: str,
+    *,
+    attempts: int = CLOSE_ORDER_SYNC_ATTEMPTS,
+    interval_sec: float = CLOSE_ORDER_SYNC_INTERVAL_SEC,
+) -> OrderResponse | None:
+    """決済注文の状態をリトライ付きで照会する。"""
+    synced: OrderResponse | None = None
+    for attempt in range(max(attempts, 1)):
+        rows = broker.sync_order_status(broker_order_id=broker_order_id)
+        if rows and rows[0].get("status") != "error":
+            synced = broker_row_to_response(rows[0])
+            if synced.status in ("FILLED", "PARTIAL"):
+                return synced
+        if attempt < attempts - 1:
+            time.sleep(interval_sec)
+    return synced

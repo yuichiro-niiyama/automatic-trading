@@ -38,11 +38,16 @@ class SymbolTuningScore(BaseModel):
     stop_loss: int = 0
     take_profit: int = 0
     session_close: int = 0
+    strategy_exit: int = 0
     total_exits: int = 0
+    matched_round_trips: int = 0
+    open_round_trips: int = 0
     tp_rate_pct: float | None = None
     signals: int = 0
     entries: int = 0
     entries_filled: int = 0
+    long_entries: int = 0
+    short_entries: int = 0
     orders: int = 0
     orders_filled: int = 0
     recommendation: str = Field(description="keep_watch / keep_priority / consider_remove / keep")
@@ -55,14 +60,60 @@ class StrategyTuningScore(BaseModel):
     stop_loss: int = 0
     take_profit: int = 0
     session_close: int = 0
+    strategy_exit: int = 0
     total_exits: int = 0
     tp_rate_pct: float | None = None
     signals: int = 0
     entries: int = 0
     entries_filled: int = 0
+    long_entries: int = 0
+    short_entries: int = 0
     orders: int = 0
     orders_filled: int = 0
     recommendation: str = Field(description="keep_watch / keep_priority / tighten_filters / keep")
+
+
+class DirectionSummary(BaseModel):
+    """ロング/ショート別サマリ。"""
+
+    direction: str
+    label: str
+    entries: int = 0
+    matched_round_trips: int = 0
+    open_round_trips: int = 0
+    stop_loss: int = 0
+    take_profit: int = 0
+    session_close: int = 0
+    total_exits: int = 0
+    risk_exits: int = 0
+    win_rate_pct: float | None = None
+
+
+class UnmatchedEntryRow(BaseModel):
+    """決済イベントが突合できなかったエントリー。"""
+
+    direction: str = "long"
+    direction_label: str = "ロング"
+    symbol: str
+    entry_at: str
+    strategy_name: str | None = None
+    qty: float | None = None
+    status: str = "exit_not_recorded"
+    explanation: str
+
+
+class MatchedRoundTripRow(BaseModel):
+    """エントリーと決済が突合できた1サイクル。"""
+
+    direction: str = "long"
+    direction_label: str = "ロング"
+    symbol: str
+    entry_at: str
+    exit_at: str
+    entry_strategy: str | None = None
+    exit_kind: str
+    exit_event_type: str
+    qty: float | None = None
 
 
 class TuningTotals(BaseModel):
@@ -70,10 +121,19 @@ class TuningTotals(BaseModel):
 
     entries: int = 0
     entries_filled: int = 0
+    long_entries: int = 0
+    short_entries: int = 0
     stop_loss: int = 0
     take_profit: int = 0
     session_close: int = 0
     total_exits: int = 0
+    risk_exits: int = Field(default=0, description="損切+利確（利確率の分母）。")
+    win_rate_pct: float | None = Field(default=None, description="利確率（%）。損切+利確のみ。")
+    matched_round_trips: int = Field(default=0, description="エントリーと決済が突合できた回数。")
+    open_round_trips: int = Field(
+        default=0,
+        description="決済イベントが記録されていないエントリー回数（保有中とは限らない）。",
+    )
     orders: int = 0
     orders_filled: int = 0
 
@@ -97,6 +157,8 @@ class LedgerRow(BaseModel):
     event_type: str
     symbol: str | None = None
     side: str | None = None
+    position_side: str | None = None
+    action: str | None = None
     qty: float | None = None
     strategy_name: str | None = None
     message: str | None = None
@@ -111,7 +173,10 @@ class TuningSummaryResponse(BaseModel):
     since: str
     total_events: int
     totals: TuningTotals
+    by_direction: list[DirectionSummary] = Field(default_factory=list)
     ledger: list[LedgerRow]
+    matched_round_trips: list[MatchedRoundTripRow] = Field(default_factory=list)
+    unmatched_entries: list[UnmatchedEntryRow] = Field(default_factory=list)
     session_closes: list[SessionCloseRow]
     by_symbol: list[SymbolTuningScore]
     by_strategy: list[StrategyTuningScore]
