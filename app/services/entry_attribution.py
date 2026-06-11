@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING
+from typing import Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -16,7 +16,7 @@ _entry_by_symbol: dict[str, dict[str, str]] = {}
 _stop_loss_cooldown_until: dict[str, datetime] = {}
 
 
-def record_entry(symbol: str, strategy_name: str | None, strategy_type: str | None) -> None:
+def record_entry(symbol: str, strategy_name: Optional[str], strategy_type: Optional[str]) -> None:
     """約定したエントリー注文の戦略を銘柄に紐付ける。"""
     if not symbol or not strategy_name:
         return
@@ -27,7 +27,7 @@ def record_entry(symbol: str, strategy_name: str | None, strategy_type: str | No
         }
 
 
-def get_entry(symbol: str) -> dict[str, str] | None:
+def get_entry(symbol: str) -> Optional[dict[str, str]]:
     """銘柄に紐づく直近エントリー戦略を返す。"""
     with _lock:
         return _entry_by_symbol.get(symbol)
@@ -67,7 +67,7 @@ def _cooldown_remaining(until: datetime) -> tuple[bool, str]:
 def is_entry_blocked(
     symbol: str,
     *,
-    db: Session | None = None,
+    db: Optional[Session] = None,
     cooldown_minutes: int = _DEFAULT_COOLDOWN_MIN,
 ) -> tuple[bool, str]:
     """損切後クールダウン中なら (True, 理由) を返す。

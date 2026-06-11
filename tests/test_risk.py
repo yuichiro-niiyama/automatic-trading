@@ -1,5 +1,7 @@
 """RiskService のユニットテスト。"""
 
+from typing import Optional
+
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -334,7 +336,7 @@ class DummyBrokerServiceForRisk:
             history=history, orders=list(self.open_orders), message="",
         )
 
-    def place_order(self, symbol: str, side: str, order_type: str, qty: int, price: float | None = None, session: str | None = None, **kwargs: object) -> dict:
+    def place_order(self, symbol: str, side: str, order_type: str, qty: int, price: Optional[float] = None, session: Optional[str] = None, **kwargs: object) -> dict:
         self.place_order_calls.append({
             "symbol": symbol, "side": side, "order_type": order_type, "qty": qty, "price": price, "session": session,
         })
@@ -342,7 +344,14 @@ class DummyBrokerServiceForRisk:
 
     def sync_order_status(self, broker_order_id: str) -> list[dict]:
         self.sync_calls.append({"broker_order_id": broker_order_id})
-        return [{"order_status": "FILLED_ALL", "dealt_qty": 10, "dealt_avg_price": 90.0, "status": "ok"}]
+        return [{
+            "order_id": broker_order_id or "dummy-order-id",
+            "order_status": "FILLED_ALL",
+            "dealt_qty": 10,
+            "dealt_avg_price": 90.0,
+            "qty": 10,
+            "status": "ok",
+        }]
 
     def cancel_order(self, broker_order_id: str) -> dict:
         self.cancel_calls.append({"broker_order_id": broker_order_id})

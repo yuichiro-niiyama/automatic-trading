@@ -4,6 +4,8 @@
 横断的に検証する。OpenD に依存するテストはスキップされる。
 """
 
+from typing import Optional
+
 from collections.abc import Generator
 from decimal import Decimal
 
@@ -157,7 +159,7 @@ class TestNotification:
         """バックエンドの1つが失敗しても他は正常に動作する。"""
 
         class FailingBackend(ConsoleNotificationBackend):
-            def send(self, event: NotificationEvent, message: str, details: dict | None = None) -> None:
+            def send(self, event: NotificationEvent, message: str, details: Optional[dict] = None) -> None:
                 raise RuntimeError("backend failure")
 
         caplog.set_level("INFO")

@@ -1,6 +1,6 @@
 """監査ログ API エンドポイント。"""
 
-from typing import Annotated
+from typing import Optional, Annotated
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
@@ -19,7 +19,7 @@ router = APIRouter(prefix="/audit-logs")
     description="全発注・取消・決済操作の監査ログを新しい順に返します。event_type でフィルタ可能。",
 )
 def list_audit_logs(
-    event_type: Annotated[str | None, Query(description="フィルタするイベント種別。")] = None,
+    event_type: Annotated[Optional[str], Query(description="フィルタするイベント種別。")] = None,
     limit: Annotated[int, Query(description="取得上限。", ge=1, le=500)] = 100,
     db: Session = Depends(get_db),
 ) -> list[AuditLogResponse]:

@@ -2,6 +2,8 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
+from typing import Optional
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -12,11 +14,11 @@ class PaperPositionResponse(BaseModel):
     symbol: str = Field(description="銘柄コード。例: US.AAPL", examples=["US.AAPL"])
     qty: float = Field(description="保有数量（株）。正は買い、負は空売り。小数可。", examples=[10.5])
     avg_cost_price: Decimal = Field(description="平均取得単価（moomoo cost_price）。", examples=["250.00"])
-    current_price: Decimal | None = Field(default=None, description="現在値（moomoo nominal_price）。取得失敗時は null。", examples=["255.50"])
-    market_value: Decimal | None = Field(default=None, description="時価評価額（moomoo market_val を正とする）。", examples=["[MASKED_PHONE]"])
-    unrealized_pl: Decimal | None = Field(default=None, description="評価損益（moomoo unrealized_pl）。", examples=["50.00"])
-    pl_ratio: Decimal | None = Field(default=None, description="評価損益率（moomoo pl_ratio、小数表現）。", examples=["0.02"])
-    today_pl_val: Decimal | None = Field(default=None, description="本日損益（moomoo today_pl_val）。", examples=["10.00"])
+    current_price: Optional[Decimal] = Field(default=None, description="現在値（moomoo nominal_price）。取得失敗時は null。", examples=["255.50"])
+    market_value: Optional[Decimal] = Field(default=None, description="時価評価額（moomoo market_val を正とする）。", examples=["[MASKED_PHONE]"])
+    unrealized_pl: Optional[Decimal] = Field(default=None, description="評価損益（moomoo unrealized_pl）。", examples=["50.00"])
+    pl_ratio: Optional[Decimal] = Field(default=None, description="評価損益率（moomoo pl_ratio、小数表現）。", examples=["0.02"])
+    today_pl_val: Optional[Decimal] = Field(default=None, description="本日損益（moomoo today_pl_val）。", examples=["10.00"])
     pending_qty: float = Field(default=0, description="未約定の注文数量（買い注文は正、売り注文は負）。小数可。", examples=[10.5])
     auto_trade_enabled: bool = Field(
         default=True,
@@ -34,9 +36,9 @@ class PaperPositionSummaryResponse(BaseModel):
     positions: list[PaperPositionResponse] = Field(description="保有ポジション一覧（moomoo position_list_query ベース）。")
     total_market_value: Decimal = Field(description="保有ポジションの時価評価額（moomoo market_val 合計）。")
     available_cash: Decimal = Field(description="預り金（moomoo accinfo_query.available_cash）。")
-    total_assets: Decimal | None = Field(default=None, description="資産総額（moomoo accinfo_query.total_assets）。", examples=["[MASKED_PHONE]"])
-    account_market_val: Decimal | None = Field(default=None, description="口座時価評価額（moomoo accinfo_query.market_val）。", examples=["[MASKED_PHONE]"])
-    account_unrealized_pl: Decimal | None = Field(default=None, description="口座評価損益（moomoo accinfo_query.unrealized_pl）。", examples=["37.35"])
+    total_assets: Optional[Decimal] = Field(default=None, description="資産総額（moomoo accinfo_query.total_assets）。", examples=["[MASKED_PHONE]"])
+    account_market_val: Optional[Decimal] = Field(default=None, description="口座時価評価額（moomoo accinfo_query.market_val）。", examples=["[MASKED_PHONE]"])
+    account_unrealized_pl: Optional[Decimal] = Field(default=None, description="口座評価損益（moomoo accinfo_query.unrealized_pl）。", examples=["37.35"])
     message: str = Field(default="ok")
 
 
@@ -45,10 +47,10 @@ class PositionSyncItem(BaseModel):
 
     symbol: str = Field(description="銘柄コード。", examples=["US.AAPL"])
     action: str = Field(description="変更種別。added / updated / removed。", examples=["added"])
-    old_qty: float | None = Field(default=None, description="変更前の数量。新規の場合は null。", examples=[0])
+    old_qty: Optional[float] = Field(default=None, description="変更前の数量。新規の場合は null。", examples=[0])
     new_qty: float = Field(description="変更後の数量。", examples=[10.5])
-    old_cost_price: Decimal | None = Field(default=None, description="変更前の平均取得単価。", examples=["250.00"])
-    new_cost_price: Decimal | None = Field(default=None, description="変更後の平均取得単価。", examples=["255.00"])
+    old_cost_price: Optional[Decimal] = Field(default=None, description="変更前の平均取得単価。", examples=["250.00"])
+    new_cost_price: Optional[Decimal] = Field(default=None, description="変更後の平均取得単価。", examples=["255.00"])
 
 
 class PositionSyncResponse(BaseModel):
@@ -68,7 +70,7 @@ class OrderSyncItem(BaseModel):
     symbol: str = Field(description="銘柄コード。", examples=["US.AAPL"])
     side: str = Field(description="売買方向。", examples=["BUY"])
     action: str = Field(description="変更種別。created / updated / unchanged。", examples=["created"])
-    previous_status: str | None = Field(default=None, description="変更前の内部ステータス。", examples=["PENDING"])
+    previous_status: Optional[str] = Field(default=None, description="変更前の内部ステータス。", examples=["PENDING"])
     new_status: str = Field(description="変更後の内部ステータス。", examples=["FILLED"])
 
 

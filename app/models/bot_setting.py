@@ -1,3 +1,5 @@
+from typing import Optional
+
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -26,8 +28,8 @@ class BotSetting(Base):
     long_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, comment="信用買い（ロング）の有効/無効")
     short_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, comment="信用売り（ショート）の有効/無効")
     auto_start_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    auto_start_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
-    auto_end_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    auto_start_time: Mapped[Optional[str]] = mapped_column(String(5), nullable=True)
+    auto_end_time: Mapped[Optional[str]] = mapped_column(String(5), nullable=True)
     auto_close_before_end: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     auto_close_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
     base_capital: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("1000000.00"), comment="基準元本（USD）。運用資金上限。入金時に更新する。")
@@ -35,7 +37,7 @@ class BotSetting(Base):
         Integer, nullable=False, default=45, comment="損切後の同一銘柄再エントリー抑制（分）。0 で無効。",
     )
     emergency_stop_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    emergency_stop_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    emergency_stop_reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
     )

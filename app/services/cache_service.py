@@ -7,7 +7,7 @@
 import logging
 import threading
 import time
-from typing import Any
+from typing import Optional, Any
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +19,7 @@ class SettingCache:
         self._lock = threading.Lock()
         self._store: dict[str, tuple[Any, float]] = {}
 
-    def get(self, key: str, ttl: float = 10.0) -> Any | None:
+    def get(self, key: str, ttl: float = 10.0) -> Optional[Any]:
         """キャッシュから取得。TTL切れなら None を返す。
 
         Args:

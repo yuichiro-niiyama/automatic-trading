@@ -1,5 +1,7 @@
 """監査ログサービス。全操作の不変ログを記録する。"""
 
+from typing import Optional
+
 from sqlalchemy.orm import Session
 
 from app.models.audit_log import AuditLog
@@ -16,9 +18,9 @@ class AuditService:
     def log(
         self,
         event_type: str,
-        entity_type: str | None = None,
-        entity_id: str | None = None,
-        details: dict | None = None,
+        entity_type: Optional[str] = None,
+        entity_id: Optional[str] = None,
+        details: Optional[dict] = None,
     ) -> AuditLog:
         """監査ログを1件記録する。
 
@@ -39,7 +41,7 @@ class AuditService:
         )
         return self.repo.create(log_entry)
 
-    def get_logs(self, event_type: str | None = None, limit: int = 100) -> list[AuditLog]:
+    def get_logs(self, event_type: Optional[str] = None, limit: int = 100) -> list[AuditLog]:
         """監査ログを取得する。
 
         Args:

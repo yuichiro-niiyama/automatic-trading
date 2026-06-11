@@ -1,5 +1,7 @@
 """paper/live 共通の取引オーケストレーションサービス。"""
 
+from typing import Optional
+
 import logging
 import uuid
 from dataclasses import dataclass
@@ -52,17 +54,17 @@ class TradingService:
     class RuntimeTradingSnapshot:
         """同一サイクル内で共有する取引用スナップショット。"""
 
-        price_by_symbol: dict[str, float] | None = None
-        available_cash: float | None = None
-        open_order_rows: list[dict] | None = None
+        price_by_symbol: Optional[dict[str, float]] = None
+        available_cash: Optional[float] = None
+        open_order_rows: Optional[list[dict]] = None
 
     def __init__(
         self,
         db: Session,
         settings: Settings,
-        broker: BrokerGateway | None = None,
-        risk_service: RiskService | None = None,
-        runtime_snapshot: RuntimeTradingSnapshot | None = None,
+        broker: Optional[BrokerGateway] = None,
+        risk_service: Optional[RiskService] = None,
+        runtime_snapshot: Optional[RuntimeTradingSnapshot] = None,
     ) -> None:
         """
         Args:
@@ -343,8 +345,8 @@ class TradingService:
     def get_orders(
         self,
         history: bool = False,
-        start_date: date | None = None,
-        end_date: date | None = None,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
         open_only: bool = False,
     ) -> list[OrderResponse]:
         """moomoo から注文一覧を取得する。
@@ -384,8 +386,8 @@ class TradingService:
     def get_executions(
         self,
         history: bool = False,
-        start_date: date | None = None,
-        end_date: date | None = None,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
     ) -> BrokerExecutionsResponse:
         """moomoo から約定一覧を取得する。"""
         return self.broker.get_executions(
@@ -595,13 +597,13 @@ class TradingService:
             self.runtime_snapshot.open_order_rows = open_rows
         return open_rows
 
-    def _fetch_order_response(self, broker_order_id: str) -> OrderResponse | None:
+    def _fetch_order_response(self, broker_order_id: str) -> Optional[OrderResponse]:
         rows = self.broker.sync_order_status(broker_order_id=broker_order_id)
         if not rows or rows[0].get("status") == "error":
             return None
         return broker_row_to_response(rows[0])
 
-    def repair_pending_close_fills(self, *, since: datetime | None = None, limit: int = 100) -> int:
+    def repair_pending_close_fills(self, *, since: Optional[datetime] = None, limit: int = 100) -> int:
         """決済注文（終場・損切・利確）の未記録約定をブローカー照会で補完する。"""
         since = since or (datetime.now(timezone.utc) - timedelta(days=7))
         repaired = 0
@@ -657,7 +659,7 @@ class TradingService:
         return 0.0
 
     @staticmethod
-    def _safe_decimal(value: object) -> Decimal | None:
+    def _safe_decimal(value: object) -> Optional[Decimal]:
         if value is None:
             return None
         try:
@@ -748,7 +750,7 @@ class TradingService:
             message=summary_message,
         )
 
-    def _fetch_prices(self, symbol: str) -> tuple[float, float | None, float | None]:
+    def _fetch_prices(self, symbol: str) -> tuple[float, Optional[float], Optional[float]]:
         if self.runtime_snapshot and self.runtime_snapshot.price_by_symbol:
             snapshot_price = self.runtime_snapshot.price_by_symbol.get(symbol, 0.0)
             if snapshot_price > 0:
@@ -774,7 +776,7 @@ class TradingService:
         self,
         request: OrderRequest,
         current_price: float,
-    ) -> tuple[float, str | None, float | None]:
+    ) -> tuple[float, Optional[str], Optional[float]]:
         """リクエストから発注株数を決定する。"""
         bot_setting = BotSettingRepository(self.db).get_latest()
         params = parameters_from_order_request(
@@ -793,7 +795,7 @@ class TradingService:
         request: OrderRequest,
         message: str,
         *,
-        qty: float | None = None,
+        qty: Optional[float] = None,
     ) -> None:
         """拒否注文を分析ログに記録する。"""
         minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
@@ -820,8 +822,8 @@ class TradingService:
         message: str,
         *,
         qty: float = 0,
-        sizing_method: str | None = None,
-        order_notional_usd: float | None = None,
+        sizing_method: Optional[str] = None,
+        order_notional_usd: Optional[float] = None,
     ) -> OrderResponse:
         return OrderResponse(
             symbol=request.symbol,

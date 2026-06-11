@@ -1,5 +1,7 @@
 """BotService のユニットテスト。"""
 
+from typing import Optional
+
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -197,7 +199,7 @@ class MockTradingBroker:
     def get_current_prices(self, symbols: list[str]) -> dict[str, float]:
         return {s: 150.0 for s in symbols}
 
-    def get_account_information(self, *, currency: str | None = None) -> BrokerAccountResponse:
+    def get_account_information(self, *, currency: Optional[str] = None) -> BrokerAccountResponse:
         return BrokerAccountResponse(
             status="ok",
             trading_env="paper",
@@ -222,7 +224,7 @@ class MockTradingBroker:
             status="ok", trading_env="paper", market="US", history=history, orders=[], message="",
         )
 
-    def sync_order_status(self, broker_order_id: str | None = None) -> list[dict]:
+    def sync_order_status(self, broker_order_id: Optional[str] = None) -> list[dict]:
         if broker_order_id is None:
             return []
         return self.sync_responses.get(broker_order_id, [{"status": "error"}])
@@ -233,8 +235,8 @@ class MockTradingBroker:
         side: str,
         order_type: str,
         qty: int,
-        price: float | None = None,
-        session: str | None = None,
+        price: Optional[float] = None,
+        session: Optional[str] = None,
         **kwargs: object,
     ) -> dict:
         self.place_order_calls.append({
@@ -485,7 +487,7 @@ class TestCancelOrder:
             },
         ]
 
-        def _sync(broker_order_id: str | None = None) -> list[dict]:
+        def _sync(broker_order_id: Optional[str] = None) -> list[dict]:
             responses = broker.sync_responses.get(broker_order_id or "", [{"status": "error"}])
             if len(responses) > 1:
                 return [responses.pop(0)]

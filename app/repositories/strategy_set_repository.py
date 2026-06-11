@@ -1,5 +1,5 @@
 import uuid
-from typing import ClassVar
+from typing import Optional, ClassVar
 
 from sqlalchemy.orm import Session, joinedload
 
@@ -24,7 +24,7 @@ class StrategySetRepository(BaseRepository):
             .all()
         )
 
-    def get_active(self) -> StrategySet | None:
+    def get_active(self) -> Optional[StrategySet]:
         """有効なセットを取得（戦略・銘柄をEager Load）。
 
         Returns:
@@ -60,7 +60,7 @@ class StrategySetRepository(BaseRepository):
         self.update(target)
         return target
 
-    def get_detail(self, set_id: uuid.UUID) -> StrategySet | None:
+    def get_detail(self, set_id: uuid.UUID) -> Optional[StrategySet]:
         """戦略・銘柄を含むセット詳細を取得。"""
         return (
             self.db.query(StrategySet)

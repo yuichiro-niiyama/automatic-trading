@@ -2,7 +2,7 @@
 
 from abc import ABC, abstractmethod
 from datetime import date
-from typing import Any
+from typing import Optional, Any
 
 from app.schemas.broker import (
     BrokerAccountResponse,
@@ -20,7 +20,7 @@ class BrokerGateway(ABC):
     profile: TradingProfile
 
     @abstractmethod
-    def get_account_information(self, *, currency: str | None = None) -> BrokerAccountResponse:
+    def get_account_information(self, *, currency: Optional[str] = None) -> BrokerAccountResponse:
         """口座情報を取得する。currency 省略時はプロファイルの表示通貨。"""
 
     @abstractmethod
@@ -31,13 +31,13 @@ class BrokerGateway(ABC):
     def get_orders(
         self,
         history: bool = False,
-        start_date: date | None = None,
-        end_date: date | None = None,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
     ) -> BrokerOrdersResponse:
         """注文一覧を取得する。"""
 
     @abstractmethod
-    def sync_order_status(self, broker_order_id: str | None = None) -> list[dict[str, Any]]:
+    def sync_order_status(self, broker_order_id: Optional[str] = None) -> list[dict[str, Any]]:
         """注文ステータスを moomoo から同期する。"""
 
     @abstractmethod
@@ -47,8 +47,8 @@ class BrokerGateway(ABC):
         side: str,
         order_type: str,
         qty: float,
-        price: float | None = None,
-        session: str | None = None,
+        price: Optional[float] = None,
+        session: Optional[str] = None,
     ) -> dict[str, Any]:
         """注文を発行する。"""
 
@@ -64,8 +64,8 @@ class BrokerGateway(ABC):
     def get_executions(
         self,
         history: bool = False,
-        start_date: date | None = None,
-        end_date: date | None = None,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
     ) -> BrokerExecutionsResponse:
         """約定履歴を取得する。"""
 

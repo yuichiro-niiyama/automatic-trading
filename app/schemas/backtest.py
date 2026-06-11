@@ -1,5 +1,7 @@
 """バックテスト API 用のスキーマ。"""
 
+from typing import Optional
+
 from pydantic import BaseModel, Field
 
 

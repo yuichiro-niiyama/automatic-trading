@@ -1,5 +1,7 @@
 """Bot 制御サービス。モード切り替えと状態取得を担当する。"""
 
+from typing import Optional
+
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -33,7 +35,7 @@ class BotService:
         self.bot_setting_repo = BotSettingRepository(self.db)
         self.system_setting_repo = SystemSettingRepository(self.db)
         self.audit = AuditService(self.db)
-        self._trading_mode: str | None = None
+        self._trading_mode: Optional[str] = None
 
     def get_status(self) -> BotStatusResponse:
         """Bot の現在状態を集約して返す。

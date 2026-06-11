@@ -16,7 +16,7 @@ import argparse
 import os
 import sys
 from datetime import datetime, timezone
-from typing import Any
+from typing import Optional, Any
 
 sys.path.insert(0, os.getcwd())
 
@@ -193,7 +193,7 @@ def _restore_legacy_set(db, *, dry_run: bool) -> None:
         repo.update(legacy)
 
 
-def _get_or_create_config(db, spec: dict[str, Any], *, dry_run: bool) -> StrategyConfig | None:
+def _get_or_create_config(db, spec: dict[str, Any], *, dry_run: bool) -> Optional[StrategyConfig]:
     existing = (
         db.query(StrategyConfig)
         .filter(StrategyConfig.name == spec["name"])

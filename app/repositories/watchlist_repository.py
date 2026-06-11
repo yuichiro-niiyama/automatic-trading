@@ -1,4 +1,4 @@
-from typing import ClassVar
+from typing import Optional, ClassVar
 
 from sqlalchemy.orm import Session
 
@@ -18,7 +18,7 @@ class WatchlistRepository(BaseRepository):
         """全監視銘柄をシンボル順に取得する。"""
         return self.db.query(WatchlistItem).order_by(WatchlistItem.symbol).all()
 
-    def get_by_symbol(self, symbol: str) -> WatchlistItem | None:
+    def get_by_symbol(self, symbol: str) -> Optional[WatchlistItem]:
         """指定シンボルの監視銘柄を取得する。
 
         Args:

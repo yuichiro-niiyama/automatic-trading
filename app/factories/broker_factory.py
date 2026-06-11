@@ -1,5 +1,7 @@
 """BrokerGateway インスタンス生成ファクトリ。"""
 
+from typing import Optional
+
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -16,8 +18,8 @@ class BrokerFactory:
     @staticmethod
     def create(
         settings: Settings,
-        db_system: object | None = None,
-        client: MoomooClient | None = None,
+        db_system: Optional[object] = None,
+        client: Optional[MoomooClient] = None,
     ) -> BrokerGateway:
         """TradingProfile を解決して BrokerService を返す。
 

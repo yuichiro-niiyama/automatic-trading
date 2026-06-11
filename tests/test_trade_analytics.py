@@ -160,6 +160,51 @@ def test_record_session_close(db_session: Session) -> None:
     assert "ORDER_FILLED" in types
 
 
+def test_short_entry_sell_does_not_close_long(db_session: Session) -> None:
+    """ショート建玉の SELL 約定をロング決済と突合しないこと。"""
+    now = datetime.now(timezone.utc)
+    long_ent = TradeAnalyticsEvent(
+        event_type="ORDER_FILLED",
+        symbol="US.SOFI",
+        strategy_name="VWAP",
+        side="BUY",
+        qty=Decimal("3"),
+        created_at=now,
+    )
+    short_open = TradeAnalyticsEvent(
+        event_type="ORDER_FILLED",
+        symbol="US.SOFI",
+        strategy_name="ORB",
+        side="SELL",
+        qty=Decimal("3"),
+        created_at=now + timedelta(seconds=10),
+    )
+    session_close = TradeAnalyticsEvent(
+        event_type="SESSION_CLOSE_TRIGGERED",
+        symbol="US.SOFI",
+        side="BUY",
+        qty=Decimal("3"),
+        created_at=now + timedelta(hours=2),
+    )
+    all_exits = [short_open, session_close]
+    long_matched, long_unmatched = TradeAnalyticsService.match_round_trips(
+        [long_ent],
+        TradeAnalyticsService._filter_exits_for_direction(all_exits, "long"),
+        direction="long",
+    )
+    assert len(long_matched) == 0
+    assert len(long_unmatched) == 1
+
+    short_matched, short_unmatched = TradeAnalyticsService.match_round_trips(
+        [short_open],
+        TradeAnalyticsService._filter_exits_for_direction(all_exits, "short"),
+        direction="short",
+    )
+    assert len(short_matched) == 1
+    assert short_matched[0]["exit_event_type"] == "SESSION_CLOSE_TRIGGERED"
+    assert len(short_unmatched) == 0
+
+
 def test_match_round_trips_pairs_fifo(db_session: Session) -> None:
     """エントリーと決済が時系列で突合されること。"""
     now = datetime.now(timezone.utc)
@@ -174,11 +219,15 @@ def test_match_round_trips_pairs_fifo(db_session: Session) -> None:
     ex_sl = TradeAnalyticsEvent(
         event_type="STOP_LOSS_TRIGGERED",
         symbol="US.NIO",
+        side="SELL",
+        qty=Decimal("9"),
         created_at=now + timedelta(minutes=1),
     )
     ex_close = TradeAnalyticsEvent(
         event_type="SESSION_CLOSE_TRIGGERED",
         symbol="US.NIO",
+        side="SELL",
+        qty=Decimal("9"),
         created_at=now + timedelta(hours=2),
     )
     matched, unmatched = TradeAnalyticsService.match_round_trips([ent], [ex_sl, ex_close])

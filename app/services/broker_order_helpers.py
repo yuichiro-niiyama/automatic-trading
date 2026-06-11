@@ -4,7 +4,7 @@ import logging
 import time
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import Optional, Any, Protocol
 from zoneinfo import ZoneInfo
 
 from app.core.trading_constants import (
@@ -43,7 +43,7 @@ def session_label(session: str) -> str:
     return session
 
 
-def parse_moomoo_time(value: Any) -> datetime | None:
+def parse_moomoo_time(value: Any) -> Optional[datetime]:
     """moomoo の日時フィールドを ET timezone 付き datetime に変換する。
 
     SDK の create_time / updated_time は US 株では ET 基準の文字列
@@ -77,12 +77,12 @@ def parse_moomoo_time(value: Any) -> datetime | None:
         return None
 
 
-def parse_moomoo_create_time(create_time_str: str) -> datetime | None:
+def parse_moomoo_create_time(create_time_str: str) -> Optional[datetime]:
     """後方互換の create_time パーサ。"""
     return parse_moomoo_time(create_time_str)
 
 
-def broker_row_to_response(row: dict) -> OrderResponse | None:
+def broker_row_to_response(row: dict) -> Optional[OrderResponse]:
     """moomoo 注文行を OrderResponse に変換する。
 
     Args:
@@ -174,9 +174,9 @@ def sync_order_with_retry(
     *,
     attempts: int = CLOSE_ORDER_SYNC_ATTEMPTS,
     interval_sec: float = CLOSE_ORDER_SYNC_INTERVAL_SEC,
-) -> OrderResponse | None:
+) -> Optional[OrderResponse]:
     """決済注文の状態をリトライ付きで照会する。"""
-    synced: OrderResponse | None = None
+    synced: Optional[OrderResponse] = None
     for attempt in range(max(attempts, 1)):
         rows = broker.sync_order_status(broker_order_id=broker_order_id)
         if rows and rows[0].get("status") != "error":

@@ -5,6 +5,8 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from typing import Optional
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -13,19 +15,19 @@ class TradeAnalyticsEventResponse(BaseModel):
 
     id: uuid.UUID
     event_type: str = Field(description="イベント種別。", examples=["SIGNAL_BUY"])
-    symbol: str | None = Field(default=None, description="銘柄コード。", examples=["US.SOFI"])
-    strategy_name: str | None = Field(default=None, description="戦略名。")
-    strategy_type: str | None = Field(default=None, description="戦略種別。", examples=["vwap_reversion"])
-    signal: str | None = Field(default=None, description="シグナル方向。", examples=["BUY"])
-    side: str | None = Field(default=None, description="注文方向。", examples=["BUY"])
-    qty: Decimal | None = None
-    price: Decimal | None = None
-    change_pct: Decimal | None = None
-    score: Decimal | None = None
-    trading_mode: str | None = None
-    broker_order_id: str | None = None
-    message: str | None = None
-    details: dict[str, Any] | None = None
+    symbol: Optional[str] = Field(default=None, description="銘柄コード。", examples=["US.SOFI"])
+    strategy_name: Optional[str] = Field(default=None, description="戦略名。")
+    strategy_type: Optional[str] = Field(default=None, description="戦略種別。", examples=["vwap_reversion"])
+    signal: Optional[str] = Field(default=None, description="シグナル方向。", examples=["BUY"])
+    side: Optional[str] = Field(default=None, description="注文方向。", examples=["BUY"])
+    qty: Optional[Decimal] = None
+    price: Optional[Decimal] = None
+    change_pct: Optional[Decimal] = None
+    score: Optional[Decimal] = None
+    trading_mode: Optional[str] = None
+    broker_order_id: Optional[str] = None
+    message: Optional[str] = None
+    details: Optional[dict[str, Any]] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -42,7 +44,7 @@ class SymbolTuningScore(BaseModel):
     total_exits: int = 0
     matched_round_trips: int = 0
     open_round_trips: int = 0
-    tp_rate_pct: float | None = None
+    tp_rate_pct: Optional[float] = None
     signals: int = 0
     entries: int = 0
     entries_filled: int = 0
@@ -62,7 +64,7 @@ class StrategyTuningScore(BaseModel):
     session_close: int = 0
     strategy_exit: int = 0
     total_exits: int = 0
-    tp_rate_pct: float | None = None
+    tp_rate_pct: Optional[float] = None
     signals: int = 0
     entries: int = 0
     entries_filled: int = 0
@@ -86,7 +88,7 @@ class DirectionSummary(BaseModel):
     session_close: int = 0
     total_exits: int = 0
     risk_exits: int = 0
-    win_rate_pct: float | None = None
+    win_rate_pct: Optional[float] = None
 
 
 class UnmatchedEntryRow(BaseModel):
@@ -96,8 +98,8 @@ class UnmatchedEntryRow(BaseModel):
     direction_label: str = "ロング"
     symbol: str
     entry_at: str
-    strategy_name: str | None = None
-    qty: float | None = None
+    strategy_name: Optional[str] = None
+    qty: Optional[float] = None
     status: str = "exit_not_recorded"
     explanation: str
 
@@ -110,10 +112,10 @@ class MatchedRoundTripRow(BaseModel):
     symbol: str
     entry_at: str
     exit_at: str
-    entry_strategy: str | None = None
+    entry_strategy: Optional[str] = None
     exit_kind: str
     exit_event_type: str
-    qty: float | None = None
+    qty: Optional[float] = None
 
 
 class TuningTotals(BaseModel):
@@ -128,7 +130,7 @@ class TuningTotals(BaseModel):
     session_close: int = 0
     total_exits: int = 0
     risk_exits: int = Field(default=0, description="損切+利確（利確率の分母）。")
-    win_rate_pct: float | None = Field(default=None, description="利確率（%）。損切+利確のみ。")
+    win_rate_pct: Optional[float] = Field(default=None, description="利確率（%）。損切+利確のみ。")
     matched_round_trips: int = Field(default=0, description="エントリーと決済が突合できた回数。")
     open_round_trips: int = Field(
         default=0,
@@ -141,12 +143,12 @@ class TuningTotals(BaseModel):
 class SessionCloseRow(BaseModel):
     """終場決済1件。"""
 
-    symbol: str | None = None
-    side: str | None = None
-    qty: float | None = None
-    entry_strategy: str | None = None
+    symbol: Optional[str] = None
+    side: Optional[str] = None
+    qty: Optional[float] = None
+    entry_strategy: Optional[str] = None
     created_at: str
-    message: str | None = None
+    message: Optional[str] = None
 
 
 class LedgerRow(BaseModel):
@@ -155,13 +157,13 @@ class LedgerRow(BaseModel):
     at: str
     kind: str
     event_type: str
-    symbol: str | None = None
-    side: str | None = None
-    position_side: str | None = None
-    action: str | None = None
-    qty: float | None = None
-    strategy_name: str | None = None
-    message: str | None = None
+    symbol: Optional[str] = None
+    side: Optional[str] = None
+    position_side: Optional[str] = None
+    action: Optional[str] = None
+    qty: Optional[float] = None
+    strategy_name: Optional[str] = None
+    message: Optional[str] = None
 
 
 class TuningSummaryResponse(BaseModel):
@@ -169,7 +171,7 @@ class TuningSummaryResponse(BaseModel):
 
     period: str
     period_label: str
-    days: int | None = None
+    days: Optional[int] = None
     since: str
     total_events: int
     totals: TuningTotals

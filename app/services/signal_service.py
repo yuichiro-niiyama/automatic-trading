@@ -7,6 +7,7 @@ SignalService はローソク足取得・戦略ディスパッチ・共通フィ
 from __future__ import annotations
 
 import abc
+from typing import Optional
 
 from app.core.config import Settings
 from app.factories.broker_factory import BrokerFactory
@@ -99,8 +100,8 @@ class SignalService:
     def __init__(
         self,
         settings: Settings,
-        profile: "TradingProfile | None" = None,
-        registry: StrategyRegistry | None = None,
+        profile: "Optional[TradingProfile]" = None,
+        registry: Optional[StrategyRegistry] = None,
     ) -> None:
         self.settings = settings
         self._profile = profile

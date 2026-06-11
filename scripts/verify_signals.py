@@ -6,6 +6,8 @@
 - どの段階（evaluator / volume / atr / trend）で弾かれているか
 を一目でわかる表として出力する。
 """
+from typing import Optional
+
 from __future__ import annotations
 
 import os

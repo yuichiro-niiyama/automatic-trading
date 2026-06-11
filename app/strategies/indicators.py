@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Optional
 
-def compute_sma(prices: list[float], window: int) -> float | None:
+
+def compute_sma(prices: list[float], window: int) -> Optional[float]:
     """末尾 window 件の単純移動平均を計算する。
 
     Args:
@@ -18,7 +20,7 @@ def compute_sma(prices: list[float], window: int) -> float | None:
     return sum(prices[-window:]) / window
 
 
-def compute_ema(prices: list[float], window: int) -> float | None:
+def compute_ema(prices: list[float], window: int) -> Optional[float]:
     """指数移動平均（EMA）を計算する。
 
     Args:
@@ -37,7 +39,7 @@ def compute_ema(prices: list[float], window: int) -> float | None:
     return ema
 
 
-def compute_rsi(prices: list[float], window: int = 14) -> float | None:
+def compute_rsi(prices: list[float], window: int = 14) -> Optional[float]:
     """Relative Strength Index を計算する。
 
     Args:
@@ -66,7 +68,7 @@ def compute_rsi(prices: list[float], window: int = 14) -> float | None:
 
 def compute_bollinger(
     prices: list[float], window: int = 20, num_std: float = 2.0
-) -> tuple[float, float, float] | None:
+) -> Optional[tuple[float, float, float]]:
     """ボリンジャーバンドを計算する。
 
     Args:
@@ -87,7 +89,7 @@ def compute_bollinger(
 
 def compute_macd(
     prices: list[float], fast: int = 12, slow: int = 26, signal_period: int = 9
-) -> tuple[float, float, float] | None:
+) -> Optional[tuple[float, float, float]]:
     """MACDを計算する。
 
     Args:
@@ -126,7 +128,7 @@ def compute_macd(
 
 def compute_atr(
     highs: list[float], lows: list[float], closes: list[float], window: int = 14
-) -> float | None:
+) -> Optional[float]:
     """Average True Range（平均真の値幅）を計算する。
 
     Args:

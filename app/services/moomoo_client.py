@@ -3,7 +3,7 @@
 import importlib
 from contextlib import contextmanager
 from types import ModuleType
-from typing import Any
+from typing import Optional, Any
 
 
 class MoomooClient:
@@ -14,7 +14,7 @@ class MoomooClient:
     sdk パラメータはテスト時の mock 注入用。
     """
 
-    def __init__(self, host: str, port: int, sdk: ModuleType | None = None) -> None:
+    def __init__(self, host: str, port: int, sdk: Optional[ModuleType] = None) -> None:
         self._host = host
         self._port = port
         self._sdk = sdk

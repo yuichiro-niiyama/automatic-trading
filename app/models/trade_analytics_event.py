@@ -1,5 +1,7 @@
 """チューニング用の取引分析イベントモデル。"""
 
+from typing import Optional
+
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -18,20 +20,20 @@ class TradeAnalyticsEvent(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     event_type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
-    symbol: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
-    strategy_name: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
-    strategy_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    signal: Mapped[str | None] = mapped_column(String(10), nullable=True)
-    side: Mapped[str | None] = mapped_column(String(10), nullable=True)
-    qty: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
-    price: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
-    change_pct: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
-    score: Mapped[Decimal | None] = mapped_column(Numeric(5, 3), nullable=True)
-    trading_mode: Mapped[str | None] = mapped_column(String(10), nullable=True)
-    broker_order_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    idempotency_key: Mapped[str | None] = mapped_column(String(200), nullable=True, unique=True)
-    message: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    details: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    symbol: Mapped[Optional[str]] = mapped_column(String(20), nullable=True, index=True)
+    strategy_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
+    strategy_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    signal: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    side: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    qty: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 4), nullable=True)
+    price: Mapped[Optional[Decimal]] = mapped_column(Numeric(14, 4), nullable=True)
+    change_pct: Mapped[Optional[Decimal]] = mapped_column(Numeric(8, 2), nullable=True)
+    score: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 3), nullable=True)
+    trading_mode: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    broker_order_id: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(200), nullable=True, unique=True)
+    message: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    details: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

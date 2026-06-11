@@ -1,5 +1,7 @@
 """システム設定 API 用のリクエスト／レスポンススキーマ。"""
 
+from typing import Optional
+
 from pydantic import BaseModel, Field
 
 
@@ -16,11 +18,11 @@ class SystemSettingsResponse(BaseModel):
 class SystemSettingsUpdateRequest(BaseModel):
     """システム設定の更新リクエスト。全フィールド省略可。"""
 
-    trading_mode: str | None = Field(default=None, description="取引モード。paper または live。", examples=["live"], pattern="^(paper|live)$")
-    security_firm: str | None = Field(default=None, description="証券会社。", examples=["FUTUJP"])
-    market: str | None = Field(default=None, description="取引市場。", examples=["US"])
-    currency: str | None = Field(default=None, description="通貨。", examples=["JPY"])
-    allowed_order_types: str | None = Field(default=None, description="許可注文種別（カンマ区切り）。", examples=["NORMAL,MARKET"])
+    trading_mode: Optional[str] = Field(default=None, description="取引モード。paper または live。", examples=["live"], pattern="^(paper|live)$")
+    security_firm: Optional[str] = Field(default=None, description="証券会社。", examples=["FUTUJP"])
+    market: Optional[str] = Field(default=None, description="取引市場。", examples=["US"])
+    currency: Optional[str] = Field(default=None, description="通貨。", examples=["JPY"])
+    allowed_order_types: Optional[str] = Field(default=None, description="許可注文種別（カンマ区切り）。", examples=["NORMAL,MARKET"])
     confirmed: bool = Field(
         default=False,
         description="live モードへ切替時の確認。paper→live では true が必須。",

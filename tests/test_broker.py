@@ -1,3 +1,5 @@
+from typing import Optional
+
 from types import SimpleNamespace
 
 from app.core.config import Settings
@@ -177,7 +179,7 @@ class DummyTradeContext:
         refresh_cache: bool = False,
         acc_id: int = 0,
         acc_index: int = 0,
-        currency: str | None = None,
+        currency: Optional[str] = None,
     ) -> tuple[int, list[dict[str, object]]]:
         assert trd_env == "SIMULATE"
         return 0, [{"power": 100000.0, "cash": 100000.0}]
@@ -337,7 +339,7 @@ class CountingAccountTradeContext(DummyTradeContext):
         refresh_cache: bool = False,
         acc_id: int = 0,
         acc_index: int = 0,
-        currency: str | None = None,
+        currency: Optional[str] = None,
     ) -> tuple[int, list[dict[str, object]]]:
         CountingAccountTradeContext.accinfo_calls += 1
         return super().accinfo_query(
@@ -354,7 +356,7 @@ class CountingAccountSdk(DummySdk):
 
 
 class CaptureAccIdTradeContext(DummyTradeContext):
-    last_position_acc_id: int | None = None
+    last_position_acc_id: Optional[int] = None
 
     def get_acc_list(self) -> tuple[int, list[dict[str, object]]]:
         return 0, [

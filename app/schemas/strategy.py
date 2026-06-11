@@ -2,6 +2,8 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from typing import Optional
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -19,8 +21,8 @@ class StrategyConfigCreate(BaseModel):
 class StrategyConfigUpdate(BaseModel):
     """戦略設定の部分更新リクエスト。"""
 
-    name: str | None = Field(default=None, max_length=100)
-    parameters: dict[str, Any] | None = None
+    name: Optional[str] = Field(default=None, max_length=100)
+    parameters: Optional[dict[str, Any]] = None
 
 
 class StrategyConfigResponse(BaseModel):

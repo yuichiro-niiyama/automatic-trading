@@ -1,5 +1,7 @@
 """API 全体で共有する汎用スキーマ。"""
 
+from typing import Optional
+
 from pydantic import BaseModel, Field
 
 

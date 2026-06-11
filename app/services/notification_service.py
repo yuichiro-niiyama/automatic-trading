@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 """通知サービス。
 
 注文成立・損切発動・緊急停止などの重要イベントをログとコンソールに出力する。
@@ -7,7 +9,7 @@
 import logging
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Any
+from typing import Optional, Any
 
 logger = logging.getLogger("automatic-trading.notification")
 
@@ -30,7 +32,7 @@ class NotificationBackend(ABC):
     """通知バックエンドの抽象基底クラス。"""
 
     @abstractmethod
-    def send(self, event: NotificationEvent, message: str, details: dict[str, Any] | None = None) -> None:
+    def send(self, event: NotificationEvent, message: str, details: Optional[dict[str, Any]] = None) -> None:
         """通知を送信する。
 
         Args:
@@ -43,7 +45,7 @@ class NotificationBackend(ABC):
 class ConsoleNotificationBackend(NotificationBackend):
     """コンソール（logging）通知バックエンド。"""
 
-    def send(self, event: NotificationEvent, message: str, details: dict[str, Any] | None = None) -> None:
+    def send(self, event: NotificationEvent, message: str, details: Optional[dict[str, Any]] = None) -> None:
         """ログにイベントを出力する。
 
         Args:
@@ -70,7 +72,7 @@ class NotificationService:
     複数バックエンドへの一斉送信をサポートする。
     """
 
-    def __init__(self, backends: list[NotificationBackend] | None = None) -> None:
+    def __init__(self, backends: Optional[list[NotificationBackend]] = None) -> None:
         """
         Args:
             backends: 使用する通知バックエンドのリスト。省略時は ConsoleNotificationBackend のみ。
@@ -85,7 +87,7 @@ class NotificationService:
         """
         self._backends.append(backend)
 
-    def notify(self, event: NotificationEvent, message: str, details: dict[str, Any] | None = None) -> None:
+    def notify(self, event: NotificationEvent, message: str, details: Optional[dict[str, Any]] = None) -> None:
         """全バックエンドに通知を送信する。
 
         Args:

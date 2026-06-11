@@ -1,6 +1,6 @@
 """取引分析 API エンドポイント。"""
 
-from typing import Annotated, Literal
+from typing import Optional, Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
@@ -21,13 +21,10 @@ router = APIRouter(prefix="/analytics")
     description="チューニング用に蓄積したイベントを新しい順に返します。",
 )
 def list_analytics_events(
-    event_type: Annotated[str | None, Query(description="イベント種別でフィルタ。")] = None,
-    symbol: Annotated[str | None, Query(description="銘柄コードでフィルタ。", examples=["US.SOFI"])] = None,
-    strategy_name: Annotated[str | None, Query(description="戦略名でフィルタ。")] = None,
-    period: Annotated[
-        Literal["today", "7d", "30d"] | None,
-        Query(description="集計期間。today=米国取引日。"),
-    ] = None,
+    event_type: Annotated[Optional[str], Query(description="イベント種別でフィルタ。")] = None,
+    symbol: Annotated[Optional[str], Query(description="銘柄コードでフィルタ。", examples=["US.SOFI"])] = None,
+    strategy_name: Annotated[Optional[str], Query(description="戦略名でフィルタ。")] = None,
+    period: Annotated[Optional[Literal["today", "7d", "30d"]], Query(description="集計期間。today=米国取引日。")] = None,
     days: Annotated[int, Query(description="過去N日分（period未指定時）。", ge=1, le=365)] = 7,
     limit: Annotated[int, Query(description="取得上限。", ge=1, le=1000)] = 200,
     db: Session = Depends(get_db),
@@ -51,14 +48,8 @@ def list_analytics_events(
     description="銘柄・戦略別の損切/利確/シグナル集計と簡易調整提案を返します。",
 )
 def get_tuning_summary(
-    period: Annotated[
-        Literal["today", "7d", "30d"] | None,
-        Query(description="集計期間。未指定時は today（米国取引日）。"),
-    ] = "today",
-    days: Annotated[
-        int | None,
-        Query(description="period未使用時の過去日数（後方互換）。", ge=1, le=365),
-    ] = None,
+    period: Annotated[Optional[Literal["today", "7d", "30d"]], Query(description="集計期間。未指定時は today（米国取引日）。")] = "today",
+    days: Annotated[Optional[int], Query(description="period未使用時の過去日数（後方互換）。", ge=1, le=365)] = None,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> TuningSummaryResponse:

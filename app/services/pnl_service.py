@@ -1,5 +1,7 @@
 """日次損益集計サービス。実現損益＋含み損益の計算と日次サマリを担当する。"""
 
+from typing import Optional
+
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -26,7 +28,7 @@ class PnlService:
         """TradingProfile を使用して BrokerGateway を生成する。"""
         return BrokerFactory.create(self.settings, db_system=self._system_setting)
 
-    def _fetch_account_snapshot(self) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
+    def _fetch_account_snapshot(self) -> tuple[Optional[Decimal], Optional[Decimal], Optional[Decimal]]:
         """moomoo 口座情報から総資産・口座評価損益を取得する。
 
         Returns:
@@ -40,7 +42,7 @@ class PnlService:
             if account.status == "ok" and account.funds:
                 funds = account.funds[0]
                 raw = funds.get("total_assets")
-                total_assets: Decimal | None = None
+                total_assets: Optional[Decimal] = None
                 if raw is not None:
                     try:
                         total_assets = Decimal(str(raw))
@@ -292,8 +294,8 @@ class PnlService:
 
     def _collect_closed_trades_from_broker_orders(
         self,
-        start_date: date | None = None,
-        end_date: date | None = None,
+        start_date: Optional[date] = None,
+        end_date: Optional[date] = None,
     ) -> list[dict[str, object]]:
         """moomoo 正式注文履歴からクローズ取引を再構築する。
 
@@ -419,7 +421,7 @@ class PnlService:
             pl += (Decimal(str(nominal)) - cost) * qty
         return pl
 
-    def _compute_today_total_from_positions(self) -> tuple[Decimal | None, Decimal | None]:
+    def _compute_today_total_from_positions(self) -> tuple[Optional[Decimal], Optional[Decimal]]:
         """ポジション一覧から moomoo 日次損益合計と評価損益合計を返す。
 
         Returns:
@@ -454,7 +456,7 @@ class PnlService:
 
         return (today_total if has_today else None, unrealized_total if has_unrealized else None)
 
-    def _compute_today_pl_breakdown_from_positions(self) -> tuple[Decimal, Decimal, Decimal] | None:
+    def _compute_today_pl_breakdown_from_positions(self) -> Optional[tuple[Decimal, Decimal, Decimal]]:
         """moomoo positions の today_pl_val を qty 別に集計して返す。
 
         moomoo の `position_list_query` は当日関わったすべての銘柄を返す。
@@ -497,7 +499,7 @@ class PnlService:
         return today_total, holdings_today, closed_today
 
     @classmethod
-    def _parse_broker_et_time_to_utc(cls, value: str) -> datetime | None:
+    def _parse_broker_et_time_to_utc(cls, value: str) -> Optional[datetime]:
         """moomoo の ET 文字列時刻を UTC datetime に変換する。"""
         if not value:
             return None

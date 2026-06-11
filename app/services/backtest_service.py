@@ -1,5 +1,7 @@
 """バックテストサービス。過去データに対する戦略のシミュレーション実行とパフォーマンス評価。"""
 
+from typing import Optional
+
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -86,8 +88,8 @@ class BacktestService:
         self,
         symbol: str,
         strategy_type: str = "sma_crossover",
-        short_windows: list[int] | None = None,
-        long_windows: list[int] | None = None,
+        short_windows: Optional[list[int]] = None,
+        long_windows: Optional[list[int]] = None,
         ktype: str = "K_DAY",
     ) -> BacktestCompareResult:
         """複数のパラメータ組み合わせでバックテストを実行し比較する。

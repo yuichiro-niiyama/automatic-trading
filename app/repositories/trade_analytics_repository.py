@@ -1,7 +1,7 @@
 """TradeAnalyticsEvent のデータアクセス。"""
 
 from datetime import datetime
-from typing import ClassVar
+from typing import Optional, ClassVar
 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
@@ -30,10 +30,10 @@ class TradeAnalyticsRepository(BaseRepository):
     def list_events(
         self,
         *,
-        event_type: str | None = None,
-        symbol: str | None = None,
-        strategy_name: str | None = None,
-        since: datetime | None = None,
+        event_type: Optional[str] = None,
+        symbol: Optional[str] = None,
+        strategy_name: Optional[str] = None,
+        since: Optional[datetime] = None,
         limit: int = 200,
     ) -> list[TradeAnalyticsEvent]:
         """条件付きでイベントを新しい順に取得する。"""
@@ -51,8 +51,8 @@ class TradeAnalyticsRepository(BaseRepository):
     def count_by_symbol_and_type(
         self,
         event_types: list[str],
-        since: datetime | None = None,
-    ) -> list[tuple[str | None, str, int]]:
+        since: Optional[datetime] = None,
+    ) -> list[tuple[Optional[str], str, int]]:
         """銘柄×イベント種別の件数を集計する。"""
         q = (
             self.db.query(
@@ -70,8 +70,8 @@ class TradeAnalyticsRepository(BaseRepository):
     def count_by_strategy_and_type(
         self,
         event_types: list[str],
-        since: datetime | None = None,
-    ) -> list[tuple[str | None, str, int]]:
+        since: Optional[datetime] = None,
+    ) -> list[tuple[Optional[str], str, int]]:
         """戦略名×イベント種別の件数を集計する。"""
         q = (
             self.db.query(
@@ -113,9 +113,9 @@ class TradeAnalyticsRepository(BaseRepository):
     def count_entry_orders(
         self,
         *,
-        since: datetime | None = None,
+        since: Optional[datetime] = None,
         group_by: str = "symbol",
-    ) -> list[tuple[str | None, int]]:
+    ) -> list[tuple[Optional[str], int]]:
         """エントリー注文（ORDER_CREATED、決済注文除く）の件数を集計する。"""
         column = (
             TradeAnalyticsEvent.symbol if group_by == "symbol" else TradeAnalyticsEvent.strategy_name
@@ -135,9 +135,9 @@ class TradeAnalyticsRepository(BaseRepository):
     def count_entry_fills(
         self,
         *,
-        since: datetime | None = None,
+        since: Optional[datetime] = None,
         group_by: str = "symbol",
-    ) -> list[tuple[str | None, int]]:
+    ) -> list[tuple[Optional[str], int]]:
         """エントリー約定（ORDER_FILLED、決済注文除く）の件数を集計する。"""
         column = (
             TradeAnalyticsEvent.symbol if group_by == "symbol" else TradeAnalyticsEvent.strategy_name
@@ -157,7 +157,7 @@ class TradeAnalyticsRepository(BaseRepository):
     def list_long_entry_fills_chronological(
         self,
         *,
-        since: datetime | None = None,
+        since: Optional[datetime] = None,
         limit: int = 500,
     ) -> list[TradeAnalyticsEvent]:
         """ロング建玉（BUY 約定）を古い順に返す。"""
@@ -175,7 +175,7 @@ class TradeAnalyticsRepository(BaseRepository):
     def list_short_entry_fills_chronological(
         self,
         *,
-        since: datetime | None = None,
+        since: Optional[datetime] = None,
         limit: int = 500,
     ) -> list[TradeAnalyticsEvent]:
         """ショート建玉（SELL 約定）を古い順に返す。"""
@@ -193,7 +193,7 @@ class TradeAnalyticsRepository(BaseRepository):
     def list_entry_fills_chronological(
         self,
         *,
-        since: datetime | None = None,
+        since: Optional[datetime] = None,
         limit: int = 500,
     ) -> list[TradeAnalyticsEvent]:
         """後方互換: ロング建玉約定のみ。"""
@@ -202,9 +202,9 @@ class TradeAnalyticsRepository(BaseRepository):
     def count_short_entry_fills(
         self,
         *,
-        since: datetime | None = None,
+        since: Optional[datetime] = None,
         group_by: str = "symbol",
-    ) -> list[tuple[str | None, int]]:
+    ) -> list[tuple[Optional[str], int]]:
         """ショート建玉約定件数。"""
         column = (
             TradeAnalyticsEvent.symbol if group_by == "symbol" else TradeAnalyticsEvent.strategy_name
@@ -221,48 +221,36 @@ class TradeAnalyticsRepository(BaseRepository):
             q = q.filter(TradeAnalyticsEvent.created_at >= since)
         return [(row[0], row[1]) for row in q.all()]
 
-    def list_strategy_sell_exits_chronological(
+    def has_recent_entry_fill(
         self,
+        symbol: str,
+        side: str,
         *,
-        since: datetime | None = None,
-        limit: int = 500,
-    ) -> list[TradeAnalyticsEvent]:
-        """戦略シグナルによる売り約定（決済注文除く）を古い順に返す。"""
-        q = (
-            self.db.query(TradeAnalyticsEvent)
-            .filter(
-                TradeAnalyticsEvent.event_type == "ORDER_FILLED",
-                TradeAnalyticsEvent.side == "SELL",
-                self._is_entry_order_filter(),
-            )
-        )
-        if since:
-            q = q.filter(TradeAnalyticsEvent.created_at >= since)
-        return q.order_by(TradeAnalyticsEvent.created_at.asc()).limit(limit).all()
+        within_seconds: int = 120,
+    ) -> bool:
+        """直近の建玉約定があるか（二重エントリー防止用）。"""
+        from datetime import datetime, timedelta, timezone
 
-    def list_strategy_buy_exits_chronological(
-        self,
-        *,
-        since: datetime | None = None,
-        limit: int = 500,
-    ) -> list[TradeAnalyticsEvent]:
-        """戦略シグナルによる買い戻し（ショート決済）約定を古い順に返す。"""
-        q = (
-            self.db.query(TradeAnalyticsEvent)
-            .filter(
-                TradeAnalyticsEvent.event_type == "ORDER_FILLED",
-                TradeAnalyticsEvent.side == "BUY",
-                self._is_entry_order_filter(),
-            )
+        since = datetime.now(timezone.utc) - timedelta(seconds=max(within_seconds, 1))
+        filters = (
+            TradeAnalyticsEvent.symbol == symbol,
+            TradeAnalyticsEvent.event_type == "ORDER_FILLED",
+            TradeAnalyticsEvent.side == side.upper(),
+            TradeAnalyticsEvent.created_at >= since,
+            *self._is_entry_order_filter(),
         )
-        if since:
-            q = q.filter(TradeAnalyticsEvent.created_at >= since)
-        return q.order_by(TradeAnalyticsEvent.created_at.asc()).limit(limit).all()
+        return (
+            self.db.query(TradeAnalyticsEvent.id)
+            .filter(*filters)
+            .limit(1)
+            .first()
+            is not None
+        )
 
     def list_exit_events_chronological(
         self,
         *,
-        since: datetime | None = None,
+        since: Optional[datetime] = None,
         limit: int = 500,
     ) -> list[TradeAnalyticsEvent]:
         """決済イベントを古い順に返す（ラウンドトリップ突合用）。"""
@@ -282,7 +270,7 @@ class TradeAnalyticsRepository(BaseRepository):
     def list_session_closes(
         self,
         *,
-        since: datetime | None = None,
+        since: Optional[datetime] = None,
         limit: int = 50,
     ) -> list[TradeAnalyticsEvent]:
         """終場決済イベントを新しい順に返す。"""
@@ -296,7 +284,7 @@ class TradeAnalyticsRepository(BaseRepository):
     def list_trade_ledger_events(
         self,
         *,
-        since: datetime | None = None,
+        since: Optional[datetime] = None,
         limit: int = 100,
     ) -> list[TradeAnalyticsEvent]:
         """取引台帳用（注文・決済のみ）を新しい順に返す。"""
@@ -319,8 +307,8 @@ class TradeAnalyticsRepository(BaseRepository):
         self,
         symbol: str,
         *,
-        since: datetime | None = None,
-    ) -> datetime | None:
+        since: Optional[datetime] = None,
+    ) -> Optional[datetime]:
         """銘柄の直近損切イベント時刻を返す（クールダウン復元用）。"""
         q = (
             self.db.query(TradeAnalyticsEvent.created_at)
@@ -339,9 +327,9 @@ class TradeAnalyticsRepository(BaseRepository):
         self,
         symbol: str,
         *,
-        since: datetime | None = None,
-        before: datetime | None = None,
-    ) -> tuple[str | None, str | None]:
+        since: Optional[datetime] = None,
+        before: Optional[datetime] = None,
+    ) -> tuple[Optional[str], Optional[str]]:
         """銘柄の直近建玉約定（ロング BUY / ショート SELL）から戦略名を推定する。"""
         long_q = (
             self.db.query(TradeAnalyticsEvent)

@@ -1,5 +1,7 @@
 """シグナル評価・注文・リスク管理を継続実行するバックグラウンド取引ループ。"""
 
+from typing import Optional
+
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
@@ -46,7 +48,7 @@ class TradingLoop:
     スケジューラーはアプリ起動時に独立起動し、取引ループとは別ライフサイクルで動作する。
     """
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(self, settings: Optional[Settings] = None) -> None:
         """
         Args:
             settings: アプリケーション設定。省略時は get_settings() から取得。
@@ -55,8 +57,8 @@ class TradingLoop:
         self._stop_event = asyncio.Event()
         self._scheduler_stop_event = asyncio.Event()
         self._running = False
-        self._task: asyncio.Task | None = None
-        self._scheduler_task: asyncio.Task | None = None
+        self._task: asyncio.Optional[Task] = None
+        self._scheduler_task: asyncio.Optional[Task] = None
         self._auto_close_done = False
         self._placed_minute_keys: set[str] = set()
         self._placed_minute_bucket = ""
@@ -377,7 +379,7 @@ class TradingLoop:
             trading_mode=system_setting.trading_mode,
         ).get_auto_trade_disabled_symbols()
 
-        available_cash: float | None = None
+        available_cash: Optional[float] = None
         total_assets_decimal = None
         account = broker.get_account_information(currency="USD")
         if account.status == "ok" and account.funds:
@@ -583,11 +585,11 @@ class TradingLoop:
         return result
 
     @staticmethod
-    def _snapshot_positions(broker_resp) -> tuple[dict[str, SimpleNamespace], dict[str, float], list[dict] | None]:
+    def _snapshot_positions(broker_resp) -> tuple[dict[str, SimpleNamespace], dict[str, float], Optional[list[dict]]]:
         """ブローカーポジション応答をループ用の辞書に変換する。"""
         positions_all: dict[str, SimpleNamespace] = {}
         price_by_symbol: dict[str, float] = {}
-        rows: list[dict] | None = None
+        rows: Optional[list[dict]] = None
         if broker_resp.status == "ok":
             rows = broker_resp.positions
             for bp in broker_resp.positions:
@@ -676,6 +678,23 @@ class TradingLoop:
                     "Skip auto BUY: pending buy order exists for %s (qty=%s)",
                     symbol, pending_buy,
                 )
+                return
+
+        if result.signal == "SELL" and short_ok and not has_long and not has_short:
+            pending_sell = pending_qty_for_symbol(open_order_rows, symbol, "SELL")
+            if pending_sell > 0:
+                logger.info(
+                    "Skip auto SHORT: pending sell order exists for %s (qty=%s)",
+                    symbol, pending_sell,
+                )
+                return
+            if trading_svc.analytics.repo.has_recent_entry_fill(symbol, "SELL", within_seconds=120):
+                logger.info("Skip auto SHORT: recent short entry fill exists for %s", symbol)
+                return
+
+        if result.signal == "BUY" and not has_long and not has_short:
+            if trading_svc.analytics.repo.has_recent_entry_fill(symbol, "BUY", within_seconds=120):
+                logger.info("Skip auto LONG: recent long entry fill exists for %s", symbol)
                 return
 
         if result.signal == "BUY":

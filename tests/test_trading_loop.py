@@ -6,7 +6,10 @@ StrategyConfig は JSONB カラムを含むため SQLite ではテーブル作�
 そのため strategy 不在時のスキップはテスト対象外とする。
 """
 
+from typing import Optional
+
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine
@@ -62,7 +65,7 @@ def _seed_bot_settings(db: Session, **kwargs: object) -> BotSetting:
     return bs
 
 
-def _seed_watchlist(db: Session, symbols: list[str] | None = None) -> None:
+def _seed_watchlist(db: Session, symbols: Optional[list[str]] = None) -> None:
     for sym in (symbols or ["US.AAPL"]):
         db.add(WatchlistItem(symbol=sym, name=sym, market="US"))
     db.commit()
@@ -151,51 +154,122 @@ class _DummyResult:
 
 
 class _DummyTradingService:
-    def __init__(self) -> None:
+    def __init__(self, *, repo=None) -> None:
         self.calls = 0
+        self.analytics = type("Analytics", (), {"repo": repo})()
 
     def place_order(self, _request) -> object:
         self.calls += 1
-        return type("Resp", (), {"status": "PENDING", "message": "ok"})()
+        return type(
+            "Resp",
+            (),
+            {"status": "FILLED", "filled_qty": _request.qty, "message": "ok"},
+        )()
+
+
+def _signal_kwargs(
+    db_session: Session,
+    *,
+    symbol: str = "US.AAPL",
+    positions: Optional[dict] = None,
+) -> dict:
+    return {
+        "symbol": symbol,
+        "positions_all": positions or {},
+        "open_order_rows": [],
+        "db": db_session,
+        "cooldown_minutes": 0,
+    }
 
 
 class TestTradingLoopBuyBlock:
     """終了前自動決済後の買い注文抑止テスト。"""
 
-    def test_execute_signal_blocks_buy_when_guard_enabled(self, settings: Settings) -> None:
-        """block_auto_buy=True の場合、BUY シグナルでは発注しない。"""
+    def test_execute_signal_blocks_buy_when_guard_enabled(
+        self, db_session: Session, settings: Settings,
+    ) -> None:
+        """block_auto_entry=True の場合、BUY シグナルでは発注しない。"""
         svc = _DummyTradingService()
         loop = TradingLoop(settings)
         loop._execute_signal(
-            symbol="US.AAPL",
-            pos=None,
             result=_DummyResult("BUY"),
             order_params={"qty": 10},
-            has_long=False,
-            has_short=False,
             long_ok=True,
             short_ok=True,
             trading_svc=svc,
             paper_eth_mode=False,
             block_auto_entry=True,
+            strategy_name="ORB",
+            strategy_type="orb",
+            **_signal_kwargs(db_session),
         )
         assert svc.calls == 0
 
-    def test_execute_signal_blocks_sell_when_guard_enabled(self, settings: Settings) -> None:
+    def test_execute_signal_blocks_sell_when_guard_enabled(
+        self, db_session: Session, settings: Settings,
+    ) -> None:
         """block_auto_entry=True の場合、SELL シグナルでも発注しない。"""
         svc = _DummyTradingService()
         loop = TradingLoop(settings)
         loop._execute_signal(
-            symbol="US.AMD",
-            pos=None,
             result=_DummyResult("SELL"),
             order_params={"qty": 10},
-            has_long=False,
-            has_short=False,
             long_ok=True,
             short_ok=True,
             trading_svc=svc,
             paper_eth_mode=False,
             block_auto_entry=True,
+            strategy_name="ORB",
+            strategy_type="orb",
+            **_signal_kwargs(db_session, symbol="US.AMD"),
+        )
+        assert svc.calls == 0
+
+
+class TestTradingLoopEntryGuards:
+    """二重エントリー・既存ポジション決済のトレーダーシナリオ。"""
+
+    def test_sell_closes_long_when_holding_long(
+        self, db_session: Session, settings: Settings,
+    ) -> None:
+        """ロング保有中の SELL は新規ショートではなくロング決済。"""
+        svc = _DummyTradingService()
+        loop = TradingLoop(settings)
+        positions = {"US.AAPL": SimpleNamespace(symbol="US.AAPL", qty=10.0)}
+        loop._execute_signal(
+            result=_DummyResult("SELL"),
+            order_params={"qty": 10},
+            long_ok=True,
+            short_ok=True,
+            trading_svc=svc,
+            strategy_name="ORB",
+            strategy_type="orb",
+            **_signal_kwargs(db_session, positions=positions),
+        )
+        assert svc.calls == 1
+
+    def test_skips_short_when_recent_short_fill_exists(
+        self, db_session: Session, settings: Settings, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """直近ショート建玉がある場合は再ショートしない。"""
+        from app.repositories.trade_analytics_repository import TradeAnalyticsRepository
+
+        repo = TradeAnalyticsRepository(db_session)
+        monkeypatch.setattr(
+            repo,
+            "has_recent_entry_fill",
+            lambda _sym, _side, within_seconds=120: True,
+        )
+        svc = _DummyTradingService(repo=repo)
+        loop = TradingLoop(settings)
+        loop._execute_signal(
+            result=_DummyResult("SELL"),
+            order_params={"qty": 3},
+            long_ok=True,
+            short_ok=True,
+            trading_svc=svc,
+            strategy_name="ORB",
+            strategy_type="orb",
+            **_signal_kwargs(db_session, symbol="US.SOFI"),
         )
         assert svc.calls == 0

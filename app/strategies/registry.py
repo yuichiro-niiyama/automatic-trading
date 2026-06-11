@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Optional
+
 from app.strategies.base import EvaluatorFn
 from app.strategies.ema_pullback import evaluate_ema_pullback
 from app.strategies.legacy_sma import run_legacy_sma
@@ -27,7 +29,7 @@ class StrategyRegistry:
         """
         self._evaluators[strategy_type] = evaluator
 
-    def get(self, strategy_type: str) -> EvaluatorFn | None:
+    def get(self, strategy_type: str) -> Optional[EvaluatorFn]:
         """登録済み evaluator を返す。
 
         Args:

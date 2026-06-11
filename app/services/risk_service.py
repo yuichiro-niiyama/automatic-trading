@@ -1,7 +1,11 @@
+from __future__ import annotations
+
 """リスク管理サービス。
 
 損切・利確の監視、日次最大損失制御、緊急停止を担当する。
 """
+
+from typing import Optional
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -46,7 +50,7 @@ class CloseOrderResult:
 
     symbol: str
     status: str
-    broker_order_id: str | None = None
+    broker_order_id: Optional[str] = None
     message: str = ""
 
 
@@ -63,9 +67,9 @@ class EmergencyStopResult:
 class RuntimeRiskSnapshot:
     """同一サイクル内で共有するブローカースナップショット。"""
 
-    broker_positions: list[dict] | None = None
-    total_assets: Decimal | None = None
-    excluded_symbols: set[str] | None = None
+    broker_positions: Optional[list[dict]] = None
+    total_assets: Optional[Decimal] = None
+    excluded_symbols: Optional[set[str]] = None
 
 
 class RiskService:
@@ -75,8 +79,8 @@ class RiskService:
         self,
         db: Session,
         settings: Settings,
-        broker: BrokerGateway | None = None,
-        runtime_snapshot: RuntimeRiskSnapshot | None = None,
+        broker: Optional[BrokerGateway] = None,
+        runtime_snapshot: Optional[RuntimeRiskSnapshot] = None,
     ) -> None:
         self.db = db
         self.settings = settings
@@ -93,7 +97,7 @@ class RiskService:
         self.runtime_snapshot = runtime_snapshot
         self._rejected_close_at: dict[str, datetime] = {}
 
-    def _resolve_entry_attribution(self, symbol: str) -> dict[str, str | None] | None:
+    def _resolve_entry_attribution(self, symbol: str) -> Optional[dict[str, Optional[str]]]:
         """損切・利確記録用にエントリー戦略を解決する。"""
         entry = entry_attribution.get_entry(symbol)
         if entry and entry.get("strategy_name"):
@@ -453,7 +457,7 @@ class RiskService:
     # private helpers
     # ------------------------------------------------------------------
 
-    def _check_position_limit(self, symbol: str) -> RiskCheckResult | None:
+    def _check_position_limit(self, symbol: str) -> Optional[RiskCheckResult]:
         """ポジション数上限をチェックする。
 
         新規銘柄のエントリー時に、同時保有ポジション数（買い・空売りとも）が
@@ -486,7 +490,7 @@ class RiskService:
 
     def _check_capital_allocation(
         self, symbol: str, investment_amount: Decimal
-    ) -> RiskCheckResult | None:
+    ) -> Optional[RiskCheckResult]:
         """資金配分上限をチェックする。
 
         1銘柄への投資額が総資産に対する割合上限を超えていないか確認する。
@@ -525,7 +529,7 @@ class RiskService:
         base = bot_setting.base_capital if bot_setting else Decimal("0")
         return base if base > 0 else Decimal("0")
 
-    def _check_no_pyramiding(self, symbol: str, side: str) -> RiskCheckResult | None:
+    def _check_no_pyramiding(self, symbol: str, side: str) -> Optional[RiskCheckResult]:
         """同一銘柄への追加買い（ナンピン）を禁止する。"""
         if side != "BUY" or not symbol:
             return None

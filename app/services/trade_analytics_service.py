@@ -3,7 +3,7 @@
 import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Optional, Any, Literal, Union
 
 from sqlalchemy.orm import Session
 
@@ -52,7 +52,7 @@ PERIOD_LABELS: dict[PeriodKey, str] = {
 }
 
 
-def resolve_period_since(period: PeriodKey | None = None, *, days: int | None = None) -> tuple[datetime, PeriodKey, str]:
+def resolve_period_since(period: Optional[PeriodKey] = None, *, days: Optional[int] = None) -> tuple[datetime, PeriodKey, str]:
     """集計期間の開始時刻・キー・表示ラベルを返す。"""
     if period == "today":
         return USMarketSession.market_day_start(), "today", PERIOD_LABELS["today"]
@@ -76,22 +76,22 @@ class TradeAnalyticsService:
         self,
         event_type: str,
         *,
-        symbol: str | None = None,
-        strategy_name: str | None = None,
-        strategy_type: str | None = None,
-        signal: str | None = None,
-        side: str | None = None,
-        qty: float | Decimal | None = None,
-        price: float | Decimal | None = None,
-        change_pct: float | Decimal | None = None,
-        score: float | Decimal | None = None,
-        trading_mode: str | None = None,
-        broker_order_id: str | None = None,
-        idempotency_key: str | None = None,
-        message: str | None = None,
-        details: dict[str, Any] | None = None,
-        created_at: datetime | None = None,
-    ) -> TradeAnalyticsEvent | None:
+        symbol: Optional[str] = None,
+        strategy_name: Optional[str] = None,
+        strategy_type: Optional[str] = None,
+        signal: Optional[str] = None,
+        side: Optional[str] = None,
+        qty: Union[float, Decimal, None] = None,
+        price: Union[float, Decimal, None] = None,
+        change_pct: Union[float, Decimal, None] = None,
+        score: Union[float, Decimal, None] = None,
+        trading_mode: Optional[str] = None,
+        broker_order_id: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+        message: Optional[str] = None,
+        details: Optional[dict[str, Any]] = None,
+        created_at: Optional[datetime] = None,
+    ) -> Optional[TradeAnalyticsEvent]:
         """分析イベントを1件記録する。idempotency_key 重複時はスキップ。失敗時は None。"""
         try:
             if idempotency_key and self.repo.exists_by_idempotency_key(idempotency_key):
@@ -151,15 +151,15 @@ class TradeAnalyticsService:
         *,
         symbol: str,
         side: str,
-        qty: float | Decimal,
+        qty: Union[float, Decimal],
         broker_order_id: str,
         status: str,
-        trading_mode: str | None,
-        strategy_name: str | None = None,
-        strategy_type: str | None = None,
-        price: float | Decimal | None = None,
-        close_reason: str | None = None,
-        created_at: datetime | None = None,
+        trading_mode: Optional[str],
+        strategy_name: Optional[str] = None,
+        strategy_type: Optional[str] = None,
+        price: Union[float, Decimal, None] = None,
+        close_reason: Optional[str] = None,
+        created_at: Optional[datetime] = None,
     ) -> None:
         """ブローカー直発注（リスク決済・終場決済等）の注文イベントを記録する。"""
         details: dict[str, Any] = {
@@ -208,15 +208,15 @@ class TradeAnalyticsService:
         *,
         symbol: str,
         side: str,
-        qty: float | Decimal,
+        qty: Union[float, Decimal],
         broker_order_id: str,
         status: str,
-        trading_mode: str | None,
+        trading_mode: Optional[str],
         reason: str,
-        strategy_name: str | None = None,
-        strategy_type: str | None = None,
-        price: float | Decimal | None = None,
-        created_at: datetime | None = None,
+        strategy_name: Optional[str] = None,
+        strategy_type: Optional[str] = None,
+        price: Union[float, Decimal, None] = None,
+        created_at: Optional[datetime] = None,
     ) -> None:
         """終場前の自動決済を分析イベントとして記録する（エントリー戦略に帰属）。"""
         details: dict[str, Any] = {
@@ -258,7 +258,7 @@ class TradeAnalyticsService:
             created_at=base_at + timedelta(milliseconds=1),
         )
 
-    def repair_exit_strategy_attribution(self, *, since: datetime | None = None) -> int:
+    def repair_exit_strategy_attribution(self, *, since: Optional[datetime] = None) -> int:
         """戦略名欠落の決済イベントに、直前のエントリー戦略を書き戻す。"""
         since = since or (datetime.now(timezone.utc) - timedelta(days=30))
         repaired = 0
@@ -350,15 +350,17 @@ class TradeAnalyticsService:
         return at
 
     @staticmethod
-    def close_direction(ev: TradeAnalyticsEvent) -> str | None:
+    def close_direction(ev: TradeAnalyticsEvent) -> Optional[str]:
         """決済がロング側かショート側か。SELL決済=ロング、BUY決済=ショート。"""
         side = (ev.side or "").upper()
+        if ev.event_type == "ORDER_FILLED":
+            if not (ev.details or {}).get("close_reason"):
+                return None
+            return "long" if side == "SELL" else "short"
         if side == "SELL":
             return "long"
         if side == "BUY":
             return "short"
-        if ev.event_type == "ORDER_FILLED":
-            return None
         details = ev.details or {}
         pos_type = str(details.get("pos_type") or "").lower()
         if pos_type == "short":
@@ -428,70 +430,111 @@ class TradeAnalyticsService:
         }
 
     @staticmethod
+    def _event_at_utc(ev: TradeAnalyticsEvent) -> datetime:
+        at = ev.created_at
+        if at.tzinfo is None:
+            return at.replace(tzinfo=timezone.utc)
+        return at
+
+    @staticmethod
     def match_round_trips(
         entry_fills: list[TradeAnalyticsEvent],
         exit_events: list[TradeAnalyticsEvent],
         *,
         direction: str = "long",
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """建玉約定と決済を FIFO で突合する。"""
+        """建玉約定と決済を株数単位 FIFO で突合する。"""
         from collections import defaultdict
+
+        dir_label = "ロング" if direction == "long" else "ショート"
+
+        lots: list[dict[str, Any]] = []
+        for ent in entry_fills:
+            qty = float(ent.qty) if ent.qty is not None else 0.0
+            if qty <= 0:
+                continue
+            lots.append({
+                "event": ent,
+                "symbol": ent.symbol or "",
+                "qty_remaining": qty,
+            })
 
         exits_by_symbol: dict[str, list[TradeAnalyticsEvent]] = defaultdict(list)
         for ex in exit_events:
             if ex.symbol:
                 exits_by_symbol[ex.symbol].append(ex)
+        for sym in exits_by_symbol:
+            exits_by_symbol[sym].sort(
+                key=TradeAnalyticsService._event_at_utc,
+            )
 
-        used_exit_ids: set[Any] = set()
         matched: list[dict[str, Any]] = []
-        unmatched_entries: list[dict[str, Any]] = []
+        lots_by_symbol: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for lot in lots:
+            lots_by_symbol[lot["symbol"]].append(lot)
 
-        for ent in entry_fills:
-            sym = ent.symbol or ""
-            pool = exits_by_symbol.get(sym, [])
-            paired: TradeAnalyticsEvent | None = None
-            for ex in pool:
-                if ex.id in used_exit_ids:
+        for sym, exits in exits_by_symbol.items():
+            symbol_lots = lots_by_symbol.get(sym, [])
+            lot_idx = 0
+            for ex in exits:
+                exit_qty = float(ex.qty) if ex.qty is not None else 0.0
+                if exit_qty <= 0:
                     continue
-                ent_at = ent.created_at
-                ex_at = ex.created_at
-                if ent_at.tzinfo is None:
-                    ent_at = ent_at.replace(tzinfo=timezone.utc)
-                if ex_at.tzinfo is None:
-                    ex_at = ex_at.replace(tzinfo=timezone.utc)
-                if ex_at >= ent_at:
-                    paired = ex
-                    used_exit_ids.add(ex.id)
+                ex_at = TradeAnalyticsService._event_at_utc(ex)
+                while (
+                    lot_idx < len(symbol_lots)
+                    and float(symbol_lots[lot_idx]["qty_remaining"]) <= 1e-9
+                ):
+                    lot_idx += 1
+                if lot_idx >= len(symbol_lots):
                     break
+                if ex_at < TradeAnalyticsService._event_at_utc(symbol_lots[lot_idx]["event"]):
+                    continue
+                remaining_exit = exit_qty
+                while remaining_exit > 1e-9 and lot_idx < len(symbol_lots):
+                    lot = symbol_lots[lot_idx]
+                    ent = lot["event"]
+                    lot_remaining = float(lot["qty_remaining"])
+                    if lot_remaining <= 1e-9:
+                        lot_idx += 1
+                        continue
+                    take = min(remaining_exit, lot_remaining)
+                    matched.append({
+                        "direction": direction,
+                        "direction_label": dir_label,
+                        "symbol": sym,
+                        "entry_at": ent.created_at.isoformat(),
+                        "exit_at": ex.created_at.isoformat(),
+                        "entry_strategy": ent.strategy_name,
+                        "exit_kind": TradeAnalyticsService._exit_kind_for_event(ex),
+                        "exit_event_type": ex.event_type,
+                        "qty": take,
+                    })
+                    lot["qty_remaining"] = lot_remaining - take
+                    remaining_exit -= take
+                    if lot["qty_remaining"] <= 1e-9:
+                        lot_idx += 1
 
-            dir_label = "ロング" if direction == "long" else "ショート"
-            if paired is not None:
-                matched.append({
-                    "direction": direction,
-                    "direction_label": dir_label,
-                    "symbol": sym,
-                    "entry_at": ent.created_at.isoformat(),
-                    "exit_at": paired.created_at.isoformat(),
-                    "entry_strategy": ent.strategy_name,
-                    "exit_kind": TradeAnalyticsService._exit_kind_for_event(paired),
-                    "exit_event_type": paired.event_type,
-                    "qty": float(ent.qty) if ent.qty is not None else None,
-                })
-            else:
-                unmatched_entries.append({
-                    "direction": direction,
-                    "direction_label": dir_label,
-                    "symbol": sym,
-                    "entry_at": ent.created_at.isoformat(),
-                    "strategy_name": ent.strategy_name,
-                    "qty": float(ent.qty) if ent.qty is not None else None,
-                    "status": "exit_not_recorded",
-                    "explanation": UNMATCHED_ENTRY_EXPLANATION,
-                })
+        unmatched_entries: list[dict[str, Any]] = []
+        for lot in lots:
+            remaining = float(lot["qty_remaining"])
+            if remaining <= 1e-9:
+                continue
+            ent = lot["event"]
+            unmatched_entries.append({
+                "direction": direction,
+                "direction_label": dir_label,
+                "symbol": lot["symbol"],
+                "entry_at": ent.created_at.isoformat(),
+                "strategy_name": ent.strategy_name,
+                "qty": remaining,
+                "status": "exit_not_recorded",
+                "explanation": UNMATCHED_ENTRY_EXPLANATION,
+            })
 
         return matched, unmatched_entries
 
-    def repair_missing_entry_fills(self, *, since: datetime | None = None) -> int:
+    def repair_missing_entry_fills(self, *, since: Optional[datetime] = None) -> int:
         """ORDER_CREATED 済み・ORDER_FILLED 未記録のエントリー注文に約定イベントを補完する。"""
         created_rows = self.repo.list_events(
             event_type="ORDER_CREATED",
@@ -530,10 +573,10 @@ class TradeAnalyticsService:
     def get_events(
         self,
         *,
-        event_type: str | None = None,
-        symbol: str | None = None,
-        strategy_name: str | None = None,
-        period: PeriodKey | None = None,
+        event_type: Optional[str] = None,
+        symbol: Optional[str] = None,
+        strategy_name: Optional[str] = None,
+        period: Optional[PeriodKey] = None,
         days: int = 7,
         limit: int = 200,
     ) -> list[TradeAnalyticsEvent]:
@@ -552,8 +595,8 @@ class TradeAnalyticsService:
         symbol: str,
         *,
         lookback_days: int = 7,
-        before: datetime | None = None,
-    ) -> dict[str, str | None] | None:
+        before: Optional[datetime] = None,
+    ) -> Optional[dict[str, Optional[str]]]:
         """損切・利確時にエントリー戦略を復元する（再起動後フォールバック）。"""
         since = datetime.now(timezone.utc) - timedelta(days=max(lookback_days, 1))
         if before is not None:
@@ -570,8 +613,8 @@ class TradeAnalyticsService:
     def resolve_exit_strategy_name(
         event: TradeAnalyticsEvent,
         *,
-        fallback_lookup: dict[str, str | None] | None = None,
-    ) -> str | None:
+        fallback_lookup: Optional[dict[str, Optional[str]]] = None,
+    ) -> Optional[str]:
         """決済イベントのエントリー戦略名を解決する。"""
         if event.strategy_name:
             return event.strategy_name
@@ -587,7 +630,7 @@ class TradeAnalyticsService:
     def build_tuning_summary(
         self,
         *,
-        period: PeriodKey | None = None,
+        period: Optional[PeriodKey] = None,
         days: int = 30,
     ) -> dict[str, Any]:
         """銘柄・戦略別の集計と調整提案を返す。"""
@@ -597,10 +640,8 @@ class TradeAnalyticsService:
 
         long_entries = self.repo.list_long_entry_fills_chronological(since=since, limit=500)
         short_entries = self.repo.list_short_entry_fills_chronological(since=since, limit=500)
-        risk_exits = self.repo.list_exit_events_chronological(since=since, limit=500)
-        strategy_sells = self.repo.list_strategy_sell_exits_chronological(since=since, limit=500)
-        strategy_buys = self.repo.list_strategy_buy_exits_chronological(since=since, limit=500)
-        exit_events = self._merge_exit_events(risk_exits, strategy_sells, strategy_buys)
+        # STRATEGY_EXIT_TRIGGERED を含む。ORDER_FILLED の SELL/BUY はショート建玉と混同するため使わない。
+        exit_events = self.repo.list_exit_events_chronological(since=since, limit=500)
 
         long_block = self._direction_summary_block("long", long_entries, exit_events)
         short_block = self._direction_summary_block("short", short_entries, exit_events)
@@ -665,7 +706,7 @@ class TradeAnalyticsService:
             kind: str,
             entries: int,
             entries_filled: int,
-            trip_exits: dict[str, int] | None = None,
+            trip_exits: Optional[dict[str, int]] = None,
         ) -> dict[str, Any]:
             te = trip_exits or {}
             sl = te.get("stop_loss", counts.get("STOP_LOSS_TRIGGERED", 0))
@@ -897,7 +938,7 @@ def _ledger_item(ev: TradeAnalyticsEvent) -> dict[str, Any]:
     }
 
 
-def _symbol_recommendation(sl: int, tp: int, tp_rate: float | None) -> str:
+def _symbol_recommendation(sl: int, tp: int, tp_rate: Optional[float]) -> str:
     """銘柄向けの簡易提案文を返す。"""
     exits = sl + tp
     if exits < 3:
@@ -909,7 +950,7 @@ def _symbol_recommendation(sl: int, tp: int, tp_rate: float | None) -> str:
     return "keep"
 
 
-def _strategy_recommendation(sl: int, tp: int, tp_rate: float | None) -> str:
+def _strategy_recommendation(sl: int, tp: int, tp_rate: Optional[float]) -> str:
     """戦略向けの簡易提案文を返す。"""
     exits = sl + tp
     if exits < 3:

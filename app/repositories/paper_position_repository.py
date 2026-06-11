@@ -1,4 +1,4 @@
-from typing import ClassVar
+from typing import Optional, ClassVar
 
 from sqlalchemy.orm import Session
 
@@ -24,7 +24,7 @@ class PaperPositionRepository(BaseRepository):
             .all()
         )
 
-    def get_by_symbol(self, symbol: str) -> PaperPosition | None:
+    def get_by_symbol(self, symbol: str) -> Optional[PaperPosition]:
         """指定銘柄のフラグ行を取得する。"""
         return (
             self.db.query(PaperPosition)

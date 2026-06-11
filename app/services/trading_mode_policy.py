@@ -1,5 +1,7 @@
 """paper/live モード別の注文・セッション方針。"""
 
+from typing import Optional
+
 from app.core.trading_constants import USMarketSession
 from app.interfaces.broker_gateway import BrokerGateway
 
@@ -18,7 +20,7 @@ class TradingModePolicy:
 
     def resolve_close_order_params(
         self, current_price: float,
-    ) -> tuple[str, float | None, str | None, bool]:
+    ) -> tuple[str, Optional[float], Optional[str], bool]:
         """リスク決済注文の種別・指値・セッションを返す。
 
         Returns:

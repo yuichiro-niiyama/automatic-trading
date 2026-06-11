@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Optional, Any
 
 from app.schemas.signal import SignalResult
 from app.strategies.indicators import compute_atr, compute_ema
@@ -17,7 +17,7 @@ COMMON_FILTER_PARAM_KEYS: frozenset[str] = frozenset(
 )
 
 
-def _f(value: Any) -> float | None:
+def _f(value: Any) -> Optional[float]:
     """安全に float 化する（None や不正値で None を返す）。"""
     if value is None:
         return None
@@ -37,14 +37,14 @@ def extract(candles: list[dict], key: str) -> list[float]:
     return out
 
 
-def last_close(candles: list[dict]) -> float | None:
+def last_close(candles: list[dict]) -> Optional[float]:
     """最新足の終値を返す（取得不可なら None）。"""
     if not candles:
         return None
     return _f(candles[-1].get("close"))
 
 
-def today_intraday_candles(candles: list[dict], now_et: datetime | None = None) -> list[dict]:
+def today_intraday_candles(candles: list[dict], now_et: Optional[datetime] = None) -> list[dict]:
     """米国市場の当日（ET）に属する足のみを抽出する。
 
     寄付き 09:30 ET 〜 直近までを使う想定。time_key が無い場合は全件返す。
@@ -63,7 +63,7 @@ def today_intraday_candles(candles: list[dict], now_et: datetime | None = None) 
         return list(candles)
 
     # moomoo の time_key は ET 表記（ナイーブ）として扱う。
-    def _parse(ts: str) -> datetime | None:
+    def _parse(ts: str) -> Optional[datetime]:
         if not ts:
             return None
         try:
@@ -169,7 +169,7 @@ def passes_trend_filter(candles: list[dict], signal: str, window: int = 50) -> b
 def apply_common_filters(
     result: SignalResult,
     candles: list[dict],
-    params: dict | None = None,
+    params: Optional[dict] = None,
 ) -> SignalResult:
     """BUY/SELL 結果に共通フィルタを適用する。
 

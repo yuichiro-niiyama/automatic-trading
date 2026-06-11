@@ -34,6 +34,12 @@ description: コーディング規約の詳細。実装時に必ず参照する�
 - **Alembic revision ID**: `YYYYMMDD_NN`（例: `20260506_06`）
 - 他の命名は既存コードの規約に従う
 
+## 型ヒント
+
+- 省略可能な型は `X | None` ではなく `Optional[X]` を使う
+- 複数型のユニオン（例: `float` と `Decimal`）は `Union[float, Decimal]` を使う
+- `from __future__ import annotations` を付けても上記に統一する
+
 ## テスト
 
 - 実装後は必ずテストを追加・更新する

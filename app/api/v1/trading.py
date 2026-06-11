@@ -1,7 +1,7 @@
 """取引 API エンドポイント（paper/live 共通。注文・ポジションは moomoo を正とする）。"""
 
 from datetime import date
-from typing import Annotated
+from typing import Optional, Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
@@ -22,7 +22,7 @@ from app.services.trading_service import TradingService
 router = APIRouter(prefix="/trading")
 
 
-def _parse_date(value: str | None) -> date | None:
+def _parse_date(value: Optional[str]) -> Optional[date]:
     """YYYY-MM-DD 文字列を date に変換する。"""
     if not value:
         return None
@@ -64,11 +64,11 @@ def list_orders(
         Query(description="false=当日注文、true=履歴注文。", examples=[False]),
     ] = False,
     start_date: Annotated[
-        str | None,
+        Optional[str],
         Query(description="履歴取得の開始日（YYYY-MM-DD）。", examples=["2026-05-01"]),
     ] = None,
     end_date: Annotated[
-        str | None,
+        Optional[str],
         Query(description="履歴取得の終了日（YYYY-MM-DD）。", examples=["2026-05-20"]),
     ] = None,
     open_only: Annotated[
@@ -239,11 +239,11 @@ def list_executions(
         Query(description="false=当日約定、true=履歴約定。", examples=[False]),
     ] = False,
     start_date: Annotated[
-        str | None,
+        Optional[str],
         Query(description="履歴取得の開始日（YYYY-MM-DD）。", examples=["2026-05-01"]),
     ] = None,
     end_date: Annotated[
-        str | None,
+        Optional[str],
         Query(description="履歴取得の終了日（YYYY-MM-DD）。", examples=["2026-05-20"]),
     ] = None,
     db: Session = Depends(get_db),

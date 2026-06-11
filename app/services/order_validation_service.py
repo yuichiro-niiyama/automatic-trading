@@ -1,5 +1,7 @@
 """注文前バリデーションサービス。"""
 
+from typing import Optional
+
 from dataclasses import dataclass, field
 
 @dataclass
@@ -25,8 +27,8 @@ class OrderValidationService:
         available_cash: float,
         current_position_qty: float,
         existing_pending_qty: float,
-        budget_capital: float | None = None,
-        max_capital_per_symbol_pct: float | None = None,
+        budget_capital: Optional[float] = None,
+        max_capital_per_symbol_pct: Optional[float] = None,
     ) -> ValidationResult:
         """注文の妥当性をチェックし、結果を返す。
 

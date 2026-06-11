@@ -6,7 +6,7 @@ moomoo は金額指定注文 API を持たないため、USD 建て金額から�
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Optional, Any
 
 ORDER_SIZING_PARAM_KEYS = frozenset({
     "qty",
@@ -33,7 +33,7 @@ def apply_whole_shares_only(
     qty: float,
     *,
     price_usd: float,
-    notional_usd: float | None,
+    notional_usd: Optional[float],
 ) -> float:
     """ペーパー等の整数株制約向け。予算内で切り捨て、1株未満なら購入可なら1株。"""
     if qty <= 0:
@@ -79,8 +79,8 @@ def format_sizing_label(parameters: dict[str, Any]) -> str:
 
 def parameters_from_order_request(
     *,
-    qty: float | None = None,
-    order_notional_usd: float | None = None,
+    qty: Optional[float] = None,
+    order_notional_usd: Optional[float] = None,
     use_symbol_budget: bool = False,
 ) -> dict[str, Any]:
     """OrderRequest 相当のフィールドから sizing 用 parameters を構築する。"""
@@ -96,8 +96,8 @@ def parameters_from_order_request(
 
 def _notional_usd_from_params(
     parameters: dict[str, Any],
-    bot_setting: Any | None,
-) -> float | None:
+    bot_setting: Optional[Any],
+) -> Optional[float]:
     if "order_notional_usd" in parameters:
         usd = float(parameters["order_notional_usd"])
         if usd > 0:
@@ -117,7 +117,7 @@ def resolve_order_qty(
     parameters: dict[str, Any],
     *,
     price_usd: float,
-    bot_setting: Any | None = None,
+    bot_setting: Optional[Any] = None,
 ) -> float:
     """戦略パラメータと株価から注文数量を決定する。
 
@@ -158,8 +158,8 @@ def resolve_order_qty_with_meta(
     parameters: dict[str, Any],
     *,
     price_usd: float,
-    bot_setting: Any | None = None,
-) -> tuple[float, SizingSource, float | None]:
+    bot_setting: Optional[Any] = None,
+) -> tuple[float, SizingSource, Optional[float]]:
     """株数とサイズ決定メタデータを返す。
 
     Returns:

@@ -1,6 +1,6 @@
 """証券会社（moomoo/OpenD）接続・設定確認 API。"""
 
-from typing import Annotated
+from typing import Optional, Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -22,7 +22,7 @@ from app.schemas.broker import (
 router = APIRouter(prefix="/broker")
 
 
-def _broker(settings: Settings, db: Session | None = None) -> BrokerGateway:
+def _broker(settings: Settings, db: Optional[Session] = None) -> BrokerGateway:
     """BrokerGateway を生成する。
 
     Args:
@@ -276,13 +276,7 @@ def broker_trading_info(
 def broker_order_types(
     symbol: Annotated[str, Query(description="対象銘柄。例: US.AAPL", examples=["US.AAPL"])],
     price: Annotated[float, Query(description="確認時に利用する価格", gt=0, examples=[250.0])] = 250.0,
-    order_types: Annotated[
-        list[str] | None,
-        Query(
-            description="確認する注文種別。未指定時は NORMAL と MARKET。",
-            examples=["NORMAL", "MARKET"],
-        ),
-    ] = None,
+    order_types: Annotated[Optional[list[str]], Query(description="確認する注文種別。未指定時は NORMAL と MARKET。", examples=["NORMAL", "MARKET"])] = None,
     settings: Settings = Depends(get_settings),
     db: Session = Depends(get_db),
 ) -> BrokerOrderTypesResponse:

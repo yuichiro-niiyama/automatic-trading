@@ -1,9 +1,11 @@
+from __future__ import annotations
+
 """moomoo/OpenD 連携サービス（BrokerGateway 実装）。"""
 
 import math
 import socket
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Optional, Any
 
 from app.core.trading_constants import (
     BROKER_ACCOUNT_CACHE_TTL_SEC,
@@ -241,7 +243,7 @@ class BrokerService(BrokerGateway):
         market_data_cache.put(cache_key, result)
         return result
 
-    def get_account_information(self, *, currency: str | None = None) -> BrokerAccountResponse:
+    def get_account_information(self, *, currency: Optional[str] = None) -> BrokerAccountResponse:
         """口座一覧と資金情報を取得する。
 
         `get_acc_list()` と `accinfo_query()` は読み取り系 API です。取引パスワードの unlock や
@@ -282,7 +284,7 @@ class BrokerService(BrokerGateway):
                         matching_accounts.append(acc)
 
                 fund_rows: list[dict[str, Any]] = []
-                last_error: str | None = None
+                last_error: Optional[str] = None
 
                 # 資金のある口座を優先して探索
                 for acc in self._sort_accounts_by_priority(matching_accounts, configured_market):
@@ -424,7 +426,7 @@ class BrokerService(BrokerGateway):
 
         return resp
 
-    def get_orders(self, history: bool = False, start_date: str | None = None, end_date: str | None = None) -> BrokerOrdersResponse:
+    def get_orders(self, history: bool = False, start_date: Optional[str] = None, end_date: Optional[str] = None) -> BrokerOrdersResponse:
         """注文一覧を取得する。
 
         `history=False` は当日注文、`history=True` は履歴注文を取得します。どちらも読み取り専用で、
@@ -497,7 +499,7 @@ class BrokerService(BrokerGateway):
         market_data_cache.put(cache_key, resp)
         return resp
 
-    def get_executions(self, history: bool = False, start_date: str | None = None, end_date: str | None = None) -> BrokerExecutionsResponse:
+    def get_executions(self, history: bool = False, start_date: Optional[str] = None, end_date: Optional[str] = None) -> BrokerExecutionsResponse:
         """約定一覧を取得する。
 
         `history=False` は当日約定、`history=True` は履歴約定を取得します。約定確認は
@@ -871,7 +873,7 @@ class BrokerService(BrokerGateway):
         if not requests:
             return []
 
-        results: list[MarketCandlesResponse | None] = [None] * len(requests)
+        results: list[Optional[MarketCandlesResponse]] = [None] * len(requests)
         uncached: list[tuple[int, str, str, int, str, float]] = []
         for i, (symbol, ktype, count) in enumerate(requests):
             cache_key, ttl = self._candles_cache_key(symbol, ktype, count)
@@ -1012,7 +1014,7 @@ class BrokerService(BrokerGateway):
         self,
         symbol: str,
         price: float,
-        order_types: list[str] | None = None,
+        order_types: Optional[list[str]] = None,
     ) -> BrokerOrderTypesResponse:
         """注文種別の利用可否を確認する。"""
 
@@ -1075,7 +1077,9 @@ class BrokerService(BrokerGateway):
             message="Order type checks completed.",
         )
 
-    def supports_us_margin_paper_eth(self, accounts: list[dict[str, Any]] | None = None) -> bool:
+    def supports_us_margin_paper_eth(
+        self, accounts: Optional[list[dict[str, Any]]] = None,
+    ) -> bool:
         """US margin paper 口座で ETH（プレ/アフター）取引が可能かを返す。
 
         Args:
@@ -1116,8 +1120,8 @@ class BrokerService(BrokerGateway):
         side: str,
         order_type: str,
         qty: float,
-        price: float | None = None,
-        session: str | None = None,
+        price: Optional[float] = None,
+        session: Optional[str] = None,
     ) -> dict:
         """moomoo SDK 経由で注文を発行する。
 
@@ -1204,7 +1208,7 @@ class BrokerService(BrokerGateway):
             return {"status": "error", "message": str(data)}
         return {"status": "ok", "message": "Order canceled."}
 
-    def sync_order_status(self, broker_order_id: str | None = None) -> list[dict]:
+    def sync_order_status(self, broker_order_id: Optional[str] = None) -> list[dict]:
         """moomoo から当日の注文ステータスを取得する。
 
         Args:
@@ -1254,7 +1258,7 @@ class BrokerService(BrokerGateway):
             kwargs["acc_id"] = acc_id
         return kwargs
 
-    def _resolve_account_id(self, sdk: Any, trade_ctx: Any) -> int | None:
+    def _resolve_account_id(self, sdk: Any, trade_ctx: Any) -> Optional[int]:
         """実効取引環境に一致する口座 ID を返す。
 
         acc_index は口座追加/削除で変動しうるため、可能な限り acc_id を明示指定する。
@@ -1278,7 +1282,7 @@ class BrokerService(BrokerGateway):
         except Exception:
             return None
 
-    def _select_account_id_from_accounts(self, accounts: list[dict[str, Any]]) -> int | None:
+    def _select_account_id_from_accounts(self, accounts: list[dict[str, Any]]) -> Optional[int]:
         """口座一覧から実効取引環境に最適な acc_id を選択する。"""
         if not accounts:
             return None
@@ -1331,7 +1335,7 @@ class BrokerService(BrokerGateway):
         return sorted(accounts, key=_sort_key)
 
     @staticmethod
-    def _to_positive_int(value: Any) -> int | None:
+    def _to_positive_int(value: Any) -> Optional[int]:
         """正の整数へ変換可能なら返す。"""
         try:
             converted = int(value)

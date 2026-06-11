@@ -4,6 +4,8 @@
   task analytics:backfill-exit-strategy
   docker compose exec api python scripts/backfill_exit_strategy_attribution.py --dry-run
 """
+from typing import Optional
+
 from __future__ import annotations
 
 import argparse
@@ -20,7 +22,7 @@ from app.models.trade_analytics_event import TradeAnalyticsEvent
 EXIT_EVENT_TYPES = ("STOP_LOSS_TRIGGERED", "TAKE_PROFIT_TRIGGERED")
 
 
-def _find_entry_order(db, exit_evt: TradeAnalyticsEvent) -> TradeAnalyticsEvent | None:
+def _find_entry_order(db, exit_evt: TradeAnalyticsEvent) -> Optional[TradeAnalyticsEvent]:
     """同一銘柄で、決済時刻以前の直近 BUY 注文を返す。"""
     return (
         db.query(TradeAnalyticsEvent)

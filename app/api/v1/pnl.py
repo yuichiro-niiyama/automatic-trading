@@ -1,6 +1,6 @@
 """損益 API エンドポイント。"""
 
-from typing import Annotated
+from typing import Optional, Annotated
 
 from datetime import date
 
@@ -25,7 +25,7 @@ router = APIRouter(prefix="/pnl")
     ),
 )
 def get_today_pnl(
-    date_param: Annotated[str | None, Query(alias="date", description="日付（YYYY-MM-DD）。省略時は本日。", examples=["2026-05-04"], pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
+    date_param: Annotated[Optional[str], Query(alias="date", description="日付（YYYY-MM-DD）。省略時は本日。", examples=["2026-05-04"], pattern=r"^\d{4}-\d{2}-\d{2}$")] = None,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> DailyPnlResponse:

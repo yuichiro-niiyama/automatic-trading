@@ -1,3 +1,5 @@
+from typing import Optional
+
 from app.schemas.signal import SignalConfidence, SignalResult
 from app.services.signal_service import (
     PassThroughJudge,
@@ -151,7 +153,7 @@ def test_signal_confidence_model() -> None:
 # ------------------------------------------------------------------
 
 
-def _mk(close: float, high: float | None = None, low: float | None = None,
+def _mk(close: float, high: Optional[float] = None, low: Optional[float] = None,
         vol: float = 1000.0, ts: str = "2026-05-08 09:30:00") -> dict:
     """テスト用ローソク足を生成する。"""
     return {

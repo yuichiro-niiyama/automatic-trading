@@ -4,6 +4,8 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
+from typing import Optional
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -22,13 +24,13 @@ class OrderRequest(BaseModel):
         examples=["MARKET"],
         pattern="^(MARKET|LIMIT|NORMAL)$",
     )
-    qty: float | None = Field(
+    qty: Optional[float] = Field(
         default=None,
         description="注文数量（株）。小数可。金額指定と同時指定時は金額が優先される。",
         gt=0,
         examples=[10.5],
     )
-    order_notional_usd: float | None = Field(
+    order_notional_usd: Optional[float] = Field(
         default=None,
         description="USD 建ての注文金額。株価から株数を自動計算する。",
         gt=0,
@@ -39,7 +41,7 @@ class OrderRequest(BaseModel):
         description="true のとき bot_settings の base_capital（USD）× max_capital_per_symbol_pct を注文金額に使う。",
         examples=[False],
     )
-    limit_price: float | None = Field(
+    limit_price: Optional[float] = Field(
         default=None,
         description="指値価格（USD）。LIMIT 注文時に必須。",
         gt=0,
@@ -50,23 +52,23 @@ class OrderRequest(BaseModel):
         description="live モード時の発注確認。true の場合のみ実際に発注される。paper モードでは無視。",
         examples=[False],
     )
-    session: str | None = Field(
+    session: Optional[str] = Field(
         default=None,
         description="注文セッション。US株で時間外取引を明示する場合に指定（RTH/ETH/ALL/NONE）。",
         examples=["ETH"],
         pattern="^(RTH|ETH|ALL|NONE)$",
     )
-    strategy_name: str | None = Field(
+    strategy_name: Optional[str] = Field(
         default=None,
         description="発注元の戦略名。分析ログ用。",
         examples=["VWAPリバージョン (5分足) - 5万円 v2"],
     )
-    strategy_type: str | None = Field(
+    strategy_type: Optional[str] = Field(
         default=None,
         description="発注元の戦略種別。分析ログ用。",
         examples=["vwap_reversion"],
     )
-    signal: str | None = Field(
+    signal: Optional[str] = Field(
         default=None,
         description="発注トリガーのシグナル。分析ログ用。",
         examples=["BUY"],
@@ -88,33 +90,33 @@ class OrderRequest(BaseModel):
 class OrderResponse(BaseModel):
     """paper/live 共通の注文レスポンス。"""
 
-    broker_order_id: str | None = Field(default=None, description="moomoo 側の注文 ID。", examples=["ORD-00123456"])
+    broker_order_id: Optional[str] = Field(default=None, description="moomoo 側の注文 ID。", examples=["ORD-00123456"])
     symbol: str = Field(description="銘柄コード。例: US.AAPL", examples=["US.AAPL"])
     side: str = Field(description="売買方向。BUY または SELL。", examples=["BUY"])
     order_type: str = Field(description="注文種別。MARKET / LIMIT / NORMAL。", examples=["MARKET"])
     qty: float = Field(description="発注した数量（株）。金額指定時は換算後の値。", examples=[10.5])
-    limit_price: Decimal | None = Field(default=None, description="指値価格（USD）。LIMIT 注文時に設定。", examples=["250.00"])
+    limit_price: Optional[Decimal] = Field(default=None, description="指値価格（USD）。LIMIT 注文時に設定。", examples=["250.00"])
     filled_qty: float = Field(default=0, description="約定済み数量。", examples=[5.5])
-    filled_price: Decimal | None = Field(default=None, description="約定平均価格（USD）。", examples=["255.50"])
+    filled_price: Optional[Decimal] = Field(default=None, description="約定平均価格（USD）。", examples=["255.50"])
     status: str = Field(description="注文ステータス。PENDING / FILLED / PARTIAL / CANCELED / REJECTED。", examples=["FILLED"])
-    message: str | None = Field(default=None, description="補足メッセージ。", examples=["Order filled."])
+    message: Optional[str] = Field(default=None, description="補足メッセージ。", examples=["Order filled."])
     confirmation_required: bool = Field(
         default=False,
         description="確認待ち状態か。true の場合、confirmed=true で再リクエストが必要。",
         examples=[False],
     )
-    sizing_method: Literal["qty", "notional_usd", "symbol_budget"] | None = Field(
+    sizing_method: Optional[Literal["qty", "notional_usd", "symbol_budget"]] = Field(
         default=None,
         description="サイズ決定方法。qty=株数指定、notional_usd=金額指定から換算。",
         examples=["notional_usd"],
     )
-    order_notional_usd: float | None = Field(
+    order_notional_usd: Optional[float] = Field(
         default=None,
         description="金額指定時の USD 建て注文額。",
         examples=[50.0],
     )
-    created_at: datetime | None = Field(default=None, description="注文作成日時（UTC）。")
-    updated_at: datetime | None = Field(default=None, description="最終更新日時（UTC）。")
+    created_at: Optional[datetime] = Field(default=None, description="注文作成日時（UTC）。")
+    updated_at: Optional[datetime] = Field(default=None, description="最終更新日時（UTC）。")
 
     model_config = ConfigDict(from_attributes=True)
 

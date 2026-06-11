@@ -1,7 +1,9 @@
+from __future__ import annotations
+
 """取引プロファイル。モード依存の設定を集約する不変値オブジェクト。"""
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Optional, Any
 
 from app.core.config import Settings
 from app.core.trading_constants import (
@@ -38,7 +40,7 @@ class TradingProfile:
         return self.trading_mode == "live"
 
     @staticmethod
-    def _db_field(db_system: Any | None, name: str) -> str:
+    def _db_field(db_system: Optional[Any], name: str) -> str:
         """system_settings の文字列フィールドを返す。未設定時は空文字。"""
         if db_system is None:
             return ""
@@ -49,7 +51,7 @@ class TradingProfile:
         cls,
         client: MoomooClient,
         settings: Settings,
-        db_system: Any | None = None,
+        db_system: Optional[Any] = None,
     ) -> "TradingProfile":
         """接続設定を解決する。
 

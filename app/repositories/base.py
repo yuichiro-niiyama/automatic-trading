@@ -1,5 +1,5 @@
 import uuid
-from typing import ClassVar
+from typing import Optional, ClassVar
 
 from sqlalchemy.orm import Session
 
@@ -16,7 +16,7 @@ class BaseRepository:
         class WatchlistRepository(BaseRepository):
             _model_class: ClassVar[type] = WatchlistItem
 
-            def get_by_symbol(self, symbol: str) -> WatchlistItem | None:
+            def get_by_symbol(self, symbol: str) -> Optional[WatchlistItem]:
                 return self.db.query(WatchlistItem).filter(WatchlistItem.symbol == symbol).first()
     """
 
