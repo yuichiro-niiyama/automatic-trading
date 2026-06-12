@@ -323,6 +323,25 @@ class TradeAnalyticsRepository(BaseRepository):
         row = q.first()
         return row[0] if row else None
 
+    def latest_stop_loss_event(
+        self,
+        symbol: str,
+        *,
+        since: Optional[datetime] = None,
+    ) -> Optional[TradeAnalyticsEvent]:
+        """銘柄の直近損切イベントを返す。"""
+        q = (
+            self.db.query(TradeAnalyticsEvent)
+            .filter(
+                TradeAnalyticsEvent.symbol == symbol,
+                TradeAnalyticsEvent.event_type == "STOP_LOSS_TRIGGERED",
+            )
+            .order_by(TradeAnalyticsEvent.created_at.desc())
+        )
+        if since:
+            q = q.filter(TradeAnalyticsEvent.created_at >= since)
+        return q.first()
+
     def latest_entry_strategy_for_symbol(
         self,
         symbol: str,
@@ -363,3 +382,20 @@ class TradeAnalyticsRepository(BaseRepository):
             return None, None
         row = max(candidates, key=lambda e: e.created_at)
         return row.strategy_name, row.strategy_type
+
+    def delete_entry_order_events_by_broker_order_ids(self, broker_order_ids: list[str]) -> int:
+        """幽霊建玉ログ（ORDER_CREATED / ORDER_FILLED のエントリー注文）を削除する。
+
+        決済注文（close_reason 付き）は削除しない。
+        """
+        if not broker_order_ids:
+            return 0
+        entry_filter = self._is_entry_order_filter()
+        q = self.db.query(TradeAnalyticsEvent).filter(
+            TradeAnalyticsEvent.broker_order_id.in_(broker_order_ids),
+            TradeAnalyticsEvent.event_type.in_(("ORDER_CREATED", "ORDER_FILLED")),
+            entry_filter,
+        )
+        removed = q.delete(synchronize_session=False)
+        self.db.commit()
+        return int(removed)

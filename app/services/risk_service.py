@@ -358,6 +358,13 @@ class RiskService:
                         "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
                         "price": current_price, "change_pct": round(change_pct, 2),
                     }
+                    sl_closed = self.analytics.plan_closed_lots_for_symbol(
+                        symbol=pos.symbol,
+                        direction=pos_type,
+                        close_qty=float(abs(pos.qty)),
+                    )
+                    if sl_closed:
+                        sl_details["closed_lots"] = sl_closed
                     if entry_name:
                         sl_details["strategy_name"] = entry_name
                         sl_details["entry_strategy_name"] = entry_name
@@ -381,7 +388,11 @@ class RiskService:
                     )
                     cooldown_min = int(bot_setting.entry_cooldown_after_stop_loss_min or 0)
                     if cooldown_min > 0:
-                        entry_attribution.record_stop_loss(pos.symbol, cooldown_minutes=cooldown_min)
+                        entry_attribution.record_stop_loss(
+                            pos.symbol,
+                            cooldown_minutes=cooldown_min,
+                            blocked_entry_side="BUY" if pos_type == "long" else "SELL",
+                        )
                     self.notification.notify(
                         NotificationEvent.STOP_LOSS_TRIGGERED,
                         f"Stop loss [{pos_type}]: {pos.symbol} {abs(pos.qty)}株 @ {current_price} ({round(change_pct, 2)}%)",
@@ -405,6 +416,13 @@ class RiskService:
                         "symbol": pos.symbol, "qty": pos.qty, "pos_type": pos_type,
                         "price": current_price, "change_pct": round(change_pct, 2),
                     }
+                    tp_closed = self.analytics.plan_closed_lots_for_symbol(
+                        symbol=pos.symbol,
+                        direction=pos_type,
+                        close_qty=float(abs(pos.qty)),
+                    )
+                    if tp_closed:
+                        tp_details["closed_lots"] = tp_closed
                     if entry_name:
                         tp_details["strategy_name"] = entry_name
                         tp_details["entry_strategy_name"] = entry_name

@@ -156,7 +156,10 @@ class _DummyResult:
 class _DummyTradingService:
     def __init__(self, *, repo=None) -> None:
         self.calls = 0
-        self.analytics = type("Analytics", (), {"repo": repo})()
+        self.analytics = type("Analytics", (), {
+            "repo": repo,
+            "get_open_lot_qty": lambda _self, _sym, _dir, **_: 0.0,
+        })()
 
     def place_order(self, _request) -> object:
         self.calls += 1

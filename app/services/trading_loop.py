@@ -623,8 +623,12 @@ class TradingLoop:
     ) -> None:
         """シグナル評価結果に基づいて売買注文を実行する。"""
         pos = positions_all.get(symbol)
-        has_long = pos is not None and pos.qty > 0
-        has_short = pos is not None and pos.qty < 0
+        broker_long = pos is not None and pos.qty > 0
+        broker_short = pos is not None and pos.qty < 0
+        db_open_long = trading_svc.analytics.get_open_lot_qty(symbol, "long")
+        db_open_short = trading_svc.analytics.get_open_lot_qty(symbol, "short")
+        has_long = broker_long or db_open_long > 0
+        has_short = broker_short or db_open_short > 0
         order_ctx = {
             "strategy_name": strategy_name or None,
             "strategy_type": strategy_type or None,
@@ -688,11 +692,17 @@ class TradingLoop:
                     symbol, pending_sell,
                 )
                 return
+            if db_open_short > 0:
+                logger.info("Skip auto SHORT: open short lot exists in analytics for %s", symbol)
+                return
             if trading_svc.analytics.repo.has_recent_entry_fill(symbol, "SELL", within_seconds=120):
                 logger.info("Skip auto SHORT: recent short entry fill exists for %s", symbol)
                 return
 
         if result.signal == "BUY" and not has_long and not has_short:
+            if db_open_long > 0:
+                logger.info("Skip auto LONG: open long lot exists in analytics for %s", symbol)
+                return
             if trading_svc.analytics.repo.has_recent_entry_fill(symbol, "BUY", within_seconds=120):
                 logger.info("Skip auto LONG: recent long entry fill exists for %s", symbol)
                 return
@@ -702,9 +712,21 @@ class TradingLoop:
                 symbol,
                 db=db,
                 cooldown_minutes=cooldown_minutes,
+                entry_side="BUY",
             )
             if blocked:
                 logger.info("Skip auto BUY due to stop-loss cooldown: %s (%s)", symbol, reason)
+                return
+
+        if result.signal == "SELL" and short_ok and not has_long and not has_short:
+            blocked, reason = entry_attribution.is_entry_blocked(
+                symbol,
+                db=db,
+                cooldown_minutes=cooldown_minutes,
+                entry_side="SELL",
+            )
+            if blocked:
+                logger.info("Skip auto SHORT due to stop-loss cooldown: %s (%s)", symbol, reason)
                 return
 
         def _should_place(action_key: str) -> bool:

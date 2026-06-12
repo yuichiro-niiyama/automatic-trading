@@ -14,6 +14,12 @@ from app.core.trading_constants import (
 )
 from app.models.trade_analytics_event import TradeAnalyticsEvent
 from app.repositories.trade_analytics_repository import TradeAnalyticsRepository
+from app.services.position_lot_linking import (
+    closed_lots_from_exit,
+    match_round_trips_by_lots,
+    open_lot_qty,
+    plan_closed_lots,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +36,8 @@ EXIT_KIND_LABELS = {
     "ORDER_FILLED": "戦略決済",
 }
 UNMATCHED_ENTRY_EXPLANATION = (
-    "建玉後に損切・利確・終場・戦略決済のいずれのイベントも記録されていません。"
-    "実際に決済済みなら分析ログの書き込み失敗です。"
+    "建玉注文IDに対応する決済イベントが記録されていません。"
+    "二重エントリーやログ欠落が疑われます。"
 )
 _TRIP_EXIT_FIELD: dict[str, str] = {
     "STOP_LOSS_TRIGGERED": "stop_loss",
@@ -219,16 +225,25 @@ class TradeAnalyticsService:
         created_at: Optional[datetime] = None,
     ) -> None:
         """終場前の自動決済を分析イベントとして記録する（エントリー戦略に帰属）。"""
+        base_at = created_at or datetime.now(timezone.utc)
+        if base_at.tzinfo is None:
+            base_at = base_at.replace(tzinfo=timezone.utc)
+        close_direction = "long" if (side or "").upper() == "SELL" else "short"
+        closed_lots = self.plan_closed_lots_for_symbol(
+            symbol=symbol,
+            direction=close_direction,
+            close_qty=float(qty),
+            before=base_at,
+        )
         details: dict[str, Any] = {
             "reason": reason,
             "broker_order_id": broker_order_id,
             "exit_channel": "session_close",
         }
+        if closed_lots:
+            details["closed_lots"] = closed_lots
         if strategy_name:
             details["entry_strategy_name"] = strategy_name
-        base_at = created_at or datetime.now(timezone.utc)
-        if base_at.tzinfo is None:
-            base_at = base_at.replace(tzinfo=timezone.utc)
         self.record(
             "SESSION_CLOSE_TRIGGERED",
             symbol=symbol,
@@ -257,6 +272,155 @@ class TradeAnalyticsService:
             close_reason=reason,
             created_at=base_at + timedelta(milliseconds=1),
         )
+
+    def plan_closed_lots_for_symbol(
+        self,
+        *,
+        symbol: str,
+        direction: str,
+        close_qty: float,
+        before: Optional[datetime] = None,
+        lookback_days: int = 7,
+    ) -> list[dict[str, Any]]:
+        """決済記録前に、閉じる建玉ロット（entry broker_order_id）を計算する。"""
+        if close_qty <= 0 or not symbol:
+            return []
+        since = datetime.now(timezone.utc) - timedelta(days=max(lookback_days, 1))
+        if direction == "long":
+            entries = [
+                e for e in self.repo.list_long_entry_fills_chronological(since=since, limit=500)
+                if e.symbol == symbol
+            ]
+        else:
+            entries = [
+                e for e in self.repo.list_short_entry_fills_chronological(since=since, limit=500)
+                if e.symbol == symbol
+            ]
+        exits = [
+            e for e in self.repo.list_exit_events_chronological(since=since, limit=500)
+            if e.symbol == symbol and self.close_direction(e) == direction
+        ]
+        if before is not None:
+            before_utc = before if before.tzinfo else before.replace(tzinfo=timezone.utc)
+            entries = [e for e in entries if e.created_at and e.created_at <= before_utc]
+            exits = [e for e in exits if e.created_at and e.created_at < before_utc]
+        return plan_closed_lots(entries, exits, close_qty=close_qty)
+
+    def get_open_lot_qty(self, symbol: str, direction: str, *, lookback_days: int = 7) -> float:
+        """DB 上の未決済ロット株数（ブローカー反映遅延より信頼）。"""
+        since = datetime.now(timezone.utc) - timedelta(days=max(lookback_days, 1))
+        if direction == "long":
+            entries = [
+                e for e in self.repo.list_long_entry_fills_chronological(since=since, limit=500)
+                if e.symbol == symbol
+            ]
+        else:
+            entries = [
+                e for e in self.repo.list_short_entry_fills_chronological(since=since, limit=500)
+                if e.symbol == symbol
+            ]
+        exits = [
+            e for e in self.repo.list_exit_events_chronological(since=since, limit=500)
+            if e.symbol == symbol and self.close_direction(e) == direction
+        ]
+        return open_lot_qty(entries, exits)
+
+    def repair_exit_lot_links(self, *, since: Optional[datetime] = None) -> int:
+        """closed_lots 未設定の決済イベントへ、ロット紐付けを遡及付与する。"""
+        since = since or (datetime.now(timezone.utc) - timedelta(days=30))
+        long_entries = self.repo.list_long_entry_fills_chronological(since=since, limit=500)
+        short_entries = self.repo.list_short_entry_fills_chronological(since=since, limit=500)
+        exits = self.repo.list_exit_events_chronological(since=since, limit=500)
+        repaired = 0
+        for ex in exits:
+            if closed_lots_from_exit(ex):
+                continue
+            direction = self.close_direction(ex)
+            if not direction or not ex.symbol:
+                continue
+            entries = [
+                e for e in (long_entries if direction == "long" else short_entries)
+                if e.symbol == ex.symbol and e.created_at and ex.created_at and e.created_at <= ex.created_at
+            ]
+            prior_exits = [
+                e for e in exits
+                if e.symbol == ex.symbol
+                and self.close_direction(e) == direction
+                and e.created_at
+                and ex.created_at
+                and e.created_at < ex.created_at
+            ]
+            planned = plan_closed_lots(entries, prior_exits, close_qty=float(ex.qty or 0))
+            if not planned:
+                continue
+            details = dict(ex.details or {})
+            details["closed_lots"] = planned
+            ex.details = details
+            repaired += 1
+        if repaired:
+            self.db.commit()
+        return repaired
+
+    def collect_unmatched_entry_lots(
+        self,
+        *,
+        since: Optional[datetime] = None,
+        limit: int = 5000,
+    ) -> list[dict[str, Any]]:
+        """未決済ロット（決済イベントと突合できなかった建玉）を列挙する。"""
+        since = since or datetime(2020, 1, 1, tzinfo=timezone.utc)
+        self.repair_exit_lot_links(since=since)
+        long_entries = self.repo.list_long_entry_fills_chronological(since=since, limit=limit)
+        short_entries = self.repo.list_short_entry_fills_chronological(since=since, limit=limit)
+        exit_events = self.repo.list_exit_events_chronological(since=since, limit=limit)
+        long_block = self._direction_summary_block("long", long_entries, exit_events)
+        short_block = self._direction_summary_block("short", short_entries, exit_events)
+        rows = long_block["unmatched_entries"] + short_block["unmatched_entries"]
+        for row in rows:
+            lot_id = row.get("entry_broker_order_id")
+            if not lot_id:
+                continue
+            row["explanation"] = UNMATCHED_ENTRY_EXPLANATION
+        return rows
+
+    def prune_orphan_entry_logs(
+        self,
+        *,
+        since: Optional[datetime] = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """幽霊建玉ログ（未突合エントリー注文）を削除する。取引・Pnl には影響しない。"""
+        unmatched = self.collect_unmatched_entry_lots(since=since)
+        lot_ids = sorted({
+            str(row["entry_broker_order_id"])
+            for row in unmatched
+            if row.get("entry_broker_order_id")
+        })
+        preview = [
+            {
+                "entry_broker_order_id": row.get("entry_broker_order_id"),
+                "symbol": row.get("symbol"),
+                "direction": row.get("direction"),
+                "qty": row.get("qty"),
+                "entry_at": row.get("entry_at"),
+            }
+            for row in unmatched
+        ]
+        if dry_run:
+            return {
+                "dry_run": True,
+                "orphan_lot_count": len(lot_ids),
+                "orphan_lot_ids": lot_ids,
+                "orphans": preview,
+            }
+        removed = self.repo.delete_entry_order_events_by_broker_order_ids(lot_ids)
+        return {
+            "dry_run": False,
+            "orphan_lot_count": len(lot_ids),
+            "orphan_lot_ids": lot_ids,
+            "events_removed": removed,
+            "orphans": preview,
+        }
 
     def repair_exit_strategy_attribution(self, *, since: Optional[datetime] = None) -> int:
         """戦略名欠落の決済イベントに、直前のエントリー戦略を書き戻す。"""
@@ -408,6 +572,8 @@ class TradeAnalyticsService:
         matched, unmatched = TradeAnalyticsService.match_round_trips(
             entry_fills, filtered_exits, direction=direction,
         )
+        for row in unmatched:
+            row["explanation"] = UNMATCHED_ENTRY_EXPLANATION
         sl = sum(1 for e in filtered_exits if e.event_type == "STOP_LOSS_TRIGGERED")
         tp = sum(1 for e in filtered_exits if e.event_type == "TAKE_PROFIT_TRIGGERED")
         session = sum(1 for e in filtered_exits if e.event_type == "SESSION_CLOSE_TRIGGERED")
@@ -443,96 +609,14 @@ class TradeAnalyticsService:
         *,
         direction: str = "long",
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """建玉約定と決済を株数単位 FIFO で突合する。"""
-        from collections import defaultdict
-
-        dir_label = "ロング" if direction == "long" else "ショート"
-
-        lots: list[dict[str, Any]] = []
-        for ent in entry_fills:
-            qty = float(ent.qty) if ent.qty is not None else 0.0
-            if qty <= 0:
-                continue
-            lots.append({
-                "event": ent,
-                "symbol": ent.symbol or "",
-                "qty_remaining": qty,
-            })
-
-        exits_by_symbol: dict[str, list[TradeAnalyticsEvent]] = defaultdict(list)
-        for ex in exit_events:
-            if ex.symbol:
-                exits_by_symbol[ex.symbol].append(ex)
-        for sym in exits_by_symbol:
-            exits_by_symbol[sym].sort(
-                key=TradeAnalyticsService._event_at_utc,
-            )
-
-        matched: list[dict[str, Any]] = []
-        lots_by_symbol: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for lot in lots:
-            lots_by_symbol[lot["symbol"]].append(lot)
-
-        for sym, exits in exits_by_symbol.items():
-            symbol_lots = lots_by_symbol.get(sym, [])
-            lot_idx = 0
-            for ex in exits:
-                exit_qty = float(ex.qty) if ex.qty is not None else 0.0
-                if exit_qty <= 0:
-                    continue
-                ex_at = TradeAnalyticsService._event_at_utc(ex)
-                while (
-                    lot_idx < len(symbol_lots)
-                    and float(symbol_lots[lot_idx]["qty_remaining"]) <= 1e-9
-                ):
-                    lot_idx += 1
-                if lot_idx >= len(symbol_lots):
-                    break
-                if ex_at < TradeAnalyticsService._event_at_utc(symbol_lots[lot_idx]["event"]):
-                    continue
-                remaining_exit = exit_qty
-                while remaining_exit > 1e-9 and lot_idx < len(symbol_lots):
-                    lot = symbol_lots[lot_idx]
-                    ent = lot["event"]
-                    lot_remaining = float(lot["qty_remaining"])
-                    if lot_remaining <= 1e-9:
-                        lot_idx += 1
-                        continue
-                    take = min(remaining_exit, lot_remaining)
-                    matched.append({
-                        "direction": direction,
-                        "direction_label": dir_label,
-                        "symbol": sym,
-                        "entry_at": ent.created_at.isoformat(),
-                        "exit_at": ex.created_at.isoformat(),
-                        "entry_strategy": ent.strategy_name,
-                        "exit_kind": TradeAnalyticsService._exit_kind_for_event(ex),
-                        "exit_event_type": ex.event_type,
-                        "qty": take,
-                    })
-                    lot["qty_remaining"] = lot_remaining - take
-                    remaining_exit -= take
-                    if lot["qty_remaining"] <= 1e-9:
-                        lot_idx += 1
-
-        unmatched_entries: list[dict[str, Any]] = []
-        for lot in lots:
-            remaining = float(lot["qty_remaining"])
-            if remaining <= 1e-9:
-                continue
-            ent = lot["event"]
-            unmatched_entries.append({
-                "direction": direction,
-                "direction_label": dir_label,
-                "symbol": lot["symbol"],
-                "entry_at": ent.created_at.isoformat(),
-                "strategy_name": ent.strategy_name,
-                "qty": remaining,
-                "status": "exit_not_recorded",
-                "explanation": UNMATCHED_ENTRY_EXPLANATION,
-            })
-
-        return matched, unmatched_entries
+        """建玉ロットID（broker_order_id）で決済と突合する。"""
+        matched, unmatched = match_round_trips_by_lots(
+            entry_fills, exit_events, direction=direction,
+        )
+        for row in matched:
+            et = row.get("exit_event_type", "")
+            row["exit_kind"] = EXIT_KIND_LABELS.get(et, et)
+        return matched, unmatched
 
     def repair_missing_entry_fills(self, *, since: Optional[datetime] = None) -> int:
         """ORDER_CREATED 済み・ORDER_FILLED 未記録のエントリー注文に約定イベントを補完する。"""
@@ -636,6 +720,7 @@ class TradeAnalyticsService:
         """銘柄・戦略別の集計と調整提案を返す。"""
         since, period_key, period_label = resolve_period_since(period, days=days)
         self.repair_missing_entry_fills(since=since)
+        self.repair_exit_lot_links(since=since)
         self.repair_exit_strategy_attribution(since=since)
 
         long_entries = self.repo.list_long_entry_fills_chronological(since=since, limit=500)

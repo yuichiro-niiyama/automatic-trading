@@ -98,6 +98,10 @@ class UnmatchedEntryRow(BaseModel):
     direction_label: str = "ロング"
     symbol: str
     entry_at: str
+    entry_broker_order_id: Optional[str] = Field(
+        default=None,
+        description="建玉注文の broker_order_id（ロットID）。",
+    )
     strategy_name: Optional[str] = None
     qty: Optional[float] = None
     status: str = "exit_not_recorded"

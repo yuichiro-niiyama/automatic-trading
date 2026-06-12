@@ -1,6 +1,6 @@
 """paper/live 共通の取引オーケストレーションサービス。"""
 
-from typing import Optional
+from typing import Optional, Any
 
 import logging
 import uuid
@@ -251,6 +251,19 @@ class TradingService:
                     )
                     entry_name = entry.get("strategy_name") if entry else request.strategy_name
                     entry_type = entry.get("strategy_type") if entry else request.strategy_type
+                    close_qty = float(synced.filled_qty or resolved_qty)
+                    closed_lots = self.analytics.plan_closed_lots_for_symbol(
+                        symbol=request.symbol,
+                        direction="long",
+                        close_qty=close_qty,
+                    )
+                    long_exit_details: dict[str, Any] = {
+                        "entry_strategy_name": entry_name,
+                        "exit_channel": "strategy_signal",
+                        "broker_order_id": broker_order_id,
+                    }
+                    if closed_lots:
+                        long_exit_details["closed_lots"] = closed_lots
                     self.analytics.record(
                         "STRATEGY_EXIT_TRIGGERED",
                         symbol=request.symbol,
@@ -265,11 +278,7 @@ class TradingService:
                         idempotency_key=TradeAnalyticsService.order_idempotency_key(
                             "STRATEGY_EXIT_TRIGGERED", broker_order_id,
                         ),
-                        details={
-                            "entry_strategy_name": entry_name,
-                            "exit_channel": "strategy_signal",
-                            "broker_order_id": broker_order_id,
-                        },
+                        details=long_exit_details,
                     )
                     entry_attribution.clear_entry(request.symbol)
                 if (
@@ -283,6 +292,20 @@ class TradingService:
                     )
                     entry_name = entry.get("strategy_name") if entry else request.strategy_name
                     entry_type = entry.get("strategy_type") if entry else request.strategy_type
+                    cover_qty = float(synced.filled_qty or resolved_qty)
+                    closed_lots = self.analytics.plan_closed_lots_for_symbol(
+                        symbol=request.symbol,
+                        direction="short",
+                        close_qty=cover_qty,
+                    )
+                    exit_details: dict[str, Any] = {
+                        "entry_strategy_name": entry_name,
+                        "exit_channel": "strategy_signal",
+                        "position_side": "short",
+                        "broker_order_id": broker_order_id,
+                    }
+                    if closed_lots:
+                        exit_details["closed_lots"] = closed_lots
                     self.analytics.record(
                         "STRATEGY_EXIT_TRIGGERED",
                         symbol=request.symbol,
@@ -297,15 +320,18 @@ class TradingService:
                         idempotency_key=TradeAnalyticsService.order_idempotency_key(
                             "STRATEGY_EXIT_TRIGGERED", broker_order_id,
                         ),
-                        details={
-                            "entry_strategy_name": entry_name,
-                            "exit_channel": "strategy_signal",
-                            "position_side": "short",
-                            "broker_order_id": broker_order_id,
-                        },
+                        details=exit_details,
                     )
                     entry_attribution.clear_entry(request.symbol)
                 fill_recorded_at = datetime.now(timezone.utc)
+                is_entry_fill = not order_details.get("close_reason")
+                fill_details: dict[str, Any] = {**order_details, "status": synced.status}
+                if is_entry_fill:
+                    fill_details["position_lot_id"] = broker_order_id
+                    if request.side == "BUY" and current_qty >= 0:
+                        fill_details["position_direction"] = "long"
+                    elif request.side == "SELL" and current_qty <= 0:
+                        fill_details["position_direction"] = "short"
                 self.analytics.record(
                     "ORDER_FILLED",
                     symbol=request.symbol,
@@ -318,7 +344,7 @@ class TradingService:
                     trading_mode=self.trading_mode,
                     broker_order_id=broker_order_id,
                     idempotency_key=TradeAnalyticsService.order_idempotency_key("ORDER_FILLED", broker_order_id),
-                    details={"status": synced.status},
+                    details=fill_details,
                     created_at=fill_recorded_at,
                 )
             return synced
