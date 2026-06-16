@@ -247,6 +247,32 @@ class TradeAnalyticsRepository(BaseRepository):
             is not None
         )
 
+    def has_pending_entry_order(
+        self,
+        symbol: str,
+        side: str,
+        *,
+        within_seconds: int = 300,
+    ) -> bool:
+        """直近の建玉注文（ORDER_CREATED・未決済）があるか。"""
+        from datetime import datetime, timedelta, timezone
+
+        since = datetime.now(timezone.utc) - timedelta(seconds=max(within_seconds, 1))
+        filters = (
+            TradeAnalyticsEvent.symbol == symbol,
+            TradeAnalyticsEvent.event_type == "ORDER_CREATED",
+            TradeAnalyticsEvent.side == side.upper(),
+            TradeAnalyticsEvent.created_at >= since,
+            *self._is_entry_order_filter(),
+        )
+        return (
+            self.db.query(TradeAnalyticsEvent.id)
+            .filter(*filters)
+            .limit(1)
+            .first()
+            is not None
+        )
+
     def list_exit_events_chronological(
         self,
         *,

@@ -27,6 +27,7 @@ from app.schemas.position import (
     PositionSyncResponse,
 )
 from app.services.audit_service import AuditService
+from app.services.symbol_exposure_guard import EntryIntent, SymbolExposureGuard
 from app.services.trade_analytics_service import TradeAnalyticsService
 from app.services.broker_order_helpers import (
     broker_row_to_response,
@@ -141,6 +142,33 @@ class TradingService:
         current_qty = self._fetch_position_qty(request.symbol)
         open_rows = self._fetch_open_order_rows()
         pending_qty = pending_qty_for_symbol(open_rows, request.symbol, request.side)
+
+        dup_reason = None
+        try:
+            guard = SymbolExposureGuard(self.analytics, self.broker)
+            intent = guard.classify_intent(request.side, current_qty)
+            if intent in (EntryIntent.OPEN_LONG, EntryIntent.OPEN_SHORT):
+                dup_reason = guard.block_reason_for_new_entry(
+                    request.symbol,
+                    request.side,
+                    open_order_rows=open_rows,
+                )
+        except Exception:
+            logger.debug(
+                "Exposure guard skipped for %s",
+                request.symbol,
+                exc_info=True,
+            )
+        if dup_reason:
+            logger.info(
+                "Reject duplicate entry: %s %s — %s",
+                request.symbol, request.side, dup_reason,
+            )
+            return self._build_rejected_response(
+                request, dup_reason, qty=resolved_qty,
+                sizing_method=sizing_method,
+                order_notional_usd=notional_usd,
+            )
 
         bot_setting = BotSettingRepository(self.db).get_latest()
         budget_capital = float(bot_setting.base_capital) if bot_setting and bot_setting.base_capital > 0 else None

@@ -154,11 +154,19 @@ class _DummyResult:
 
 
 class _DummyTradingService:
-    def __init__(self, *, repo=None) -> None:
+    def __init__(self, *, repo=None, broker_qty: float = 0.0) -> None:
         self.calls = 0
         self.analytics = type("Analytics", (), {
             "repo": repo,
             "get_open_lot_qty": lambda _self, _sym, _dir, **_: 0.0,
+        })()
+        self.broker = type("Broker", (), {
+            "get_positions": lambda _self: type(
+                "Resp", (), {"status": "ok", "positions": []},
+            )(),
+            "get_orders": lambda _self, history=False: type(
+                "Resp", (), {"status": "ok", "orders": []},
+            )(),
         })()
 
     def place_order(self, _request) -> object:
@@ -276,3 +284,19 @@ class TestTradingLoopEntryGuards:
             **_signal_kwargs(db_session, symbol="US.SOFI"),
         )
         assert svc.calls == 0
+
+    def test_skips_second_signal_same_symbol_in_cycle(
+        self, db_session: Session, settings: Settings,
+    ) -> None:
+        """同一サイクルで銘柄あたり1シグナルだけ実行する。"""
+        targets = [
+            {"symbol": "US.SOFI", "strategy_name": "a"},
+            {"symbol": "US.SOFI", "strategy_name": "b"},
+        ]
+        results = [
+            type("R", (), {"signal": "BUY", "score": 0.3})(),
+            type("R", (), {"signal": "BUY", "score": 0.8})(),
+        ]
+        picked = TradingLoop._pick_one_signal_per_symbol(targets, results)
+        assert len(picked) == 1
+        assert picked[0][0]["strategy_name"] == "b"

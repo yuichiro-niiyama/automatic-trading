@@ -22,13 +22,14 @@ from app.repositories.strategy_set_repository import (
 from app.repositories.watchlist_repository import WatchlistRepository
 from app.core.trading_constants import AUTO_SCHEDULE_INTERVAL_SEC, DEFAULT_CYCLE_INTERVAL_SEC, USMarketSession
 from app.factories.broker_factory import BrokerFactory
-from app.services.broker_order_helpers import filter_open_orders, pending_qty_for_symbol
+from app.services.broker_order_helpers import filter_open_orders
 from app.services.cache_service import setting_cache
 from app.services.risk_service import RiskService, RuntimeRiskSnapshot
 from app.services.signal_service import SignalService
 from app.services.trading_mode_policy import TradingModePolicy
 from app.services import entry_attribution
 from app.services.order_sizing import resolve_order_qty
+from app.services.symbol_exposure_guard import SymbolExposureGuard
 from app.services.trade_analytics_service import TradeAnalyticsService
 from app.services.trading_service import TradingService
 from app.schemas.order import OrderRequest
@@ -62,6 +63,7 @@ class TradingLoop:
         self._auto_close_done = False
         self._placed_minute_keys: set[str] = set()
         self._placed_minute_bucket = ""
+        self._cycle_entry_keys: set[tuple[str, str]] = set()
 
     @property
     def is_running(self) -> bool:
@@ -414,6 +416,7 @@ class TradingLoop:
         analytics = TradeAnalyticsService(db)
         block_auto_entry = bool(bot_setting.auto_close_before_end and self._auto_close_done)
         cooldown_min = int(bot_setting.entry_cooldown_after_stop_loss_min or 0)
+        self._cycle_entry_keys.clear()
 
         # 損切・利確をシグナル評価より先に実行（決済前の新規エントリーを防ぐ）
         managed_symbols = [s for s in positions_all if s not in excluded_symbols]
@@ -480,11 +483,10 @@ class TradingLoop:
                 logger.exception("Batch signal evaluation failed")
                 results = []
 
-            for i, result in enumerate(results):
-                if i >= len(eval_targets):
-                    break
+            actionable = self._pick_one_signal_per_symbol(eval_targets, results)
+
+            for tgt, result in actionable:
                 try:
-                    tgt = eval_targets[i]
                     minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
                     if result.signal in ("BUY", "SELL"):
                         analytics.record(
@@ -501,23 +503,6 @@ class TradingLoop:
                                 result.signal, tgt["symbol"], tgt["strategy_name"], minute_key,
                             ),
                             details={"strategy_name": result.strategy_name},
-                        )
-                    elif result.filtered_signal in ("BUY", "SELL"):
-                        blocked = result.filtered_signal
-                        analytics.record(
-                            "SIGNAL_FILTERED",
-                            symbol=tgt["symbol"],
-                            strategy_name=tgt["strategy_name"],
-                            strategy_type=tgt["strategy_type"],
-                            signal=blocked,
-                            score=result.score,
-                            price=result.latest_price,
-                            trading_mode=trading_svc.trading_mode,
-                            message=result.message,
-                            idempotency_key=TradeAnalyticsService.signal_idempotency_key(
-                                blocked, tgt["symbol"], tgt["strategy_name"], minute_key,
-                            ),
-                            details={"strategy_name": result.strategy_name, "filtered": True},
                         )
                     self._execute_signal(
                         tgt["symbol"],
@@ -538,6 +523,55 @@ class TradingLoop:
                     )
                 except Exception:
                     logger.exception("Error processing signal for %s", tgt.get("symbol", "?"))
+
+            # シグナルは記録するが発注しない（集約で落ちた戦略）
+            actionable_keys = {
+                (t["symbol"], t["strategy_name"], result.signal)
+                for t, result in actionable
+                if result.signal in ("BUY", "SELL")
+            }
+            for tgt, result in zip(eval_targets, results):
+                key = (tgt["symbol"], tgt["strategy_name"], result.signal)
+                if result.signal not in ("BUY", "SELL"):
+                    continue
+                if key in actionable_keys:
+                    continue
+                minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+                analytics.record(
+                    f"SIGNAL_{result.signal}",
+                    symbol=tgt["symbol"],
+                    strategy_name=tgt["strategy_name"],
+                    strategy_type=tgt["strategy_type"],
+                    signal=result.signal,
+                    score=result.score,
+                    price=result.latest_price,
+                    trading_mode=trading_svc.trading_mode,
+                    message=result.message,
+                    idempotency_key=TradeAnalyticsService.signal_idempotency_key(
+                        result.signal, tgt["symbol"], tgt["strategy_name"], minute_key,
+                    ),
+                    details={"strategy_name": result.strategy_name, "aggregated_out": True},
+                )
+
+            for tgt, result in zip(eval_targets, results):
+                if result.filtered_signal in ("BUY", "SELL"):
+                    minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
+                    blocked = result.filtered_signal
+                    analytics.record(
+                        "SIGNAL_FILTERED",
+                        symbol=tgt["symbol"],
+                        strategy_name=tgt["strategy_name"],
+                        strategy_type=tgt["strategy_type"],
+                        signal=blocked,
+                        score=result.score,
+                        price=result.latest_price,
+                        trading_mode=trading_svc.trading_mode,
+                        message=result.message,
+                        idempotency_key=TradeAnalyticsService.signal_idempotency_key(
+                            blocked, tgt["symbol"], tgt["strategy_name"], minute_key,
+                        ),
+                        details={"strategy_name": result.strategy_name, "filtered": True},
+                    )
 
         try:
             trading_svc.evaluate_pending_orders()
@@ -602,6 +636,22 @@ class TradingLoop:
                     price_by_symbol[sym] = nominal_price
         return positions_all, price_by_symbol, rows
 
+    @staticmethod
+    def _pick_one_signal_per_symbol(
+        eval_targets: list[dict],
+        results: list,
+    ) -> list[tuple[dict, object]]:
+        """銘柄あたり最大1シグナルだけ実行対象にする（二重エントリー防止の最終関門）。"""
+        best_by_symbol: dict[str, tuple[dict, object]] = {}
+        for tgt, result in zip(eval_targets, results):
+            if result.signal not in ("BUY", "SELL"):
+                continue
+            sym = tgt["symbol"]
+            cur = best_by_symbol.get(sym)
+            if cur is None or (result.score or 0.0) > (cur[1].score or 0.0):
+                best_by_symbol[sym] = (tgt, result)
+        return list(best_by_symbol.values())
+
     def _execute_signal(
         self,
         symbol: str,
@@ -622,13 +672,14 @@ class TradingLoop:
         strategy_type: str = "",
     ) -> None:
         """シグナル評価結果に基づいて売買注文を実行する。"""
+        guard = SymbolExposureGuard(trading_svc.analytics, trading_svc.broker)
         pos = positions_all.get(symbol)
-        broker_long = pos is not None and pos.qty > 0
-        broker_short = pos is not None and pos.qty < 0
-        db_open_long = trading_svc.analytics.get_open_lot_qty(symbol, "long")
-        db_open_short = trading_svc.analytics.get_open_lot_qty(symbol, "short")
-        has_long = broker_long or db_open_long > 0
-        has_short = broker_short or db_open_short > 0
+        broker_qty = float(pos.qty) if pos is not None else guard._fetch_broker_qty(symbol)
+        exp = guard.snapshot(symbol, broker_qty=broker_qty, open_order_rows=open_order_rows)
+        has_long = exp.has_long
+        has_short = exp.has_short
+        db_open_short = exp.open_short_lots
+        db_open_long = exp.open_long_lots
         order_ctx = {
             "strategy_name": strategy_name or None,
             "strategy_type": strategy_type or None,
@@ -675,37 +726,14 @@ class TradingLoop:
             logger.info("Skip auto %s due to post-auto-close guard: %s", result.signal, symbol)
             return
 
-        if result.signal == "BUY" and not has_long and not has_short:
-            pending_buy = pending_qty_for_symbol(open_order_rows, symbol, "BUY")
-            if pending_buy > 0:
-                logger.info(
-                    "Skip auto BUY: pending buy order exists for %s (qty=%s)",
-                    symbol, pending_buy,
-                )
-                return
-
-        if result.signal == "SELL" and short_ok and not has_long and not has_short:
-            pending_sell = pending_qty_for_symbol(open_order_rows, symbol, "SELL")
-            if pending_sell > 0:
-                logger.info(
-                    "Skip auto SHORT: pending sell order exists for %s (qty=%s)",
-                    symbol, pending_sell,
-                )
-                return
-            if db_open_short > 0:
-                logger.info("Skip auto SHORT: open short lot exists in analytics for %s", symbol)
-                return
-            if trading_svc.analytics.repo.has_recent_entry_fill(symbol, "SELL", within_seconds=120):
-                logger.info("Skip auto SHORT: recent short entry fill exists for %s", symbol)
-                return
-
-        if result.signal == "BUY" and not has_long and not has_short:
-            if db_open_long > 0:
-                logger.info("Skip auto LONG: open long lot exists in analytics for %s", symbol)
-                return
-            if trading_svc.analytics.repo.has_recent_entry_fill(symbol, "BUY", within_seconds=120):
-                logger.info("Skip auto LONG: recent long entry fill exists for %s", symbol)
-                return
+        def _block_new_entry(side: str) -> bool:
+            reason = guard.block_reason_for_new_entry(
+                symbol, side, open_order_rows=open_order_rows,
+            )
+            if reason:
+                logger.info("Skip auto %s: %s — %s", side, symbol, reason)
+                return True
+            return False
 
         if result.signal == "BUY":
             blocked, reason = entry_attribution.is_entry_blocked(
@@ -737,26 +765,34 @@ class TradingLoop:
             return True
 
         def _track_position(side: str, order_qty: float, resp) -> None:
-            """約定後にローカルポジションスナップショットを更新し、同一サイクル内の二重エントリーを防ぐ。"""
+            """約定後にローカルスナップショットとブローカー建玉を更新し、同一サイクル内の二重エントリーを防ぐ。"""
+            nonlocal broker_qty, has_long, has_short, db_open_short
             if resp.status not in {"PENDING", "PARTIAL", "FILLED"}:
                 return
             filled = float(resp.filled_qty or order_qty or 0)
             if filled <= 0:
                 return
-            current = positions_all.get(symbol)
-            current_qty = float(current.qty) if current is not None else 0.0
+            current_qty = broker_qty
             if side == "BUY":
                 new_qty = current_qty + filled
             else:
                 new_qty = current_qty - filled
+            broker_qty = new_qty
             if abs(new_qty) < 1e-9:
                 positions_all.pop(symbol, None)
             else:
                 positions_all[symbol] = SimpleNamespace(symbol=symbol, qty=new_qty)
+            refreshed = guard.snapshot(symbol, broker_qty=broker_qty, open_order_rows=open_order_rows)
+            has_long = refreshed.has_long
+            has_short = refreshed.has_short
+            db_open_short = refreshed.open_short_lots
 
         if result.signal == "BUY" and long_ok:
             if has_short:
-                cover_qty = min(qty, abs(pos.qty))
+                short_qty = abs(broker_qty) if broker_qty < 0 else db_open_short
+                cover_qty = min(qty, short_qty)
+                if cover_qty <= 0:
+                    return
                 if not _should_place("auto_cover"):
                     return
                 resp = _order("BUY", cover_qty)
@@ -766,9 +802,17 @@ class TradingLoop:
                     symbol, cover_qty, resp.status, resp.message,
                 )
             elif not has_long:
+                cycle_key = (symbol, "LONG")
+                if cycle_key in self._cycle_entry_keys:
+                    logger.info("Skip auto LONG: already entered this cycle for %s", symbol)
+                    return
+                if _block_new_entry("BUY"):
+                    return
                 if not _should_place("auto_long"):
                     return
                 resp = _order("BUY", qty)
+                if resp.status in {"PENDING", "PARTIAL", "FILLED"}:
+                    self._cycle_entry_keys.add(cycle_key)
                 _track_position("BUY", qty, resp)
                 logger.info(
                     "Auto %s LONG(BUY) qty=%s status=%s: %s",
@@ -777,7 +821,8 @@ class TradingLoop:
 
         elif result.signal == "SELL" and short_ok:
             if has_long:
-                sell_qty = min(qty, pos.qty)
+                long_qty = broker_qty if broker_qty > 0 else db_open_long
+                sell_qty = min(qty, long_qty)
                 if not _should_place("auto_sell"):
                     return
                 resp = _order("SELL", sell_qty)
@@ -787,9 +832,17 @@ class TradingLoop:
                     symbol, sell_qty, resp.status, resp.message,
                 )
             elif not has_short:
+                cycle_key = (symbol, "SHORT")
+                if cycle_key in self._cycle_entry_keys:
+                    logger.info("Skip auto SHORT: already entered this cycle for %s", symbol)
+                    return
+                if _block_new_entry("SELL"):
+                    return
                 if not _should_place("auto_short"):
                     return
                 resp = _order("SELL", qty)
+                if resp.status in {"PENDING", "PARTIAL", "FILLED"}:
+                    self._cycle_entry_keys.add(cycle_key)
                 _track_position("SELL", qty, resp)
                 logger.info(
                     "Auto %s SHORT(SELL) qty=%s status=%s: %s",
