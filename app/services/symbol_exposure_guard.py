@@ -67,14 +67,41 @@ class SymbolExposureGuard:
         self.analytics = analytics
         self.broker = broker
 
-    def classify_intent(self, side: str, broker_qty: float) -> EntryIntent:
-        """注文 side とブローカー建玉から意図を分類。"""
+    def classify_intent(
+        self,
+        side: str,
+        broker_qty: float,
+        *,
+        open_long_lots: float = 0.0,
+        open_short_lots: float = 0.0,
+    ) -> EntryIntent:
+        """注文 side と建玉状態から意図を分類（DB未決済ロットを含む）。"""
         s = (side or "").upper()
         if s == "BUY":
-            return EntryIntent.COVER_SHORT if broker_qty < -1e-9 else EntryIntent.OPEN_LONG
+            if broker_qty < -1e-9 or open_short_lots > 1e-9:
+                return EntryIntent.COVER_SHORT
+            return EntryIntent.OPEN_LONG
         if s == "SELL":
-            return EntryIntent.CLOSE_LONG if broker_qty > 1e-9 else EntryIntent.OPEN_SHORT
+            if broker_qty > 1e-9 or open_long_lots > 1e-9:
+                return EntryIntent.CLOSE_LONG
+            return EntryIntent.OPEN_SHORT
         return EntryIntent.OTHER
+
+    def classify_intent_for_symbol(
+        self,
+        symbol: str,
+        side: str,
+        *,
+        broker_qty: Optional[float] = None,
+    ) -> EntryIntent:
+        """銘柄の最新建玉を見て意図を分類する。"""
+        exp = self.snapshot(symbol, broker_qty=broker_qty)
+        return self.classify_intent(
+            side,
+            exp.broker_qty,
+            open_long_lots=exp.open_long_lots,
+            open_short_lots=exp.open_short_lots,
+        )
 
     def snapshot(
         self,

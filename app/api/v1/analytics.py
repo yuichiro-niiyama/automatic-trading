@@ -61,5 +61,9 @@ def get_tuning_summary(
         db.commit()
     if svc.repair_missing_entry_fills(since=since):
         db.commit()
+    if svc.repair_misclassified_cover_fills(since=since):
+        db.commit()
+    if svc.repair_session_close_orphans(since=since):
+        db.commit()
     raw = svc.build_tuning_summary(period=period, days=days or 30)
     return TuningSummaryResponse.model_validate(raw)

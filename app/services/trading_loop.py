@@ -708,7 +708,7 @@ class TradingLoop:
             )
             return
 
-        def _order(side: str, order_qty: float):
+        def _order(side: str, order_qty: float, position_intent: str):
             return trading_svc.place_order(
                 OrderRequest(
                     symbol=symbol,
@@ -718,15 +718,29 @@ class TradingLoop:
                     session=session,
                     qty=order_qty,
                     confirmed=True,
+                    position_intent=position_intent,  # type: ignore[arg-type]
                     **order_ctx,
                 )
             )
+
+        def _mark_entry_placed() -> None:
+            """買戻し後の同一分ロング新規を防ぐ。"""
+            self._placed_minute_keys.add(f"auto_long_{symbol}_{minute_key}")
+            self._placed_minute_keys.add(f"auto_short_{symbol}_{minute_key}")
 
         if block_auto_entry and result.signal in {"BUY", "SELL"}:
             logger.info("Skip auto %s due to post-auto-close guard: %s", result.signal, symbol)
             return
 
         def _block_new_entry(side: str) -> bool:
+            open_long = guard.snapshot(symbol, broker_qty=broker_qty, open_order_rows=open_order_rows).open_long_lots
+            open_short = guard.snapshot(symbol, broker_qty=broker_qty, open_order_rows=open_order_rows).open_short_lots
+            if open_long > 1e-9 or open_short > 1e-9:
+                logger.info(
+                    "Skip auto %s: open lots exist on %s (long=%s short=%s)",
+                    side, symbol, open_long, open_short,
+                )
+                return True
             reason = guard.block_reason_for_new_entry(
                 symbol, side, open_order_rows=open_order_rows,
             )
@@ -795,8 +809,9 @@ class TradingLoop:
                     return
                 if not _should_place("auto_cover"):
                     return
-                resp = _order("BUY", cover_qty)
+                resp = _order("BUY", cover_qty, "cover_short")
                 _track_position("BUY", cover_qty, resp)
+                _mark_entry_placed()
                 logger.info(
                     "Auto %s COVER(SHORT) qty=%s status=%s: %s",
                     symbol, cover_qty, resp.status, resp.message,
@@ -810,7 +825,7 @@ class TradingLoop:
                     return
                 if not _should_place("auto_long"):
                     return
-                resp = _order("BUY", qty)
+                resp = _order("BUY", qty, "open_long")
                 if resp.status in {"PENDING", "PARTIAL", "FILLED"}:
                     self._cycle_entry_keys.add(cycle_key)
                 _track_position("BUY", qty, resp)
@@ -825,7 +840,7 @@ class TradingLoop:
                 sell_qty = min(qty, long_qty)
                 if not _should_place("auto_sell"):
                     return
-                resp = _order("SELL", sell_qty)
+                resp = _order("SELL", sell_qty, "close_long")
                 _track_position("SELL", sell_qty, resp)
                 logger.info(
                     "Auto %s SELL(LONG) qty=%s status=%s: %s",
@@ -840,7 +855,7 @@ class TradingLoop:
                     return
                 if not _should_place("auto_short"):
                     return
-                resp = _order("SELL", qty)
+                resp = _order("SELL", qty, "open_short")
                 if resp.status in {"PENDING", "PARTIAL", "FILLED"}:
                     self._cycle_entry_keys.add(cycle_key)
                 _track_position("SELL", qty, resp)

@@ -142,12 +142,12 @@ class TradingService:
         current_qty = self._fetch_position_qty(request.symbol)
         open_rows = self._fetch_open_order_rows()
         pending_qty = pending_qty_for_symbol(open_rows, request.symbol, request.side)
+        position_intent = self._resolve_position_intent(request, current_qty)
 
         dup_reason = None
         try:
             guard = SymbolExposureGuard(self.analytics, self.broker)
-            intent = guard.classify_intent(request.side, current_qty)
-            if intent in (EntryIntent.OPEN_LONG, EntryIntent.OPEN_SHORT):
+            if position_intent in ("open_long", "open_short"):
                 dup_reason = guard.block_reason_for_new_entry(
                     request.symbol,
                     request.side,
@@ -231,13 +231,14 @@ class TradingService:
             "strategy_name": request.strategy_name,
             "strategy_type": request.strategy_type,
             "signal": request.signal,
+            "position_intent": position_intent,
         }
         self.audit.log("ORDER_CREATED", "order", broker_order_id, order_details)
-        if request.strategy_name and request.signal == "BUY" and request.side == "BUY" and current_qty >= 0:
+        if position_intent == "open_long" and request.strategy_name:
             entry_attribution.record_entry(
                 request.symbol, request.strategy_name, request.strategy_type,
             )
-        elif request.strategy_name and request.signal == "SELL" and request.side == "SELL" and current_qty <= 0:
+        elif position_intent == "open_short" and request.strategy_name:
             entry_attribution.record_entry(
                 request.symbol, request.strategy_name, request.strategy_type,
             )
@@ -259,121 +260,14 @@ class TradingService:
         synced = self._fetch_order_response(broker_order_id)
         if synced is not None:
             if synced.status in ("FILLED", "PARTIAL"):
-                if request.strategy_name and request.signal == "BUY" and request.side == "BUY" and current_qty >= 0:
-                    entry_attribution.record_entry(
-                        request.symbol, request.strategy_name, request.strategy_type,
-                    )
-                elif request.strategy_name and request.signal == "SELL" and request.side == "SELL" and current_qty <= 0:
-                    entry_attribution.record_entry(
-                        request.symbol, request.strategy_name, request.strategy_type,
-                    )
-                fill_price = float(synced.filled_price) if synced.filled_price else current_price
-                if (
-                    request.side == "SELL"
-                    and request.strategy_name
-                    and request.signal == "SELL"
-                    and current_qty > 0
-                ):
-                    entry = entry_attribution.get_entry(request.symbol) or (
-                        self.analytics.lookup_entry_strategy(request.symbol)
-                    )
-                    entry_name = entry.get("strategy_name") if entry else request.strategy_name
-                    entry_type = entry.get("strategy_type") if entry else request.strategy_type
-                    close_qty = float(synced.filled_qty or resolved_qty)
-                    closed_lots = self.analytics.plan_closed_lots_for_symbol(
-                        symbol=request.symbol,
-                        direction="long",
-                        close_qty=close_qty,
-                    )
-                    long_exit_details: dict[str, Any] = {
-                        "entry_strategy_name": entry_name,
-                        "exit_channel": "strategy_signal",
-                        "broker_order_id": broker_order_id,
-                    }
-                    if closed_lots:
-                        long_exit_details["closed_lots"] = closed_lots
-                    self.analytics.record(
-                        "STRATEGY_EXIT_TRIGGERED",
-                        symbol=request.symbol,
-                        strategy_name=entry_name,
-                        strategy_type=entry_type,
-                        side="SELL",
-                        qty=synced.filled_qty or resolved_qty,
-                        price=fill_price,
-                        trading_mode=self.trading_mode,
-                        broker_order_id=broker_order_id,
-                        message="Strategy signal SELL (close long)",
-                        idempotency_key=TradeAnalyticsService.order_idempotency_key(
-                            "STRATEGY_EXIT_TRIGGERED", broker_order_id,
-                        ),
-                        details=long_exit_details,
-                    )
-                    entry_attribution.clear_entry(request.symbol)
-                if (
-                    request.side == "BUY"
-                    and request.strategy_name
-                    and request.signal == "BUY"
-                    and current_qty < 0
-                ):
-                    entry = entry_attribution.get_entry(request.symbol) or (
-                        self.analytics.lookup_entry_strategy(request.symbol)
-                    )
-                    entry_name = entry.get("strategy_name") if entry else request.strategy_name
-                    entry_type = entry.get("strategy_type") if entry else request.strategy_type
-                    cover_qty = float(synced.filled_qty or resolved_qty)
-                    closed_lots = self.analytics.plan_closed_lots_for_symbol(
-                        symbol=request.symbol,
-                        direction="short",
-                        close_qty=cover_qty,
-                    )
-                    exit_details: dict[str, Any] = {
-                        "entry_strategy_name": entry_name,
-                        "exit_channel": "strategy_signal",
-                        "position_side": "short",
-                        "broker_order_id": broker_order_id,
-                    }
-                    if closed_lots:
-                        exit_details["closed_lots"] = closed_lots
-                    self.analytics.record(
-                        "STRATEGY_EXIT_TRIGGERED",
-                        symbol=request.symbol,
-                        strategy_name=entry_name,
-                        strategy_type=entry_type,
-                        side="BUY",
-                        qty=synced.filled_qty or resolved_qty,
-                        price=fill_price,
-                        trading_mode=self.trading_mode,
-                        broker_order_id=broker_order_id,
-                        message="Strategy signal BUY (cover short)",
-                        idempotency_key=TradeAnalyticsService.order_idempotency_key(
-                            "STRATEGY_EXIT_TRIGGERED", broker_order_id,
-                        ),
-                        details=exit_details,
-                    )
-                    entry_attribution.clear_entry(request.symbol)
-                fill_recorded_at = datetime.now(timezone.utc)
-                is_entry_fill = not order_details.get("close_reason")
-                fill_details: dict[str, Any] = {**order_details, "status": synced.status}
-                if is_entry_fill:
-                    fill_details["position_lot_id"] = broker_order_id
-                    if request.side == "BUY" and current_qty >= 0:
-                        fill_details["position_direction"] = "long"
-                    elif request.side == "SELL" and current_qty <= 0:
-                        fill_details["position_direction"] = "short"
-                self.analytics.record(
-                    "ORDER_FILLED",
-                    symbol=request.symbol,
-                    strategy_name=request.strategy_name,
-                    strategy_type=request.strategy_type,
-                    signal=request.signal,
-                    side=request.side,
-                    qty=synced.filled_qty or resolved_qty,
-                    price=fill_price,
-                    trading_mode=self.trading_mode,
+                self._record_synced_fill(
+                    request=request,
+                    order_details=order_details,
+                    position_intent=position_intent,
+                    synced=synced,
+                    resolved_qty=resolved_qty,
+                    current_price=current_price,
                     broker_order_id=broker_order_id,
-                    idempotency_key=TradeAnalyticsService.order_idempotency_key("ORDER_FILLED", broker_order_id),
-                    details=fill_details,
-                    created_at=fill_recorded_at,
                 )
             return synced
 
@@ -702,6 +596,123 @@ class TradingService:
             )
             repaired += 1
         return repaired
+
+    def _resolve_position_intent(self, request: OrderRequest, current_qty: float) -> str:
+        """注文の建玉意図を解決する（明示指定 > DB未決済ロット > ブローカー建玉）。"""
+        if request.position_intent:
+            return request.position_intent
+        guard = SymbolExposureGuard(self.analytics, self.broker)
+        try:
+            return guard.classify_intent_for_symbol(
+                request.symbol,
+                request.side,
+                broker_qty=current_qty,
+            ).value
+        except Exception:
+            logger.debug(
+                "Intent resolution fell back to broker qty for %s",
+                request.symbol,
+                exc_info=True,
+            )
+            return guard.classify_intent(request.side, current_qty).value
+
+    def _record_synced_fill(
+        self,
+        *,
+        request: OrderRequest,
+        order_details: dict[str, Any],
+        position_intent: str,
+        synced: OrderResponse,
+        resolved_qty: float,
+        current_price: float,
+        broker_order_id: str,
+    ) -> None:
+        """約定同期後の分析ログを建玉意図に沿って記録する。"""
+        fill_price = float(synced.filled_price) if synced.filled_price else current_price
+        fill_qty = float(synced.filled_qty or resolved_qty)
+        fill_recorded_at = datetime.now(timezone.utc)
+
+        if position_intent == "open_long" and request.strategy_name:
+            entry_attribution.record_entry(
+                request.symbol, request.strategy_name, request.strategy_type,
+            )
+        elif position_intent == "open_short" and request.strategy_name:
+            entry_attribution.record_entry(
+                request.symbol, request.strategy_name, request.strategy_type,
+            )
+
+        if position_intent in ("close_long", "cover_short") and request.strategy_name:
+            close_direction = "long" if position_intent == "close_long" else "short"
+            entry = entry_attribution.get_entry(request.symbol) or (
+                self.analytics.lookup_entry_strategy(request.symbol)
+            )
+            entry_name = entry.get("strategy_name") if entry else request.strategy_name
+            entry_type = entry.get("strategy_type") if entry else request.strategy_type
+            closed_lots = self.analytics.plan_closed_lots_for_symbol(
+                symbol=request.symbol,
+                direction=close_direction,
+                close_qty=fill_qty,
+            )
+            exit_details: dict[str, Any] = {
+                "entry_strategy_name": entry_name,
+                "exit_channel": "strategy_signal",
+                "broker_order_id": broker_order_id,
+                "position_intent": position_intent,
+            }
+            if position_intent == "cover_short":
+                exit_details["position_side"] = "short"
+            if closed_lots:
+                exit_details["closed_lots"] = closed_lots
+            exit_message = (
+                "Strategy signal BUY (cover short)"
+                if position_intent == "cover_short"
+                else "Strategy signal SELL (close long)"
+            )
+            self.analytics.record(
+                "STRATEGY_EXIT_TRIGGERED",
+                symbol=request.symbol,
+                strategy_name=entry_name,
+                strategy_type=entry_type,
+                side=request.side,
+                qty=synced.filled_qty or resolved_qty,
+                price=fill_price,
+                trading_mode=self.trading_mode,
+                broker_order_id=broker_order_id,
+                message=exit_message,
+                idempotency_key=TradeAnalyticsService.order_idempotency_key(
+                    "STRATEGY_EXIT_TRIGGERED", broker_order_id,
+                ),
+                details=exit_details,
+            )
+            entry_attribution.clear_entry(request.symbol)
+
+        is_entry_fill = position_intent in ("open_long", "open_short")
+        fill_details: dict[str, Any] = {
+            **order_details,
+            "status": synced.status,
+            "position_intent": position_intent,
+            "is_entry": is_entry_fill,
+        }
+        if is_entry_fill:
+            fill_details["position_lot_id"] = broker_order_id
+            fill_details["position_direction"] = (
+                "long" if position_intent == "open_long" else "short"
+            )
+        self.analytics.record(
+            "ORDER_FILLED",
+            symbol=request.symbol,
+            strategy_name=request.strategy_name,
+            strategy_type=request.strategy_type,
+            signal=request.signal,
+            side=request.side,
+            qty=synced.filled_qty or resolved_qty,
+            price=fill_price,
+            trading_mode=self.trading_mode,
+            broker_order_id=broker_order_id,
+            idempotency_key=TradeAnalyticsService.order_idempotency_key("ORDER_FILLED", broker_order_id),
+            details=fill_details,
+            created_at=fill_recorded_at,
+        )
 
     def _fetch_position_qty(self, symbol: str) -> float:
         resp = self.broker.get_positions()

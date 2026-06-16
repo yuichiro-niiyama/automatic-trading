@@ -73,6 +73,11 @@ class OrderRequest(BaseModel):
         description="発注トリガーのシグナル。分析ログ用。",
         examples=["BUY"],
     )
+    position_intent: Optional[Literal["open_long", "open_short", "close_long", "cover_short"]] = Field(
+        default=None,
+        description="建玉意図。ブローカー反映遅延時も分析ログを正しく分類する。",
+        examples=["open_long"],
+    )
 
     @model_validator(mode="after")
     def validate_sizing(self) -> "OrderRequest":

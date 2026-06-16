@@ -46,9 +46,12 @@ class _AnalyticsStub:
 
 
 class TestSymbolExposureGuard:
-    def test_classify_cover_short_when_broker_short(self) -> None:
-        guard = SymbolExposureGuard(_AnalyticsStub(), _BrokerStub(-10))
-        assert guard.classify_intent("BUY", -10) == EntryIntent.COVER_SHORT
+    def test_classify_cover_short_when_db_has_short_lot(self) -> None:
+        guard = SymbolExposureGuard(
+            _AnalyticsStub(open_short=2.0),
+            _BrokerStub(0.0),
+        )
+        assert guard.classify_intent("BUY", 0.0, open_short_lots=2.0) == EntryIntent.COVER_SHORT
 
     def test_blocks_duplicate_long_when_db_has_open_lot(self) -> None:
         guard = SymbolExposureGuard(

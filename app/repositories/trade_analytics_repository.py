@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Optional, ClassVar
 
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.models.trade_analytics_event import TradeAnalyticsEvent
@@ -88,10 +88,24 @@ class TradeAnalyticsRepository(BaseRepository):
 
     @staticmethod
     def _is_entry_order_filter():
-        """決済注文（close_reason 付き）を除外するフィルタ。"""
-        return or_(
-            TradeAnalyticsEvent.details.is_(None),
-            TradeAnalyticsEvent.details["close_reason"].is_(None),
+        """決済・買戻し約定を建玉エントリー集計から除外するフィルタ。"""
+        return and_(
+            or_(
+                TradeAnalyticsEvent.details.is_(None),
+                TradeAnalyticsEvent.details["close_reason"].is_(None),
+            ),
+            or_(
+                TradeAnalyticsEvent.details.is_(None),
+                TradeAnalyticsEvent.details["is_entry"].is_(None),
+                TradeAnalyticsEvent.details["is_entry"].as_boolean().is_(True),
+            ),
+            or_(
+                TradeAnalyticsEvent.details.is_(None),
+                TradeAnalyticsEvent.details["position_intent"].is_(None),
+                TradeAnalyticsEvent.details["position_intent"].astext.in_(
+                    ["open_long", "open_short"],
+                ),
+            ),
         )
 
     @staticmethod
