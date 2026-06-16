@@ -101,10 +101,34 @@ class TestBotService:
     def test_update_mode_paper_to_live_with_confirmation(self, db_session: Session, settings: Settings) -> None:
         """paper→live で confirmed=true の場合、切り替わる。"""
         _seed_defaults(db_session)
+        sys_repo = SystemSettingRepository(db_session)
+        sys = sys_repo.get_latest()
+        sys.security_firm = "FUTUINC"
+        sys.currency = "USD"
+        db_session.commit()
         svc = BotService(db_session, settings)
         result = svc.update_mode(BotModeUpdateRequest(trading_mode="live", confirmed=True))
         assert result.current_mode == "live"
         assert result.previous_mode == "paper"
+        updated = sys_repo.get_latest()
+        assert updated.security_firm == "FUTUJP"
+        assert updated.currency == "JPY"
+
+    def test_update_mode_live_to_paper_resets_security_firm(self, db_session: Session, settings: Settings) -> None:
+        """live→paper で live 用証券会社が paper 用に戻る。"""
+        _seed_defaults(db_session)
+        sys_repo = SystemSettingRepository(db_session)
+        sys = sys_repo.get_latest()
+        sys.trading_mode = "live"
+        sys.security_firm = "FUTUJP"
+        sys.currency = "JPY"
+        db_session.commit()
+        svc = BotService(db_session, settings)
+        result = svc.update_mode(BotModeUpdateRequest(trading_mode="paper", confirmed=False))
+        assert result.current_mode == "paper"
+        updated = sys_repo.get_latest()
+        assert updated.security_firm == "FUTUINC"
+        assert updated.currency == "USD"
 
     def test_update_mode_live_to_paper_always_allowed(self, db_session: Session, settings: Settings) -> None:
         """live→paper は確認不要で切り替わる。"""

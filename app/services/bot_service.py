@@ -9,6 +9,7 @@ from decimal import Decimal
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.core.trading_constants import DEFAULT_SECURITY_FIRM_BY_MODE
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.system_setting_repository import SystemSettingRepository
 from app.schemas.bot import (
@@ -94,6 +95,7 @@ class BotService:
         # live → paper: 常に許可
         if request.trading_mode == "paper" and previous_mode == "live":
             system_setting.trading_mode = "paper"
+            self._sync_connection_for_mode(system_setting, "paper")
             self.system_setting_repo.update(system_setting)
             self._invalidate_mode_caches()
             self.audit.log("MODE_CHANGE", "system_setting", str(system_setting.id), {
@@ -124,6 +126,7 @@ class BotService:
                 )
 
             system_setting.trading_mode = "live"
+            self._sync_connection_for_mode(system_setting, "live")
             self.system_setting_repo.update(system_setting)
             self._invalidate_mode_caches()
             self.audit.log("MODE_CHANGE", "system_setting", str(system_setting.id), {
@@ -258,6 +261,28 @@ class BotService:
     def _compute_daily_realized_pl(self) -> Decimal:
         """本取引日の実現損益を moomoo 履歴から算出する。"""
         return PnlService(self.db, self.settings)._compute_realized_pl()
+
+    @staticmethod
+    def _sync_connection_for_mode(system_setting, trading_mode: str) -> None:
+        """モード切替時に証券会社・通貨をモード別デフォルトへ揃える。
+
+        paper で FUTUINC（米国シミュレーション）を使っていた場合、live へ切り替えても
+        security_firm が残ると REAL 口座（多くは FUTUJP）に届かず資産が取れなくなる。
+        """
+        paper_firm = DEFAULT_SECURITY_FIRM_BY_MODE.get("paper", "FUTUINC").upper()
+        live_firm = DEFAULT_SECURITY_FIRM_BY_MODE.get("live", "FUTUJP").upper()
+        current_firm = str(getattr(system_setting, "security_firm", "") or "").strip().upper()
+
+        if trading_mode == "live":
+            if not current_firm or current_firm == paper_firm:
+                system_setting.security_firm = live_firm
+                system_setting.currency = "JPY" if live_firm == "FUTUJP" else "USD"
+            return
+
+        if trading_mode == "paper":
+            if not current_firm or current_firm == live_firm:
+                system_setting.security_firm = paper_firm
+                system_setting.currency = "USD" if paper_firm == "FUTUINC" else "JPY"
 
     @staticmethod
     def _invalidate_mode_caches() -> None:
