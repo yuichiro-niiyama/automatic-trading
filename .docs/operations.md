@@ -208,3 +208,18 @@ US.MARA: candles=200 BUY->BUY | vol[OK ...] | atr[OK ...] | trend[OK ...]
 | live で資産が取得できない | システム設定、口座環境 | `GET /api/system/settings` → `security_firm` が live 口座と一致するか確認 |
 | OpenD 切断 | Broker 状態 | GET /api/broker/status |
 | 損失拡大 | 日次損益 | GET /api/bot/status → 緊急停止 |
+
+## 9. CLI / scripts（Taskfile 経由）
+
+スクリプトは **API を迂回せず Service 層を直接呼ぶ**（集計・修復の正は API と同一契約）。
+
+| Task | スクリプト | 責務 |
+|------|-----------|------|
+| `task analytics:tuning` | `scripts/analyze_tuning_data.py` | チューニング集計表示（GET `/api/analytics/tuning-summary` と同内容） |
+| `task analytics:repair-lots` | `scripts/analyze_tuning_data.py --repair-only` | ロット紐付け修復のみ（GET とは分離） |
+| `task analytics:backfill-exit-strategy` | `scripts/backfill_exit_strategy_attribution.py` | 決済イベントの戦略名復元 |
+| `task verify:signals` | `scripts/verify_signals.py` | 監視銘柄×戦略のシグナル診断 |
+| `task adjust:filters` | `scripts/adjust_filters.py` | 共通フィルタ一括更新 |
+| `task strategy:apply-review` | `scripts/apply_strategy_review.py` | 戦略レビュー結果を DB 反映 |
+
+分析データの修復は **GET API では実行しない**。`task analytics:repair-lots` または上記 `--repair-only` を使う。

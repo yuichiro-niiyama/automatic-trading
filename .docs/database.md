@@ -140,6 +140,16 @@ UNIQUE(symbol, trading_mode)。銘柄別の自動売買対象フラグのみ保�
 
 戦略・銘柄チューニング用のイベントログ。取引ループ・注文・リスク管理から継続的に蓄積する。
 
+`details` JSONB の主要キー（建玉・決済の正）:
+
+| キー | 用途 |
+|------|------|
+| `position_intent` | `open_long` / `open_short` / `close_long` / `cover_short` |
+| `position_lot_id` | 建玉ロット ID（= 建玉注文の `broker_order_id`） |
+| `closed_lots` | 決済が閉じた建玉 `[{entry_broker_order_id, qty}]` |
+| `close_reason` | 損切・利確・終場決済などの理由 |
+| `is_entry` | エントリー約定かどうか |
+
 ## audit_logs
 
 | Column | Type | Constraint |
