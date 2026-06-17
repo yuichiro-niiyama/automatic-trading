@@ -159,7 +159,7 @@ TradeAnalyticsService … イベント記録・集計（修復は run_lot_link_m
 | `tests/` | 約 30 | 規約どおり `tests/test_*.py` |
 | `scripts/` | 約 10 | CLI（API と同じ責務分離） |
 | `.docs/` | 9 | `api-spec.md` 等、実装と一致必須 |
-| フロント（兄弟 repo） | — | API 変更時は連動確認 |
+| フロント（兄弟 repo） | — | API 変更時は連動確認（2026-06 同期済み） |
 
 参照規約: `.claude/skills/coding-standard/SKILL.md`（Docstring / Schema / レイヤー / 型 / テスト / ドキュメント）
 
@@ -176,7 +176,7 @@ TradeAnalyticsService … イベント記録・集計（修復は run_lot_link_m
 | 型 `Optional` 統一 | `X \| None` 残存 | `app/` は概ね OK |
 | Docstring / 処理コメント | メソッド内コメント不足 | **2026-06-17 全 `app/` 走査・是正済** |
 
-**残タスク:** フロントエンド連動確認（フェーズ6・兄弟 repo）。
+**残タスク:** なし（フロントエンド連動は兄弟 repo で同期済み）。
 
 ### フェーズ進捗（2026-06-17 最終）
 
@@ -188,7 +188,7 @@ TradeAnalyticsService … イベント記録・集計（修復は run_lot_link_m
 | **4. 取引経路一本化** | **完了** | `position_intent` / `closed_lots` / `SymbolExposureGuard` |
 | **5. テスト** | **完了** | `pytest -q` 226 passed。層別方針は下記 |
 | **6. scripts** | **完了** | CLI は `TradeAnalyticsService` 等を直接呼ぶ（API と同契約）。Taskfile 経由 |
-| 6. フロント | 未着手 | 兄弟 repo `automatic-trading-frontend` |
+| **6. フロント** | **完了** | `automatic-trading-frontend`: `position_intent` / `auto_trade` / 分析 details 表示、`npm run build` 通過 |
 
 ### 完了定義チェックリスト（PM / Manager レビュー必須）
 
