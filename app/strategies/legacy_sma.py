@@ -49,6 +49,7 @@ def evaluate_sma_crossover(
     prev_short = compute_sma(prices[:-1], short_window)
     prev_long = compute_sma(prices[:-1], long_window)
 
+    # 前足と現足の MA 関係でクロスを検出
     if prev_short is not None and prev_long is not None:
         if prev_short <= prev_long and short_ma > long_ma:
             return SignalResult(
@@ -75,7 +76,19 @@ def evaluate_sma_crossover(
 
 
 def run_legacy_sma(symbol: str, candles: list[dict], strategy_name: str, **params: Any) -> SignalResult:
-    """新シグネチャ用の旧 SMA evaluator ラッパ。"""
+    """新シグネチャ用の旧 SMA evaluator ラッパ。
+
+    candles から終値を抽出し evaluate_sma_crossover に委譲する。
+
+    Args:
+        symbol: 銘柄コード。
+        candles: ローソク足データ。
+        strategy_name: 戦略の表示名。
+        **params: short_window / long_window 等。
+
+    Returns:
+        シグナル判定結果。
+    """
     closes = extract(candles, "close")
     return evaluate_sma_crossover(
         symbol=symbol,

@@ -121,6 +121,7 @@ class StrategySetService:
             各セットのサマリ dict のリスト。
         """
         sets = self.set_repo.get_all()
+        # リレーションから戦略数・銘柄数を集計
         return [
             self._set_summary(
                 s,
@@ -165,6 +166,7 @@ class StrategySetService:
         if s is None:
             return None
 
+        # セット本体 + 紐づく戦略・銘柄をレスポンス形式に展開
         return {
             **self._set_summary(s),
             "strategies": [self._strategy_response(it) for it in (s.strategies or [])],
@@ -232,6 +234,7 @@ class StrategySetService:
             StrategySetNotFoundError: セットが存在しない場合。
         """
         try:
+            # 他セットを無効化してから対象セットを有効化
             s = self.set_repo.activate(set_id)
         except ValueError as exc:
             raise StrategySetNotFoundError() from exc

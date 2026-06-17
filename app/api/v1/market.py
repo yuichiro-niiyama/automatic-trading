@@ -1,3 +1,5 @@
+"""マーケットデータ API エンドポイント（読み取り専用）。"""
+
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -50,6 +52,7 @@ def market_snapshots(
 ) -> MarketSnapshotResponse:
     """指定銘柄のスナップショットを取得する。"""
     result = MarketDataService(db, settings).get_snapshots(symbols)
+    # OpenD / SDK エラーは 503 としてクライアントへ返す。
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
     return result
@@ -98,6 +101,7 @@ def market_candles(
 ) -> MarketCandlesResponse:
     """指定銘柄のローソク足を取得する。"""
     result = MarketDataService(db, settings).get_candles(symbol=symbol, ktype=ktype, count=count)
+    # ローソク足取得失敗時も 503 で統一する。
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
     return result

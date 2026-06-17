@@ -35,6 +35,7 @@ def evaluate_macd_v2(
     """
     closes = extract(candles, "close")
     latest_price = closes[-1] if closes else None
+    # 現足と前足の MACD を比較してクロス・ヒストグラム拡大を検出
     cur = compute_macd(closes, fast, slow, signal_period)
     prev = compute_macd(closes[:-1], fast, slow, signal_period) if len(closes) > 1 else None
     if cur is None:
@@ -47,6 +48,7 @@ def evaluate_macd_v2(
 
     if prev is not None:
         prev_macd, prev_signal, prev_hist = prev
+        # ゴールデン/デッドクロスとゼロライン・ヒストグラム勢いを同時に確認
         crossed_up = prev_macd <= prev_signal and macd_line > signal_line
         crossed_down = prev_macd >= prev_signal and macd_line < signal_line
         hist_expanding_up = hist > prev_hist and hist > 0

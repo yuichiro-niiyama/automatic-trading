@@ -21,33 +21,52 @@ class TradeAnalyticsMaintenance:
     """trade_analytics_events のロット紐付け修復を担当する。"""
 
     def __init__(self, service: TradeAnalyticsService) -> None:
+        """Args:
+            service: 親 TradeAnalyticsService（db / repo / record を共有）。
+        """
         self._service = service
 
     @property
     def db(self):
+        """Returns:
+            親サービスの SQLAlchemy セッション。
+        """
         return self._service.db
 
     @property
     def repo(self):
+        """Returns:
+            親サービスの TradeAnalyticsRepository。
+        """
         return self._service.repo
 
     def repair_exit_lot_links(self, *, since: Optional[datetime] = None) -> int:
-        """closed_lots 未設定の決済イベントへ、ロット紐付けを遡及付与する。"""
+        """closed_lots 未設定の決済イベントへ、ロット紐付けを遡及付与する。
+
+        Args:
+            since: 修復対象の開始時刻。None のとき直近 30 日。
+
+        Returns:
+            closed_lots を付与した決済イベント件数。
+        """
         since = since or (datetime.now(timezone.utc) - timedelta(days=30))
         long_entries = self.repo.list_long_entry_fills_chronological(since=since, limit=500)
         short_entries = self.repo.list_short_entry_fills_chronological(since=since, limit=500)
         exits = self.repo.list_exit_events_chronological(since=since, limit=500)
         repaired = 0
         for ex in exits:
+            # 既に closed_lots がある決済はスキップ
             if closed_lots_from_exit(ex):
                 continue
             direction = self._service.close_direction(ex)
             if not direction or not ex.symbol:
                 continue
+            # 決済時刻以前の同一銘柄・同一方向の建玉のみ対象
             entries = [
                 e for e in (long_entries if direction == "long" else short_entries)
                 if e.symbol == ex.symbol and e.created_at and ex.created_at and e.created_at <= ex.created_at
             ]
+            # 当該決済より前の決済で既に充当された分を考慮
             prior_exits = [
                 e for e in exits
                 if e.symbol == ex.symbol
@@ -68,8 +87,16 @@ class TradeAnalyticsMaintenance:
         return repaired
 
     def repair_misclassified_cover_fills(self, *, since: Optional[datetime] = None) -> int:
-        """買戻しがロング建玉として誤記録されたケースを修復する（ブローカー遅延起因）。"""
+        """買戻しがロング建玉として誤記録されたケースを修復する（ブローカー遅延起因）。
+
+        Args:
+            since: 修復対象の開始時刻。None のとき直近 7 日。
+
+        Returns:
+            補完した STRATEGY_EXIT_TRIGGERED イベント件数。
+        """
         since = since or (datetime.now(timezone.utc) - timedelta(days=7))
+        # 先に closed_lots を整備してから未突合ショート建玉を探す
         self.repair_exit_lot_links(since=since)
         short_entries = self.repo.list_short_entry_fills_chronological(since=since, limit=500)
         exit_events = self.repo.list_exit_events_chronological(since=since, limit=500)
@@ -85,6 +112,7 @@ class TradeAnalyticsMaintenance:
             short_ent = entry_by_lot.get(lot_id)
             if short_ent is None or not short_ent.symbol or not short_ent.created_at:
                 continue
+            # ショート建玉後の BUY 約定を探し、カバー意図でなければ決済イベントを補完
             buy_fills = (
                 self.db.query(TradeAnalyticsEvent)
                 .filter(
@@ -148,7 +176,14 @@ class TradeAnalyticsMaintenance:
         return repaired
 
     def repair_session_close_orphans(self, *, since: Optional[datetime] = None) -> int:
-        """終場決済で紐付け漏れしたロング建玉を closed_lots に追記する。"""
+        """終場決済で紐付け漏れしたロング建玉を closed_lots に追記する。
+
+        Args:
+            since: 修復対象の開始時刻。None のとき直近 7 日。
+
+        Returns:
+            closed_lots を追記した SESSION_CLOSE_TRIGGERED 件数。
+        """
         since = since or (datetime.now(timezone.utc) - timedelta(days=7))
         self.repair_exit_lot_links(since=since)
         long_entries = self.repo.list_long_entry_fills_chronological(since=since, limit=500)
@@ -169,11 +204,13 @@ class TradeAnalyticsMaintenance:
             ent = entry_by_lot.get(lot_id)
             if ent is None or not ent.symbol or not ent.created_at:
                 continue
+            # 建玉後・同一銘柄の終場決済へ closed_lots を追記
             for sc in sorted(session_closes, key=lambda e: e.created_at or datetime.min.replace(tzinfo=timezone.utc)):
                 if sc.symbol != ent.symbol or not sc.created_at or sc.created_at < ent.created_at:
                     continue
                 details = dict(sc.details or {})
                 lots = list(details.get("closed_lots") or [])
+                # 既に当該ロットが紐付いていれば次の未突合へ
                 if any(str(x.get("entry_broker_order_id")) == lot_id for x in lots):
                     break
                 lots.append({
@@ -191,7 +228,14 @@ class TradeAnalyticsMaintenance:
         return repaired
 
     def repair_exit_strategy_attribution(self, *, since: Optional[datetime] = None) -> int:
-        """戦略名欠落の決済イベントに、直前のエントリー戦略を書き戻す。"""
+        """戦略名欠落の決済イベントに、直前のエントリー戦略を書き戻す。
+
+        Args:
+            since: 修復対象の開始時刻。None のとき直近 30 日。
+
+        Returns:
+            strategy_name を補完した決済イベント件数。
+        """
         since = since or (datetime.now(timezone.utc) - timedelta(days=30))
         repaired = 0
         for ev in self.repo.list_exit_events_chronological(since=since, limit=500):
@@ -218,7 +262,14 @@ class TradeAnalyticsMaintenance:
         return repaired
 
     def repair_missing_entry_fills(self, *, since: Optional[datetime] = None) -> int:
-        """ORDER_CREATED 済み・ORDER_FILLED 未記録のエントリー注文に約定イベントを補完する。"""
+        """ORDER_CREATED 済み・ORDER_FILLED 未記録のエントリー注文に約定イベントを補完する。
+
+        Args:
+            since: 修復対象の開始時刻。None のとき全期間。
+
+        Returns:
+            補完した ORDER_FILLED イベント件数。
+        """
         created_rows = self.repo.list_events(
             event_type="ORDER_CREATED",
             since=since,
@@ -226,6 +277,7 @@ class TradeAnalyticsMaintenance:
         )
         repaired = 0
         for row in created_rows:
+            # 決済注文（close_reason 付き）は対象外
             if row.details and row.details.get("close_reason"):
                 continue
             if not row.broker_order_id:
@@ -233,6 +285,7 @@ class TradeAnalyticsMaintenance:
             fill_key = self._service.order_idempotency_key("ORDER_FILLED", row.broker_order_id)
             if self.repo.exists_by_idempotency_key(fill_key):
                 continue
+            # 約定は注文より 1ms 後として記録（台帳ソート整合）
             fill_at = row.created_at
             if fill_at.tzinfo is None:
                 fill_at = fill_at.replace(tzinfo=timezone.utc)
@@ -259,7 +312,15 @@ class TradeAnalyticsMaintenance:
         since: Optional[datetime] = None,
         include_legacy_repairs: bool = True,
     ) -> dict[str, int]:
-        """分析DBのロット紐付け修復を一括実行する（メンテナンス専用。GET API からは呼ばない）。"""
+        """分析DBのロット紐付け修復を一括実行する（メンテナンス専用。GET API からは呼ばない）。
+
+        Args:
+            since: 修復対象の開始時刻。None のとき直近 30 日。
+            include_legacy_repairs: True のときカバー誤記録・終場孤児修復も実行。
+
+        Returns:
+            修復種別ごとの件数 dict。
+        """
         since = since or (datetime.now(timezone.utc) - timedelta(days=30))
         counts = {
             "missing_entry_fills": self.repair_missing_entry_fills(since=since),

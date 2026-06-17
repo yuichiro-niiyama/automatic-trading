@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 """通知サービス。
 
 注文成立・損切発動・緊急停止などの重要イベントをログとコンソールに出力する。
@@ -58,6 +56,7 @@ class ConsoleNotificationBackend(NotificationBackend):
         if extra:
             log_message += f" | details={extra}"
 
+        # 重大イベントは warning、それ以外は info で出力する。
         if event in (NotificationEvent.EMERGENCY_STOP_ACTIVATED, NotificationEvent.DAILY_LOSS_LIMIT_REACHED):
             logger.warning(log_message)
         elif event in (NotificationEvent.ORDER_REJECTED, NotificationEvent.STOP_LOSS_TRIGGERED):
@@ -73,7 +72,8 @@ class NotificationService:
     """
 
     def __init__(self, backends: Optional[list[NotificationBackend]] = None) -> None:
-        """
+        """通知バックエンド一覧で初期化する。
+
         Args:
             backends: 使用する通知バックエンドのリスト。省略時は ConsoleNotificationBackend のみ。
         """
@@ -86,9 +86,10 @@ class NotificationService:
             backend: 追加するバックエンド。
         """
         self._backends.append(backend)
-
     def notify(self, event: NotificationEvent, message: str, details: Optional[dict[str, Any]] = None) -> None:
         """全バックエンドに通知を送信する。
+
+        1 つのバックエンドが失敗しても他は継続する（例外はログのみ）。
 
         Args:
             event: イベント種別。

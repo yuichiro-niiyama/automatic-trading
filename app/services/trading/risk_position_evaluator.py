@@ -18,6 +18,9 @@ class PositionRiskEvaluator:
     """全ポジションの損切・利確判定と記録を担当する。"""
 
     def __init__(self, service: "RiskService") -> None:
+        """Args:
+            service: 親 RiskService。
+        """
         self._svc = service
 
     def evaluate_positions(self) -> RiskCheckResult:
@@ -69,6 +72,7 @@ class PositionRiskEvaluator:
                 pos_type = "short"
 
             if sl_pct > 0 and change_pct <= -sl_pct:
+                # 損切閾値到達: 古い指値をリサイクルしてから決済注文
                 self._svc._recycle_pending_close_order(pos.symbol, current_price)
                 if self._svc._has_pending_close(pos.symbol) or self._svc._has_recent_rejected_close(pos.symbol):
                     continue
@@ -127,6 +131,7 @@ class PositionRiskEvaluator:
                         {"symbol": pos.symbol, "qty": abs(pos.qty), "pos_type": pos_type, "price": current_price},
                     )
             elif tp_pct > 0 and change_pct >= tp_pct:
+                # 利確閾値到達
                 self._svc._recycle_pending_close_order(pos.symbol, current_price)
                 if self._svc._has_pending_close(pos.symbol) or self._svc._has_recent_rejected_close(pos.symbol):
                     continue

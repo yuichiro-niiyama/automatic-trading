@@ -33,6 +33,9 @@ class BrokerOrderExecution:
         """Args:
             client: moomoo SDK ラッパー。
             profile: 取引プロファイル（モード・市場・証券会社）。
+
+        Returns:
+            None。
         """
         self.client = client
         self.profile = profile
@@ -47,6 +50,9 @@ class BrokerOrderExecution:
 
         Args:
             build_trade_query_kwargs: (sdk, trade_ctx) → kwargs の関数。
+
+        Returns:
+            None。
         """
         self._build_trade_query_kwargs = build_trade_query_kwargs
 
@@ -73,6 +79,7 @@ class BrokerOrderExecution:
             ``status`` / ``broker_order_id`` / ``message`` を含む dict。
         """
         if self._build_trade_query_kwargs is None:
+            # 依存コールバック未登録
             return {
                 "status": "error",
                 "broker_order_id": None,
@@ -82,6 +89,7 @@ class BrokerOrderExecution:
         try:
             sdk = self.client.sdk
             with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
+                # 売買方向・注文種別を SDK 定数へ変換
                 trd_side = sdk.TrdSide.BUY if side.upper() == "BUY" else sdk.TrdSide.SELL
                 otype = get_order_type(sdk, order_type)
                 query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
@@ -111,6 +119,7 @@ class BrokerOrderExecution:
                 ret, data = trade_ctx.place_order(**place_kwargs)
 
         except Exception as exc:
+            # SDK 接続・place_order 例外
             return {
                 "status": "error",
                 "broker_order_id": None,
@@ -118,10 +127,12 @@ class BrokerOrderExecution:
             }
 
         if ret != getattr(sdk, "RET_OK", 0):
+            # place_order が RET_OK 以外
             return {"status": "error", "broker_order_id": None, "message": str(data)}
 
         rows = dataframe_to_rows(data)
         if not rows:
+            # 成功コードだが注文行が空
             return {"status": "error", "broker_order_id": None, "message": "No order data returned."}
 
         order_id = str(rows[0].get("order_id", ""))
@@ -137,12 +148,14 @@ class BrokerOrderExecution:
             ``status`` / ``message`` を含む dict。
         """
         if self._build_trade_query_kwargs is None:
+            # 依存コールバック未登録
             return {"status": "error", "message": "Trade query builder is not bound."}
 
         try:
             sdk = self.client.sdk
             with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
                 query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
+                # modify_order(CANCEL) で注文取消
                 ret, data = trade_ctx.modify_order(
                     modify_order_op=sdk.ModifyOrderOp.CANCEL,
                     order_id=broker_order_id,
@@ -152,9 +165,11 @@ class BrokerOrderExecution:
                 )
 
         except Exception as exc:
+            # SDK 接続・キャンセル例外
             return {"status": "error", "message": build_sdk_error_message("cancel_order", exc)}
 
         if ret != getattr(sdk, "RET_OK", 0):
+            # modify_order(CANCEL) が RET_OK 以外
             return {"status": "error", "message": str(data)}
         return {"status": "ok", "message": "Order canceled."}
 
@@ -168,24 +183,29 @@ class BrokerOrderExecution:
             注文行 dict のリスト。エラー時は status=error の 1 要素リスト。
         """
         if self._build_trade_query_kwargs is None:
+            # 依存コールバック未登録
             return [{"status": "error", "message": "Trade query builder is not bound."}]
 
         try:
             sdk = self.client.sdk
             with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
                 query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
+                # 当日注文一覧を order_list_query で取得
                 ret, data = trade_ctx.order_list_query(
                     order_market=self.profile.market,
                     **query_kwargs,
                 )
 
         except Exception as exc:
+            # SDK 接続・照会例外
             return [{"status": "error", "message": build_sdk_error_message("order_list_query", exc)}]
 
         if ret != getattr(sdk, "RET_OK", 0):
+            # order_list_query が RET_OK 以外
             return [{"status": "error", "message": str(data)}]
 
         rows = dataframe_to_rows(data)
         if broker_order_id:
+            # 特定 ID 指定時は該当行のみフィルタ
             rows = [r for r in rows if str(r.get("order_id", "")) == broker_order_id]
         return rows

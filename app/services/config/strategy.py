@@ -29,6 +29,7 @@ class StrategyConfigService:
         Returns:
             StrategyConfig のリスト。
         """
+        # 全戦略設定を取得
         return self.repo.get_all()
 
     def create(self, body: StrategyConfigCreate) -> StrategyConfig:
@@ -69,6 +70,7 @@ class StrategyConfigService:
         if config is None:
             return None
 
+        # PATCH セマンティクス: None フィールドはスキップ
         if body.name is not None:
             config.name = body.name
         if body.parameters is not None:

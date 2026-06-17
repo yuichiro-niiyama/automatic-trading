@@ -29,6 +29,7 @@ def evaluate_orb_breakout(
         シグナル判定結果。
     """
     intraday = today_intraday_candles(candles)
+    # オープニングレンジ確定に必要な本数（例: 30分÷5分足=6本）
     bars_for_range = max(1, opening_minutes // max(candle_minutes, 1))
     if len(intraday) <= bars_for_range:
         last = last_close(candles)
@@ -41,6 +42,7 @@ def evaluate_orb_breakout(
     range_bars = intraday[:bars_for_range]
     highs = [_f(b.get("high")) for b in range_bars]
     lows = [_f(b.get("low")) for b in range_bars]
+    # レンジ高安を算出（欠損行は除外）
     highs_clean = [h for h in highs if h is not None]
     lows_clean = [low for low in lows if low is not None]
     if not highs_clean or not lows_clean:
@@ -59,6 +61,7 @@ def evaluate_orb_breakout(
         )
 
     or_width = or_high - or_low
+    # レンジ上抜け / 下抜けで順張りシグナル（幅ゼロは無効）
     if last > or_high and or_width > 0:
         score = min(0.9, 0.5 + (last - or_high) / or_width * 0.4)
         return SignalResult(

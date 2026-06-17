@@ -43,13 +43,23 @@ PERIOD_LABELS: dict[PeriodKey, str] = {
 def resolve_period_since(
     period: Optional[PeriodKey] = None, *, days: Optional[int] = None,
 ) -> tuple[datetime, PeriodKey, str]:
-    """集計期間の開始時刻・キー・表示ラベルを返す。"""
+    """集計期間の開始時刻・キー・表示ラベルを返す。
+
+    Args:
+        period: 固定期間キー。None のとき days で可変日数。
+        days: period 未指定時の日数（最小 1、デフォルト 30）。
+
+    Returns:
+        (since_utc, period_key, period_label) のタプル。
+    """
     if period == "today":
+        # 米国取引日の開始（ET 4:00）を since とする
         return USMarketSession.market_day_start(), "today", PERIOD_LABELS["today"]
     if period == "7d":
         return datetime.now(timezone.utc) - timedelta(days=7), "7d", PERIOD_LABELS["7d"]
     if period == "30d":
         return datetime.now(timezone.utc) - timedelta(days=30), "30d", PERIOD_LABELS["30d"]
+    # 可変日数: 7 日以下は 7d キー、それ以外は 30d 相当としてラベル生成
     d = max(days or 30, 1)
     key: PeriodKey = "7d" if d <= 7 else "30d"
     return datetime.now(timezone.utc) - timedelta(days=d), key, f"過去{d}日"

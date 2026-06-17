@@ -43,6 +43,7 @@ def evaluate_ema_pullback(
         )
 
     distance_pct = abs(latest_price - fast) / fast * 100.0 if fast > 0 else 100.0
+    # fast_ema からの乖離が pullback_pct 以内なら「押し目/戻り」候補
     near_fast = distance_pct <= pullback_pct
 
     if fast > slow and near_fast and latest_price >= fast:

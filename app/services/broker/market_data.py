@@ -26,6 +26,7 @@ def get_kline_type(sdk: Any, ktype: str) -> Any:
         SDK の KLType 定数。未定義時は K_1M。
     """
     normalized = ktype.upper()
+    # 未定義の足種別は K_1M にフォールバック
     return getattr(sdk.KLType, normalized, sdk.KLType.K_1M)
 
 
@@ -36,6 +37,9 @@ class BrokerMarketData:
         """Args:
             client: moomoo SDK ラッパー。
             profile: 取引プロファイル。
+
+        Returns:
+            None。
         """
         self.client = client
         self.profile = profile
@@ -48,6 +52,9 @@ class BrokerMarketData:
 
         Args:
             get_positions: ブローカーポジション一覧を返す関数。
+
+        Returns:
+            None。
         """
         self._get_positions = get_positions
 
@@ -70,9 +77,11 @@ class BrokerMarketData:
                 try:
                     quote_ctx.subscribe(symbols, [sdk.SubType.QUOTE], extended_time=True)
                 except Exception:
+                    # 購読失敗はスナップショット取得を続行
                     pass
                 ret, data = quote_ctx.get_market_snapshot(symbols)
         except Exception as exc:
+            # quote_context 生成・接続失敗
             return MarketSnapshotResponse(
                 status="error",
                 symbols=symbols,
@@ -81,6 +90,7 @@ class BrokerMarketData:
             )
 
         if ret != getattr(sdk, "RET_OK", 0):
+            # get_market_snapshot が RET_OK 以外
             return MarketSnapshotResponse(status="error", symbols=symbols, rows=[], message=str(data))
 
         rows = dataframe_to_rows(data)
@@ -99,11 +109,13 @@ class BrokerMarketData:
             銘柄コード → 価格。取得不能時は空 dict。
         """
         if not symbols:
+            # 空入力は即座に空 dict
             return {}
 
         cache_key = f"prices:{','.join(sorted(symbols))}"
         cached = market_data_cache.get(cache_key, ttl=BROKER_CURRENT_PRICE_CACHE_TTL_SEC)
         if cached is not None:
+            # TTL 内のキャッシュヒット
             return cached
 
         result: dict[str, float] = {}
@@ -121,6 +133,7 @@ class BrokerMarketData:
                             if price > 0:
                                 result[sym] = price
             except Exception:
+                # ポジション照会失敗はスナップショット補完へフォールバック
                 pass
 
         # 未保有銘柄はスナップショットで補完
@@ -137,9 +150,11 @@ class BrokerMarketData:
                         if sym and price > 0:
                             result[sym] = price
             except Exception:
+                # スナップショット補完失敗は result 空のまま
                 pass
 
         if not result:
+            # 全銘柄で価格取得不能
             return {}
 
         market_data_cache.put(cache_key, result)
@@ -159,6 +174,7 @@ class BrokerMarketData:
         cache_key, ttl = self._candles_cache_key(symbol, ktype, count)
         cached = market_data_cache.get(cache_key, ttl=ttl)
         if cached is not None:
+            # TTL 内のキャッシュヒット
             return cached
 
         try:
@@ -166,6 +182,7 @@ class BrokerMarketData:
             with self.client.quote_context() as quote_ctx:
                 ret, rows, source = self._fetch_kline_rows(quote_ctx, sdk, symbol, ktype, count)
         except Exception as exc:
+            # quote_context 生成・K 線取得例外
             return MarketCandlesResponse(
                 status="error",
                 symbol=symbol,
@@ -176,6 +193,7 @@ class BrokerMarketData:
             )
 
         if ret != getattr(sdk, "RET_OK", 0):
+            # K 線取得が RET_OK 以外
             return MarketCandlesResponse(
                 status="error", symbol=symbol, ktype=ktype, count=count, rows=[], message=source,
             )
@@ -203,6 +221,7 @@ class BrokerMarketData:
             入力順に対応する MarketCandlesResponse のリスト。
         """
         if not requests:
+            # 空リクエストは空リスト
             return []
 
         results: list[Optional[MarketCandlesResponse]] = [None] * len(requests)
@@ -218,6 +237,7 @@ class BrokerMarketData:
                 uncached.append((i, symbol, ktype, count, cache_key, ttl))
 
         if not uncached:
+            # 全件キャッシュヒット
             return [r for r in results if r is not None]  # type: ignore[return-value]
 
         try:
@@ -239,6 +259,7 @@ class BrokerMarketData:
                             quote_ctx, sdk, symbol, ktype, count,
                         )
                         if ret != getattr(sdk, "RET_OK", 0):
+                            # 個別銘柄の K 線取得失敗
                             results[idx] = MarketCandlesResponse(
                                 status="error", symbol=symbol, ktype=ktype,
                                 count=count, rows=[], message=detail,
@@ -259,6 +280,7 @@ class BrokerMarketData:
                             message=build_sdk_error_message("get_market_candles_batch", exc),
                         )
         except Exception as exc:
+            # quote_context 全体の失敗時は未処理分を一括 error 化
             for idx, symbol, ktype, count, _cache_key, _ttl in uncached:
                 if results[idx] is None:
                     results[idx] = MarketCandlesResponse(
@@ -347,6 +369,7 @@ class BrokerMarketData:
             (ret_code, rows, source_label) のタプル。
         """
         if self._is_intraday_ktype(ktype):
+            # 分足は subscribe + get_cur_kline（paper で最新足を得るため）
             self._subscribe_kline(quote_ctx, sdk, [symbol], ktype)
             kl = get_kline_type(sdk, ktype)
             ret, data = quote_ctx.get_cur_kline(
@@ -356,9 +379,11 @@ class BrokerMarketData:
                 autype=self._get_autype(sdk),
             )
             if ret != getattr(sdk, "RET_OK", 0):
+                # get_cur_kline が RET_OK 以外
                 return ret, [], str(data)
             return ret, dataframe_to_rows(data), "get_cur_kline"
 
+        # 日足以上は request_history_kline
         ret_payload = quote_ctx.request_history_kline(
             code=symbol,
             ktype=get_kline_type(sdk, ktype),
@@ -369,8 +394,10 @@ class BrokerMarketData:
             ret = ret_payload[0]
             data = ret_payload[1]
         else:
+            # 想定外の戻り値形式
             return -1, [], f"Unexpected response: {ret_payload}"
         if ret != getattr(sdk, "RET_OK", 0):
+            # request_history_kline が RET_OK 以外
             return ret, [], str(data)
         return ret, dataframe_to_rows(data), "request_history_kline"
 
@@ -389,5 +416,6 @@ class BrokerMarketData:
         source = "cur" if ktype.upper() in _INTRADAY_KLINE_TYPES else "hist"
         day_suffix = f":{date.today().isoformat()}" if ktype == "K_DAY" else ""
         cache_key = f"candles:{source}:{symbol}:{ktype}:{count}{day_suffix}"
+        # 日足は長め TTL、分足は短め TTL
         ttl = 3600.0 if ktype == "K_DAY" else 60.0
         return cache_key, ttl

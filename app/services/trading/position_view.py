@@ -14,7 +14,14 @@ if TYPE_CHECKING:
 
 
 def safe_decimal(value: object) -> Optional[Decimal]:
-    """数値を Decimal へ安全に変換する。"""
+    """数値を Decimal へ安全に変換する。
+
+    Args:
+        value: 変換対象（None・非数値・非有限値は None を返す）。
+
+    Returns:
+        有限な Decimal、変換不能時は None。
+    """
     if value is None:
         return None
     try:
@@ -30,20 +37,39 @@ class TradingPositionView:
     """BrokerGateway からポジション・資金情報を取得し API 用に整形する。"""
 
     def __init__(self, service: TradingService) -> None:
+        """Args:
+            service: 親 TradingService。
+        """
         self._service = service
 
     def fetch_position_qty(self, symbol: str) -> float:
-        """銘柄のブローカー建玉数量を返す。"""
+        """銘柄のブローカー建玉数量を返す。
+
+        Args:
+            symbol: 銘柄コード。
+
+        Returns:
+            建玉数量（正=ロング、負=ショート）。取得失敗・未保有時は 0.0。
+        """
         resp = self._service.broker.get_positions()
         if resp.status != "ok":
             return 0.0
+        # ブローカー応答から該当銘柄の建玉数量を検索
         for bp in resp.positions:
             if str(bp.get("code", "")) == symbol:
                 return float(bp.get("qty", 0) or 0)
         return 0.0
 
     def fetch_prices(self, symbol: str) -> tuple[float, Optional[float], Optional[float]]:
-        """銘柄の現在価格を返す（ランタイムスナップショット優先）。"""
+        """銘柄の現在価格を返す（ランタイムスナップショット優先）。
+
+        Args:
+            symbol: 銘柄コード。
+
+        Returns:
+            (現在価格, bid, ask) のタプル。bid/ask は未使用のため常に None。
+        """
+        # ループ内でキャッシュした価格があればブローカー照会を省略
         snapshot = self._service.runtime_snapshot
         if snapshot and snapshot.price_by_symbol:
             snapshot_price = snapshot.price_by_symbol.get(symbol, 0.0)
@@ -53,7 +79,11 @@ class TradingPositionView:
         return prices.get(symbol, 0.0), None, None
 
     def fetch_available_cash_usd(self) -> float:
-        """米国株注文の資金チェック用。口座残高は USD 建てで取得する。"""
+        """米国株注文の資金チェック用。口座残高は USD 建てで取得する。
+
+        Returns:
+            利用可能現金（USD）。取得失敗時は 0.0。
+        """
         snapshot = self._service.runtime_snapshot
         if snapshot and snapshot.available_cash is not None:
             return snapshot.available_cash
@@ -68,7 +98,11 @@ class TradingPositionView:
         return 0.0
 
     def get_broker_positions(self) -> PaperPositionSummaryResponse:
-        """ブローカー建玉を PaperPositionSummaryResponse 形式で返す。"""
+        """ブローカー建玉を PaperPositionSummaryResponse 形式で返す。
+
+        Returns:
+            ポジション一覧・時価総額・口座サマリを含むレスポンス。
+        """
         broker_resp = self._service.broker.get_positions()
         if broker_resp.status != "ok":
             return PaperPositionSummaryResponse(
@@ -82,6 +116,7 @@ class TradingPositionView:
         pos_responses: list[PaperPositionResponse] = []
         total_market_value = Decimal("0")
 
+        # 各建玉行を API レスポンス形式に変換
         for bp in broker_resp.positions:
             symbol = str(bp.get("code", ""))
             qty = float(bp.get("qty", 0) or 0)
@@ -95,6 +130,7 @@ class TradingPositionView:
             market_value = market_val_raw
 
             if current_price is not None and current_price > 0:
+                # 時価が未取得なら nominal_price × 数量で補完
                 if market_value is None or market_value == 0:
                     market_value = current_price * abs(qty_dec)
                 unrealized_pl = (current_price - cost) * qty_dec
@@ -125,6 +161,7 @@ class TradingPositionView:
         account_market_val = None
         account_unrealized_pl = None
         summary_message = "ok"
+        # 口座サマリ（現金・総資産・含み損益）を別途取得
         account = self._service.broker.get_account_information()
         if account.status == "ok" and account.funds:
             funds = account.funds[0]

@@ -39,6 +39,9 @@ class BrokerAccountQueries:
             profile: 取引プロファイル。
             account_resolver: 口座 ID 解決。
             account_cache_ttl_sec: 口座情報キャッシュ TTL。
+
+        Returns:
+            None。
         """
         self.client = client
         self.profile = profile
@@ -50,11 +53,25 @@ class BrokerAccountQueries:
     def bind_trade_query_builder(
         self, build_trade_query_kwargs: Callable[[Any, Any], dict[str, Any]]
     ) -> None:
-        """acc_id 付き照会 kwargs を組み立てる関数を登録する。"""
+        """acc_id 付き照会 kwargs を組み立てる関数を登録する。
+
+        Args:
+            build_trade_query_kwargs: (sdk, trade_ctx) → kwargs の関数。
+
+        Returns:
+            None。
+        """
         self._build_trade_query_kwargs = build_trade_query_kwargs
 
     def bind_order_type_resolver(self, get_order_type: Callable[[Any, str], Any]) -> None:
-        """注文種別文字列を SDK 定数へ変換する関数を登録する。"""
+        """注文種別文字列を SDK 定数へ変換する関数を登録する。
+
+        Args:
+            get_order_type: (sdk, order_type) → SDK OrderType 定数の関数。
+
+        Returns:
+            None。
+        """
         self._get_order_type = get_order_type
 
     def get_account_information(self, *, currency: Optional[str] = None) -> BrokerAccountResponse:
@@ -64,10 +81,17 @@ class BrokerAccountQueries:
         注文送信は行わず、Phase2 では口座・権限・資金状態の確認だけに使います。
 
         複数の REAL 口座が存在する場合、資金残高（total_assets > 0）のある口座を優先します。
+
+        Args:
+            currency: 資金照会の通貨。未指定時はプロファイル既定。
+
+        Returns:
+            口座行・資金行を含む BrokerAccountResponse。SDK 失敗時は status=error。
         """
         cache_key = f"broker:account:{self.profile.trading_mode}:{self.profile.market_str.upper()}"
         cached = market_data_cache.get(cache_key, ttl=self._account_cache_ttl_sec)
         if cached is not None:
+            # TTL 内のキャッシュヒット
             return cached
 
         try:
@@ -75,6 +99,7 @@ class BrokerAccountQueries:
             with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
                 ret_accounts, account_data = trade_ctx.get_acc_list()
                 if ret_accounts != getattr(sdk, "RET_OK", 0):
+                    # 口座一覧取得失敗
                     return BrokerAccountResponse(
                         status="error",
                         trading_env=self.profile.trading_mode,
@@ -130,6 +155,7 @@ class BrokerAccountQueries:
                         fund_kwargs_fb["acc_id"] = acc_id
                     ret_funds, fund_data = trade_ctx.accinfo_query(**fund_kwargs_fb)
                     if ret_funds != getattr(sdk, "RET_OK", 0):
+                        # fallback 口座でも資金照会失敗
                         return BrokerAccountResponse(
                             status="error",
                             trading_env=self.profile.trading_mode,
@@ -141,6 +167,7 @@ class BrokerAccountQueries:
                     fund_rows = dataframe_to_rows(fund_data)
 
                 if not fund_rows and last_error:
+                    # 全口座で資金取得失敗
                     return BrokerAccountResponse(
                         status="error",
                         trading_env=self.profile.trading_mode,
@@ -151,6 +178,7 @@ class BrokerAccountQueries:
                     )
 
         except Exception as exc:
+            # OpenD 未接続・SDK 例外は error レスポンスで返す
             return BrokerAccountResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -168,6 +196,7 @@ class BrokerAccountQueries:
             funds=fund_rows,
             message="Broker account information retrieved.",
         )
+        # 成功レスポンスをキャッシュ
         market_data_cache.put(cache_key, resp)
         return resp
 
@@ -176,6 +205,9 @@ class BrokerAccountQueries:
 
         `get_acc_list()` の結果から市場権限や口座種別を抽出し、運用前チェックに使える
         形で返します。注文送信などの副作用はありません。
+
+        Returns:
+            利用可能市場・口座種別を含む BrokerPermissionsResponse。
         """
         try:
             sdk = self.client.sdk
@@ -183,6 +215,7 @@ class BrokerAccountQueries:
                 ret, data = trade_ctx.get_acc_list()
 
         except Exception as exc:
+            # SDK 接続・コンテキスト生成失敗
             return BrokerPermissionsResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -195,6 +228,7 @@ class BrokerAccountQueries:
             )
 
         if ret != getattr(sdk, "RET_OK", 0):
+            # get_acc_list 戻り値が RET_OK 以外
             return BrokerPermissionsResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -210,6 +244,7 @@ class BrokerAccountQueries:
         market_set: set[str] = set()
         acc_type_set: set[str] = set()
         for account in accounts:
+            # 各口座の市場権限・口座種別を集合へ集約
             for market in account.get("trdmarket_auth", []) or []:
                 market_set.add(str(market))
             acc_type = account.get("acc_type")
@@ -228,11 +263,20 @@ class BrokerAccountQueries:
         )
 
     def get_capabilities(self, symbol: str, price: float) -> BrokerCapabilitiesResponse:
-        """取引権限・対象市場・注文種別の最終確認をまとめて取得する。"""
+        """取引権限・対象市場・注文種別の最終確認をまとめて取得する。
+
+        Args:
+            symbol: 確認対象銘柄（例: US.AAPL）。
+            price: acctradinginfo_query に渡す想定価格。
+
+        Returns:
+            市場権限と注文種別ごとの可否を含む BrokerCapabilitiesResponse。
+        """
         allowed_order_types = self.profile.allowed_order_types
         configured_market = self.profile.market_str.upper()
 
         if self._build_trade_query_kwargs is None or self._get_order_type is None:
+            # BrokerService 初期化前の未バインド状態
             return BrokerCapabilitiesResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -250,6 +294,7 @@ class BrokerAccountQueries:
             with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
                 ret, data = trade_ctx.get_acc_list()
                 if ret != getattr(sdk, "RET_OK", 0):
+                    # 口座一覧取得失敗
                     return BrokerCapabilitiesResponse(
                         status="error",
                         trading_env=self.profile.trading_mode,
@@ -279,6 +324,7 @@ class BrokerAccountQueries:
 
                 for order_type in allowed_order_types:
                     if not market_supported:
+                        # 設定市場が口座権限に無い場合は全種別を unsupported とする
                         checks.append(
                             BrokerCapabilityOrderType(
                                 order_type=order_type,
@@ -291,6 +337,7 @@ class BrokerAccountQueries:
                     try:
                         order_type_enum = self._get_order_type(sdk, order_type)
                     except ValueError as exc:
+                        # SDK に存在しない注文種別文字列
                         checks.append(
                             BrokerCapabilityOrderType(
                                 order_type=order_type,
@@ -300,6 +347,7 @@ class BrokerAccountQueries:
                         )
                         continue
 
+                    # 銘柄・価格・注文種別ごとに取引可能数量を照会
                     ret_info, data_info = trade_ctx.acctradinginfo_query(
                         order_type=order_type_enum,
                         code=symbol,
@@ -315,6 +363,7 @@ class BrokerAccountQueries:
                     )
 
         except Exception as exc:
+            # SDK 例外は error レスポンスへ集約
             return BrokerCapabilitiesResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -327,6 +376,7 @@ class BrokerAccountQueries:
                 message=build_sdk_error_message("get_capabilities", exc),
             )
 
+        # 全注文種別の照会完了
         return BrokerCapabilitiesResponse(
             status="ok",
             trading_env=self.profile.trading_mode,
@@ -353,6 +403,7 @@ class BrokerAccountQueries:
         normalized_order_type = order_type.upper()
         allowed_order_types = self.profile.allowed_order_types
         if normalized_order_type not in allowed_order_types:
+            # プロファイルで許可されていない注文種別
             return BrokerTradingInfoResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -365,6 +416,7 @@ class BrokerAccountQueries:
             )
 
         if self._build_trade_query_kwargs is None or self._get_order_type is None:
+            # 依存コールバック未登録
             return BrokerTradingInfoResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -380,6 +432,7 @@ class BrokerAccountQueries:
             sdk = self.client.sdk
             with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
                 query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
+                # acctradinginfo_query で最大取引可能数量を取得
                 ret, data = trade_ctx.acctradinginfo_query(
                     order_type=self._get_order_type(sdk, normalized_order_type),
                     code=symbol,
@@ -388,6 +441,7 @@ class BrokerAccountQueries:
                 )
 
         except Exception as exc:
+            # SDK 接続・照会例外
             return BrokerTradingInfoResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -400,6 +454,7 @@ class BrokerAccountQueries:
             )
 
         if ret != getattr(sdk, "RET_OK", 0):
+            # acctradinginfo_query が RET_OK 以外
             return BrokerTradingInfoResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -428,12 +483,22 @@ class BrokerAccountQueries:
         price: float,
         order_types: Optional[list[str]] = None,
     ) -> BrokerOrderTypesResponse:
-        """注文種別の利用可否を確認する。"""
+        """注文種別の利用可否を確認する。
+
+        Args:
+            symbol: 確認対象銘柄（例: US.AAPL）。
+            price: acctradinginfo 照会に使う価格。
+            order_types: 確認する種別。None のときプロファイル許可種別すべて。
+
+        Returns:
+            種別ごとの可否を含む BrokerOrderTypesResponse。
+        """
         allowed_order_types = self.profile.allowed_order_types
         target_order_types = [item.upper() for item in order_types] if order_types else allowed_order_types
         checks: list[BrokerOrderTypeCheck] = []
 
         if self._build_trade_query_kwargs is None or self._get_order_type is None:
+            # 未バインド時はワイルドカード行でエラーを返す
             checks.append(
                 BrokerOrderTypeCheck(
                     order_type="*",
@@ -458,6 +523,7 @@ class BrokerAccountQueries:
                 query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
                 for order_type in target_order_types:
                     if order_type not in allowed_order_types:
+                        # 設定で許可されていない種別はスキップ照会
                         checks.append(
                             BrokerOrderTypeCheck(
                                 order_type=order_type,
@@ -488,6 +554,7 @@ class BrokerAccountQueries:
                     )
 
         except Exception as exc:
+            # 照会ループ全体の SDK 例外
             checks.append(
                 BrokerOrderTypeCheck(
                     order_type="*",
@@ -520,16 +587,19 @@ class BrokerAccountQueries:
             SIMULATE かつ sim_acc_type=STOCK_AND_OPTION かつ US 権限ありなら True。
         """
         if self.profile.trading_mode != "paper":
+            # live/real では ETH paper 判定の対象外
             return False
 
         account_rows = accounts
         if account_rows is None:
+            # 口座一覧が未指定なら口座照会から取得
             account = self.get_account_information()
             if account.status != "ok":
                 return False
             account_rows = account.accounts
 
         for row in account_rows or []:
+            # SIMULATE + STOCK_AND_OPTION + US 権限の口座を探す
             sim_acc_type = str(row.get("sim_acc_type", "")).upper()
             trd_env = str(row.get("trd_env", "")).upper()
             markets = row.get("trdmarket_auth", [])

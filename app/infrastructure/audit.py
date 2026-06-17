@@ -52,5 +52,7 @@ class AuditService:
             AuditLog のリスト（新しい順）。
         """
         if event_type:
+            # イベント種別で絞り込み取得する。
             return self.repo.get_by_event_type(event_type, limit)
+        # 全件取得後に limit で打ち切る。
         return self.repo.get_all()[:limit]

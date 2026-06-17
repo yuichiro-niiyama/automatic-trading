@@ -34,6 +34,7 @@ def evaluate_rsi_v2(
     closes = extract(candles, "close")
     latest_price = closes[-1] if closes else None
     rsi = compute_rsi(closes, window)
+    # データ不足時は HOLD を返す
     if rsi is None:
         return SignalResult(
             symbol=symbol, signal="HOLD", latest_price=latest_price,
@@ -51,6 +52,7 @@ def evaluate_rsi_v2(
             message=f"RSI oversold ({round(rsi, 1)} <= {oversold}).",
         )
     if rsi >= overbought:
+        # 買われすぎほどスコアを上げる（SELL 方向）
         score = min(0.9, 0.4 + (rsi - overbought) / max(100 - overbought, 1) * 0.5)
         return SignalResult(
             symbol=symbol, signal="SELL", rsi_value=round(rsi, 2),

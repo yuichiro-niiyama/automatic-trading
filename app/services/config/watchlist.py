@@ -42,6 +42,7 @@ class WatchlistService:
         Returns:
             WatchlistItem のリスト（登録順はリポジトリ実装に従う）。
         """
+        # 全件取得（ページングなし）
         return self.repo.get_all()
 
     def create(self, body: WatchlistItemCreate) -> WatchlistItem:
@@ -86,6 +87,7 @@ class WatchlistService:
         if item is None:
             return False
 
+        # 物理削除後にウォッチリストキャッシュを無効化
         self.repo.delete(item)
         setting_cache.invalidate("watchlist_all")
         return True

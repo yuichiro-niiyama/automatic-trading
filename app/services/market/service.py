@@ -30,6 +30,7 @@ class MarketDataService:
         Returns:
             MarketSnapshotResponse。``status != "ok"`` のとき API 層が HTTP 503 に変換する。
         """
+        # BrokerGateway へ委譲（キャッシュ・エラーハンドリングは gateway 側）
         return self._broker.get_market_snapshot(symbols)
 
     def get_candles(
@@ -49,4 +50,5 @@ class MarketDataService:
         Returns:
             MarketCandlesResponse。``status != "ok"`` のとき API 層が HTTP 503 に変換する。
         """
+        # BrokerGateway へ委譲
         return self._broker.get_market_candles(symbol=symbol, ktype=ktype, count=count)

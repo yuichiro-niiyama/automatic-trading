@@ -21,10 +21,24 @@ class TradingFillRecorder:
     """分析ログへの約定記録と決済 fill 補完を担当する。"""
 
     def __init__(self, service: TradingService) -> None:
+        """Args:
+            service: 親 TradingService（broker / analytics 等へ委譲する）。
+        """
         self._service = service
 
     def repair_pending_close_fills(self, *, since: Optional[datetime] = None, limit: int = 100) -> int:
-        """決済注文（終場・損切・利確）の未記録約定をブローカー照会で補完する。"""
+        """決済注文（終場・損切・利確）の未記録約定をブローカー照会で補完する。
+
+        ORDER_CREATED かつ close_reason 付きで ORDER_FILLED が未記録の行を走査し、
+        ブローカー側が約定済みなら分析ログへ追記する。
+
+        Args:
+            since: 走査開始時刻（UTC）。未指定時は直近7日。
+            limit: 取得する ORDER_CREATED イベントの上限件数。
+
+        Returns:
+            補完（新規 ORDER_FILLED 記録）した件数。
+        """
         since = since or (datetime.now(timezone.utc) - timedelta(days=7))
         repaired = 0
         rows = self._service.analytics.repo.list_events(
@@ -34,6 +48,7 @@ class TradingFillRecorder:
         )
         for row in rows:
             details = row.details or {}
+            # 決済系注文のみ対象（通常エントリーはスキップ）
             if not details.get("close_reason"):
                 continue
             if not row.broker_order_id:
@@ -41,6 +56,7 @@ class TradingFillRecorder:
             fill_key = TradeAnalyticsService.order_idempotency_key(
                 "ORDER_FILLED", row.broker_order_id,
             )
+            # 既に約定記録済みなら二重登録しない
             if self._service.analytics.repo.exists_by_idempotency_key(fill_key):
                 continue
             synced = self._service._fetch_order_response(row.broker_order_id)
@@ -70,7 +86,15 @@ class TradingFillRecorder:
         return repaired
 
     def resolve_position_intent(self, request: OrderRequest, current_qty: float) -> str:
-        """注文の建玉意図を解決する（明示指定 > DB未決済ロット > ブローカー建玉）。"""
+        """注文の建玉意図を解決する（明示指定 > DB未決済ロット > ブローカー建玉）。
+
+        Args:
+            request: 発注リクエスト（position_intent があれば最優先）。
+            current_qty: ブローカー建玉数量（正=ロング、負=ショート）。
+
+        Returns:
+            建玉意図文字列（open_long / open_short / close_long / cover_short 等）。
+        """
         if request.position_intent:
             return request.position_intent
         guard = SymbolExposureGuard(self._service.analytics, self._service.broker)
@@ -81,6 +105,7 @@ class TradingFillRecorder:
                 broker_qty=current_qty,
             ).value
         except Exception:
+            # DB 参照失敗時はブローカー建玉数量のみで意図を推定
             logger.debug(
                 "Intent resolution fell back to broker qty for %s",
                 request.symbol,
@@ -99,11 +124,24 @@ class TradingFillRecorder:
         current_price: float,
         broker_order_id: str,
     ) -> None:
-        """約定同期後の分析ログを建玉意図に沿って記録する。"""
+        """約定同期後の分析ログを建玉意図に沿って記録する。
+
+        エントリー時は戦略紐付け、決済時は STRATEGY_EXIT_TRIGGERED と ORDER_FILLED を記録する。
+
+        Args:
+            request: 元の発注リクエスト。
+            order_details: ORDER_CREATED 時に保存した詳細辞書。
+            position_intent: 解決済み建玉意図。
+            synced: ブローカー同期済み注文レスポンス。
+            resolved_qty: 発注時に決定した数量。
+            current_price: 発注時点の参考価格。
+            broker_order_id: ブローカー注文 ID。
+        """
         fill_price = float(synced.filled_price) if synced.filled_price else current_price
         fill_qty = float(synced.filled_qty or resolved_qty)
         fill_recorded_at = datetime.now(timezone.utc)
 
+        # エントリー約定時: 戦略を銘柄に紐付け（ロング・ショート共通）
         if position_intent == "open_long" and request.strategy_name:
             entry_attribution.record_entry(
                 request.symbol, request.strategy_name, request.strategy_type,
@@ -113,6 +151,7 @@ class TradingFillRecorder:
                 request.symbol, request.strategy_name, request.strategy_type,
             )
 
+        # 決済約定時: エントリー戦略を引き継いで EXIT イベントを記録
         if position_intent in ("close_long", "cover_short") and request.strategy_name:
             close_direction = "long" if position_intent == "close_long" else "short"
             entry = entry_attribution.get_entry(request.symbol) or (
@@ -165,6 +204,7 @@ class TradingFillRecorder:
             "position_intent": position_intent,
             "is_entry": is_entry_fill,
         }
+        # エントリー fill にはロット ID と方向を付与（未決済ロット追跡用）
         if is_entry_fill:
             fill_details["position_lot_id"] = broker_order_id
             fill_details["position_direction"] = (

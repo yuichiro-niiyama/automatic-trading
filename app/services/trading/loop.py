@@ -58,8 +58,8 @@ class TradingLoop:
         self._stop_event = asyncio.Event()
         self._scheduler_stop_event = asyncio.Event()
         self._running = False
-        self._task: asyncio.Optional[Task] = None
-        self._scheduler_task: asyncio.Optional[Task] = None
+        self._task: Optional[asyncio.Task] = None
+        self._scheduler_task: Optional[asyncio.Task] = None
         self._auto_close_done = False
         self._placed_minute_keys: set[str] = set()
         self._placed_minute_bucket = ""

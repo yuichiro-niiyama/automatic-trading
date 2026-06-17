@@ -29,4 +29,5 @@ def get_settings() -> Settings:
     Returns:
         キャッシュされた Settings インスタンス。
     """
+    # 初回呼び出し時のみ Settings() が実行され、以降はキャッシュを返す
     return Settings()

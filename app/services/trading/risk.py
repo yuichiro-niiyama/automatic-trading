@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 """リスク管理サービス。
 
 損切・利確の監視、日次最大損失制御、緊急停止を担当する。
@@ -79,6 +77,14 @@ class RiskService:
         broker: Optional[BrokerGateway] = None,
         runtime_snapshot: Optional[RuntimeRiskSnapshot] = None,
     ) -> None:
+        """RiskService を初期化する。
+
+        Args:
+            db: SQLAlchemy セッション。
+            settings: アプリケーション設定。
+            broker: 共有利用する BrokerGateway。未指定時は新規生成。
+            runtime_snapshot: 同一サイクル内で共有するブローカーデータ。
+        """
         self.db = db
         self.settings = settings
         self.bot_setting_repo = BotSettingRepository(db)

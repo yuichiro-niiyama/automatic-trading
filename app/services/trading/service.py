@@ -127,6 +127,7 @@ class TradingService:
         if broker_resp.status != "ok":
             return []
 
+        # broker 行を OrderResponse へ変換し、open_only 時は未決済のみ残す。
         results: list[OrderResponse] = []
         for bo in broker_resp.orders:
             resp = broker_row_to_response(bo)
@@ -136,6 +137,7 @@ class TradingService:
                 continue
             results.append(resp)
 
+        # created_at の降順で並べ替える。
         results.sort(
             key=lambda r: r.created_at or datetime.min.replace(tzinfo=timezone.utc),
             reverse=True,
@@ -167,6 +169,7 @@ class TradingService:
 
     def cancel_order(self, broker_order_id: str) -> CancelOrderResponse:
         """moomoo 上の注文をキャンセルする。"""
+        # 最新ステータスを同期してからキャンセル可否を判定する。
         rows = self.broker.sync_order_status(broker_order_id=broker_order_id)
         if not rows or rows[0].get("status") == "error":
             raise ValueError(f"Order not found: {broker_order_id}")
@@ -174,6 +177,7 @@ class TradingService:
         row = rows[0]
         symbol = str(row.get("code", ""))
         previous_status = map_moomoo_status(str(row.get("order_status", "")))
+        # 終了済み注文はキャンセルせず現状を返す。
         if previous_status in ("CANCELED", "FILLED", "REJECTED"):
             return CancelOrderResponse(
                 broker_order_id=broker_order_id,
@@ -242,6 +246,7 @@ class TradingService:
             )
 
         added: list[PositionSyncItem] = []
+        # broker 建玉がある銘柄の auto_trade 行を不足分だけ追加する。
         for bp in broker_resp.positions:
             symbol = str(bp.get("code", ""))
             qty = float(bp.get("qty", 0) or 0)
@@ -271,6 +276,7 @@ class TradingService:
         )
 
     def _fetch_open_order_rows(self, refresh: bool = False) -> list[dict]:
+        # 同一サイクル内では runtime_snapshot のキャッシュを優先する。
         if not refresh and self.runtime_snapshot and self.runtime_snapshot.open_order_rows is not None:
             return self.runtime_snapshot.open_order_rows
 
@@ -374,6 +380,7 @@ class TradingService:
         qty: Optional[float] = None,
     ) -> None:
         """拒否注文を分析ログに記録する。"""
+        # 同一分・同一銘柄の重複拒否ログを抑止するためのキー。
         minute_key = datetime.now(timezone.utc).strftime("%Y%m%d%H%M")
         reject_key = (
             f"ORDER_REJECTED:{request.symbol}:{request.side}:{minute_key}:"

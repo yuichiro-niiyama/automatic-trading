@@ -30,6 +30,9 @@ class BrokerDiagnosticsService:
         Args:
             settings: アプリケーション設定。
             db: SQLAlchemy セッション。None のときは .env 既定のみで Broker を生成。
+
+        Returns:
+            None。
         """
         if db is not None:
             # 口座照会は trading_mode / security_firm が DB 設定に依存する
@@ -44,6 +47,7 @@ class BrokerDiagnosticsService:
         Returns:
             BrokerStatusResponse（到達不可時も例外ではなく status=error で返る）。
         """
+        # BrokerGateway へ TCP 疎通確認を委譲
         return self._broker.check_opend_status()
 
     def check_sdk_connection(self) -> BrokerConnectionResponse:
@@ -52,6 +56,7 @@ class BrokerDiagnosticsService:
         Returns:
             BrokerConnectionResponse（qot/trd ログイン状態を含む）。
         """
+        # BrokerGateway へ SDK 接続確認を委譲
         return self._broker.check_sdk_connection()
 
     def get_account_information(self) -> BrokerAccountResponse:
@@ -60,6 +65,7 @@ class BrokerDiagnosticsService:
         Returns:
             BrokerAccountResponse。
         """
+        # BrokerGateway へ口座照会を委譲
         return self._broker.get_account_information()
 
     def get_permissions(self) -> BrokerPermissionsResponse:
@@ -68,6 +74,7 @@ class BrokerDiagnosticsService:
         Returns:
             BrokerPermissionsResponse。
         """
+        # BrokerGateway へ権限照会を委譲
         return self._broker.get_permissions()
 
     def get_capabilities(self, *, symbol: str, price: float) -> BrokerCapabilitiesResponse:
@@ -80,6 +87,7 @@ class BrokerDiagnosticsService:
         Returns:
             BrokerCapabilitiesResponse。
         """
+        # BrokerGateway へ取引能力照会を委譲
         return self._broker.get_capabilities(symbol=symbol, price=price)
 
     def get_trading_info(
@@ -99,6 +107,7 @@ class BrokerDiagnosticsService:
         Returns:
             BrokerTradingInfoResponse。
         """
+        # BrokerGateway へ取引可能数量照会を委譲
         return self._broker.get_trading_info(symbol=symbol, order_type=order_type, price=price)
 
     def check_order_types(
@@ -118,4 +127,5 @@ class BrokerDiagnosticsService:
         Returns:
             BrokerOrderTypesResponse。
         """
+        # BrokerGateway へ注文種別確認を委譲
         return self._broker.check_order_types(symbol=symbol, price=price, order_types=order_types)

@@ -23,7 +23,8 @@ class BaseRepository:
     _model_class: ClassVar[type]  # 継承先で束縛する
 
     def __init__(self, db: Session) -> None:
-        """
+        """リポジトリを SQLAlchemy セッションで初期化する。
+
         Args:
             db: SQLAlchemy セッション。
         """
@@ -31,7 +32,11 @@ class BaseRepository:
 
     @property
     def _model(self) -> type:
-        """継承先が設定したモデルクラスを返す。"""
+        """継承先が設定したモデルクラスを返す。
+
+        Returns:
+            継承先で `_model_class` に束縛された SQLAlchemy モデルクラス。
+        """
         return self._model_class
 
     def get_all(self) -> list:
@@ -40,17 +45,19 @@ class BaseRepository:
         Returns:
             モデルオブジェクトのリスト。
         """
+        # 継承先のモデルクラスで全件 SELECT
         return self.db.query(self._model).all()
 
-    def get_by_id(self, id_: uuid.UUID):
+    def get_by_id(self, id_: uuid.UUID) -> Optional[object]:
         """ID で1件取得する。
 
         Args:
             id_: 主キー ID。
 
         Returns:
-            該当するモデルオブジェクト、存在しない場合は None。
+            該当するモデルオブジェクト。存在しない場合は None。
         """
+        # 主キーで1件検索（存在しなければ None）
         return self.db.query(self._model).filter(self._model.id == id_).first()
 
     def create(self, item):
@@ -64,6 +71,7 @@ class BaseRepository:
         """
         self.db.add(item)
         self.db.commit()
+        # commit 後の DB 生成値（id, created_at 等）を ORM に反映
         self.db.refresh(item)
         return item
 
@@ -71,7 +79,7 @@ class BaseRepository:
         """レコードを更新する。
 
         Args:
-            item: 更新するモデルオブジェクト。
+            item: 更新するモデルオブジェクト（属性は呼び出し元で変更済み）。
 
         Returns:
             更新され DB に反映されたモデルオブジェクト。

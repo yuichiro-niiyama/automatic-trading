@@ -32,7 +32,11 @@ class BotService:
     settings: Settings
 
     def __post_init__(self) -> None:
-        """dataclass 初期化後にリポジトリとサービスを注入する。"""
+        """dataclass 初期化後にリポジトリとサービスを注入する。
+
+        Returns:
+            None（副作用としてインスタンス属性を設定）。
+        """
         self.bot_setting_repo = BotSettingRepository(self.db)
         self.system_setting_repo = SystemSettingRepository(self.db)
         self.audit = AuditService(self.db)
@@ -46,7 +50,9 @@ class BotService:
         """
         bot_setting = self.bot_setting_repo.get_latest()
         system_setting = self.system_setting_repo.get_latest()
+        # 本取引日の実現損益を moomoo 履歴から算出
         daily_pl = self._compute_daily_realized_pl()
+        # TradingProfile 解決後の接続設定
         connection = self._resolved_connection_settings(system_setting)
 
         return BotStatusResponse(
@@ -165,6 +171,7 @@ class BotService:
         """
         bot_setting = self.bot_setting_repo.get_latest()
 
+        # リクエストで指定されたフィールドのみ部分更新（PATCH セマンティクス）
         if request.max_daily_loss is not None:
             bot_setting.max_daily_loss = request.max_daily_loss
         if request.stop_loss_pct is not None:
@@ -242,14 +249,22 @@ class BotService:
 
     @classmethod
     def _et_offset_hours(cls) -> int:
-        """米国東部時間のUTCオフセット時間を返す（EDT=4, EST=5）。"""
+        """米国東部時間のUTCオフセット時間を返す（EDT=4, EST=5）。
+
+        Returns:
+            UTC からのオフセット時間（時間単位）。
+        """
         from zoneinfo import ZoneInfo
         et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
         return int(et.utcoffset().total_seconds() // 3600)
 
     @classmethod
     def _market_day_start(cls) -> datetime:
-        """直近の取引日開始（ET 4:00）をUTCで返す。"""
+        """直近の取引日開始（ET 4:00）をUTCで返す。
+
+        Returns:
+            現在が属する取引セッションの開始時刻（UTC）。
+        """
         from zoneinfo import ZoneInfo
         et = datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
         offset = cls._et_offset_hours()
@@ -259,7 +274,11 @@ class BotService:
         return (today_start_et + timedelta(hours=offset)).replace(tzinfo=timezone.utc)
 
     def _compute_daily_realized_pl(self) -> Decimal:
-        """本取引日の実現損益を moomoo 履歴から算出する。"""
+        """本取引日の実現損益を moomoo 履歴から算出する。
+
+        Returns:
+            本取引日の実現損益合計。
+        """
         return PnlService(self.db, self.settings)._compute_realized_pl()
 
     @staticmethod
@@ -274,6 +293,7 @@ class BotService:
         current_firm = str(getattr(system_setting, "security_firm", "") or "").strip().upper()
 
         if trading_mode == "live":
+            # paper 用 FUTUINC が残っている場合は live 用証券会社へ切替
             if not current_firm or current_firm == paper_firm:
                 system_setting.security_firm = live_firm
                 system_setting.currency = "JPY" if live_firm == "FUTUJP" else "USD"
@@ -292,7 +312,14 @@ class BotService:
         setting_cache.invalidate("bot_setting")
 
     def _resolved_connection_settings(self, system_setting) -> dict[str, str]:
-        """TradingProfile 解決後の接続設定を返す。"""
+        """TradingProfile 解決後の接続設定を返す。
+
+        Args:
+            system_setting: SystemSetting ORM 行。
+
+        Returns:
+            security_firm / market / currency を含む dict。
+        """
         from app.factories.broker_factory import BrokerFactory
 
         profile = BrokerFactory.create_from_db(self.db, self.settings).profile

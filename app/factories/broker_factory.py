@@ -32,6 +32,7 @@ class BrokerFactory:
             BrokerGateway 実装（BrokerService）。
         """
         if client is None:
+            # 共有クライアント未指定時は OpenD 接続先から新規生成
             client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
         profile = TradingProfile.create(client, settings, db_system=db_system)
         return BrokerService(client, profile)

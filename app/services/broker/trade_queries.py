@@ -29,6 +29,9 @@ class BrokerTradeQueries:
             positions_non_empty_fallback_ttl_sec: 空レスポンス時の非空フォールバック TTL。
             orders_today_cache_ttl_sec: 当日注文キャッシュ TTL。
             orders_history_cache_ttl_sec: 履歴注文キャッシュ TTL。
+
+        Returns:
+            None。
         """
         self.client = client
         self.profile = profile
@@ -45,6 +48,9 @@ class BrokerTradeQueries:
 
         Args:
             build_trade_query_kwargs: (sdk, trade_ctx) → kwargs。
+
+        Returns:
+            None。
         """
         self._build_trade_query_kwargs = build_trade_query_kwargs
 
@@ -52,9 +58,10 @@ class BrokerTradeQueries:
         """保有ポジション一覧を取得する（キャッシュ・空フォールバック付き）。
 
         Returns:
-            BrokerPositionsResponse。
+            BrokerPositionsResponse。SDK 失敗時は status=error。
         """
         if self._build_trade_query_kwargs is None:
+            # 依存コールバック未登録
             return BrokerPositionsResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -69,18 +76,21 @@ class BrokerTradeQueries:
 
         cached = market_data_cache.get(cache_key, ttl=self._positions_cache_ttl_sec)
         if cached is not None:
+            # TTL 内のキャッシュヒット
             return cached
 
         try:
             sdk = self.client.sdk
             with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
                 query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
+                # position_list_query で保有建玉を取得
                 ret, data = trade_ctx.position_list_query(
                     position_market=self.profile.market,
                     refresh_cache=True,
                     **query_kwargs,
                 )
         except Exception as exc:
+            # SDK 接続・照会例外
             return BrokerPositionsResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -90,6 +100,7 @@ class BrokerTradeQueries:
             )
 
         if ret != getattr(sdk, "RET_OK", 0):
+            # position_list_query が RET_OK 以外
             return BrokerPositionsResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -133,9 +144,10 @@ class BrokerTradeQueries:
             end_date: 履歴終了日（YYYY-MM-DD）。
 
         Returns:
-            BrokerOrdersResponse。
+            BrokerOrdersResponse。SDK 失敗時は status=error。
         """
         if self._build_trade_query_kwargs is None:
+            # 依存コールバック未登録
             return BrokerOrdersResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -153,6 +165,7 @@ class BrokerTradeQueries:
         ttl = self._orders_history_cache_ttl_sec if history else self._orders_today_cache_ttl_sec
         cached = market_data_cache.get(cache_key, ttl=ttl)
         if cached is not None:
+            # TTL 内のキャッシュヒット
             return cached
 
         try:
@@ -160,6 +173,7 @@ class BrokerTradeQueries:
             with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
                 query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
                 if history:
+                    # 履歴注文は日付範囲付き history_order_list_query
                     kwargs: dict[str, Any] = {
                         "order_market": self.profile.market,
                         **query_kwargs,
@@ -170,12 +184,14 @@ class BrokerTradeQueries:
                         kwargs["end"] = ensure_time_format(end_date, is_end=True)
                     ret, data = trade_ctx.history_order_list_query(**kwargs)
                 else:
+                    # 当日注文は order_list_query（refresh_cache=True）
                     ret, data = trade_ctx.order_list_query(
                         order_market=self.profile.market,
                         refresh_cache=True,
                         **query_kwargs,
                     )
         except Exception as exc:
+            # SDK 接続・照会例外
             return BrokerOrdersResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -186,6 +202,7 @@ class BrokerTradeQueries:
             )
 
         if ret != getattr(sdk, "RET_OK", 0):
+            # 注文一覧取得が RET_OK 以外
             return BrokerOrdersResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -220,9 +237,10 @@ class BrokerTradeQueries:
             end_date: 履歴終了日（YYYY-MM-DD）。
 
         Returns:
-            BrokerExecutionsResponse。
+            BrokerExecutionsResponse。paper 未対応時は空成功で返す場合あり。
         """
         if self._build_trade_query_kwargs is None:
+            # 依存コールバック未登録
             return BrokerExecutionsResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -237,6 +255,7 @@ class BrokerTradeQueries:
             with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
                 query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
                 if history:
+                    # 履歴約定は日付範囲付き history_deal_list_query
                     kwargs: dict[str, Any] = {
                         "deal_market": self.profile.market,
                         **query_kwargs,
@@ -247,12 +266,14 @@ class BrokerTradeQueries:
                         kwargs["end"] = ensure_time_format(end_date, is_end=True)
                     ret, data = trade_ctx.history_deal_list_query(**kwargs)
                 else:
+                    # 当日約定は deal_list_query（refresh_cache=True）
                     ret, data = trade_ctx.deal_list_query(
                         deal_market=self.profile.market,
                         refresh_cache=True,
                         **query_kwargs,
                     )
         except Exception as exc:
+            # SDK 接続・照会例外
             return BrokerExecutionsResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -273,6 +294,7 @@ class BrokerTradeQueries:
                     executions=[],
                     message=str(data),
                 )
+            # その他の SDK エラー
             return BrokerExecutionsResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,

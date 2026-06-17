@@ -22,6 +22,9 @@ class TradingSignalExecutor:
     """1件のシグナルを評価し、必要なら注文を発行する。"""
 
     def __init__(self, loop: TradingLoop) -> None:
+        """Args:
+            loop: 親 TradingLoop（分単位の重複防止キーを保持）。
+        """
         self._loop = loop
 
     def execute(
@@ -43,7 +46,28 @@ class TradingSignalExecutor:
         strategy_name: str = "",
         strategy_type: str = "",
     ) -> None:
-        """シグナル評価結果に基づいて売買注文を実行する。"""
+        """シグナル評価結果に基づいて売買注文を実行する。
+
+        BUY シグナル: ショート建玉があれば買戻し、なければロング新規。
+        SELL シグナル: ロング建玉があれば売却、なければショート新規。
+
+        Args:
+            symbol: 対象銘柄。
+            result: SignalService 評価結果（signal / latest_price / score 等）。
+            order_params: 戦略のサイジングパラメータ。
+            long_ok: ロングエントリー許可フラグ。
+            short_ok: ショートエントリー許可フラグ。
+            trading_svc: TradingService インスタンス。
+            paper_eth_mode: 延長時間取引（ETH）の指値注文モード。
+            block_auto_entry: True なら自動エントリーをスキップ。
+            positions_all: サイクル内の建玉スナップショット（破壊的更新あり）。
+            open_order_rows: 未決済注文行。
+            db: SQLAlchemy セッション（クールダウン DB 参照用）。
+            cooldown_minutes: 損切後クールダウン（分）。
+            bot_setting: 銘柄予算サイジング用 Bot 設定。
+            strategy_name: エントリー戦略名。
+            strategy_type: 戦略タイプ。
+        """
         guard = SymbolExposureGuard(trading_svc.analytics, trading_svc.broker)
         pos = positions_all.get(symbol)
         broker_qty = float(pos.qty) if pos is not None else guard._fetch_broker_qty(symbol)
@@ -58,6 +82,7 @@ class TradingSignalExecutor:
             "signal": result.signal,
         }
 
+        # 分単位バケットが変わったら同一分の重複防止キーをリセット
         now = datetime.now(timezone.utc)
         minute_key = now.strftime("%Y%m%d%H%M")
         if minute_key != self._loop._placed_minute_bucket:
@@ -81,6 +106,16 @@ class TradingSignalExecutor:
             return
 
         def _order(side: str, order_qty: float, position_intent: str):
+            """TradingService 経由で注文を発行する内部ヘルパー。
+
+            Args:
+                side: BUY または SELL。
+                order_qty: 注文数量。
+                position_intent: 建玉意図（open_long / cover_short 等）。
+
+            Returns:
+                place_order の OrderResponse。
+            """
             return trading_svc.place_order(
                 OrderRequest(
                     symbol=symbol,
@@ -96,7 +131,11 @@ class TradingSignalExecutor:
             )
 
         def _mark_entry_placed() -> None:
-            """買戻し後の同一分ロング新規を防ぐ。"""
+            """買戻し後の同一分ロング新規を防ぐ。
+
+            買戻し成功後にロング・ショート両方の分内キーを立て、
+            同一分での誤った新規エントリーをブロックする。
+            """
             self._loop._placed_minute_keys.add(f"auto_long_{symbol}_{minute_key}")
             self._loop._placed_minute_keys.add(f"auto_short_{symbol}_{minute_key}")
 
@@ -127,6 +166,14 @@ class TradingSignalExecutor:
                 return
 
         def _should_place(action_key: str) -> bool:
+            """同一分・同一アクションの二重発注を防ぐ。
+
+            Args:
+                action_key: auto_long / auto_cover 等のアクション識別子。
+
+            Returns:
+                発注してよい場合 True（キー登録済み）。既に登録済みなら False。
+            """
             key = f"{action_key}_{symbol}_{minute_key}"
             if key in self._loop._placed_minute_keys:
                 return False
@@ -134,7 +181,13 @@ class TradingSignalExecutor:
             return True
 
         def _track_position(side: str, order_qty: float, resp) -> None:
-            """約定後にローカルスナップショットとブローカー建玉を更新し、同一サイクル内の二重エントリーを防ぐ。"""
+            """約定後にローカルスナップショットとブローカー建玉を更新し、同一サイクル内の二重エントリーを防ぐ。
+
+            Args:
+                side: 発注 side。
+                order_qty: 発注数量。
+                resp: place_order の応答。
+            """
             nonlocal broker_qty, has_long, has_short, db_open_short
             if resp.status not in {"PENDING", "PARTIAL", "FILLED"}:
                 return
@@ -151,6 +204,7 @@ class TradingSignalExecutor:
                 positions_all.pop(symbol, None)
             else:
                 positions_all[symbol] = SimpleNamespace(symbol=symbol, qty=new_qty)
+            # ローカル更新後にガードスナップショットを再取得
             refreshed = guard.snapshot(symbol, broker_qty=broker_qty, open_order_rows=open_order_rows)
             has_long = refreshed.has_long
             has_short = refreshed.has_short
@@ -158,6 +212,7 @@ class TradingSignalExecutor:
 
         if result.signal == "BUY" and long_ok:
             if has_short:
+                # ショート建玉あり: 買戻し（cover）を優先
                 short_qty = abs(broker_qty) if broker_qty < 0 else db_open_short
                 cover_qty = min(qty, short_qty)
                 if cover_qty <= 0:
@@ -172,6 +227,7 @@ class TradingSignalExecutor:
                     symbol, cover_qty, resp.status, resp.message,
                 )
             elif not has_long:
+                # フラット: ロング新規（サイクル内1回のみ）
                 cycle_key = (symbol, "LONG")
                 if cycle_key in self._loop._cycle_entry_keys:
                     logger.info("Skip auto LONG: already entered this cycle for %s", symbol)
@@ -189,6 +245,7 @@ class TradingSignalExecutor:
 
         elif result.signal == "SELL" and short_ok:
             if has_long:
+                # ロング建玉あり: 売却決済
                 long_qty = broker_qty if broker_qty > 0 else db_open_long
                 sell_qty = min(qty, long_qty)
                 if not _should_place("auto_sell"):
@@ -200,6 +257,7 @@ class TradingSignalExecutor:
                     symbol, sell_qty, resp.status, resp.message,
                 )
             elif not has_short:
+                # フラット: ショート新規（サイクル内1回のみ）
                 cycle_key = (symbol, "SHORT")
                 if cycle_key in self._loop._cycle_entry_keys:
                     logger.info("Skip auto SHORT: already entered this cycle for %s", symbol)

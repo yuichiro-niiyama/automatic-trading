@@ -7,7 +7,7 @@ SignalService はローソク足取得・戦略ディスパッチ・共通フィ
 from __future__ import annotations
 
 import abc
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from app.core.config import Settings
 from app.factories.broker_factory import BrokerFactory
@@ -36,6 +36,9 @@ from app.strategies import (
     passes_volume_filter,
 )
 from app.strategies.registry import StrategyRegistry
+
+if TYPE_CHECKING:
+    from app.domain.trading_profile import TradingProfile
 
 # 後方互換: テスト・スクリプトが参照するプライベート名
 _COMMON_FILTER_PARAM_KEYS = COMMON_FILTER_PARAM_KEYS
@@ -100,9 +103,16 @@ class SignalService:
     def __init__(
         self,
         settings: Settings,
-        profile: "Optional[TradingProfile]" = None,
+        profile: Optional[TradingProfile] = None,
         registry: Optional[StrategyRegistry] = None,
     ) -> None:
+        """SignalService を初期化する。
+
+        Args:
+            settings: アプリケーション設定。
+            profile: 共有 BrokerGateway 用の TradingProfile。省略時は Factory 経由。
+            registry: 戦略 evaluator レジストリ。省略時は DEFAULT_REGISTRY。
+        """
         self.settings = settings
         self._profile = profile
         self._secondary_judge: SecondaryJudge = PassThroughJudge()

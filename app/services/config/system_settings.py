@@ -61,6 +61,7 @@ class SystemSettingsService:
             SystemSettingsResponse。
         """
         setting = self.repo.get_latest()
+        # 生 DB 列ではなく TradingProfile 解決結果をレスポンスに使う
         profile = self._broker_profile()
 
         return SystemSettingsResponse(

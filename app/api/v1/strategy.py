@@ -1,3 +1,5 @@
+"""戦略設定 API エンドポイント。"""
+
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -50,6 +52,7 @@ def update_strategy(
 ) -> StrategyConfig:
     """戦略設定を部分的に更新する。"""
     config = StrategyConfigService(db).update(config_id, body)
+    # 更新対象が存在しない場合は 404。
     if config is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     return config

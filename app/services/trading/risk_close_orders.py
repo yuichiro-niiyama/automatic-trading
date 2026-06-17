@@ -19,13 +19,31 @@ class RiskCloseOrders:
     """損切・利確・緊急停止時の決済注文を担当する。"""
 
     def __init__(self, service: "RiskService") -> None:
+        """Args:
+            service: 親 RiskService。
+        """
         self._svc = service
 
     def _close_side_for_position(self, pos: SimpleNamespace) -> str:
+        """ポジション数量から決済注文の side を返す。
+
+        Args:
+            pos: qty を持つポジションスナップショット。
+
+        Returns:
+            ロングなら SELL、ショートなら BUY。
+        """
         return "SELL" if pos.qty > 0 else "BUY"
 
     def _has_pending_close(self, symbol: str) -> bool:
-        """指定銘柄に未決済の決済方向注文があるか。"""
+        """指定銘柄に未決済の決済方向注文があるか。
+
+        Args:
+            symbol: 銘柄コード。
+
+        Returns:
+            決済方向の未決済注文があれば True。
+        """
         pos = next((p for p in self._svc._fetch_broker_positions() if p.symbol == symbol), None)
         if pos is None:
             return False
@@ -38,7 +56,14 @@ class RiskCloseOrders:
         return False
 
     def _has_recent_rejected_close(self, symbol: str) -> bool:
-        """直近の REJECTED 決済クールダウン中か。"""
+        """直近の REJECTED 決済クールダウン中か。
+
+        Args:
+            symbol: 銘柄コード。
+
+        Returns:
+            クールダウン期間内なら True。
+        """
         rejected_at = self._svc._rejected_close_at.get(symbol)
         if rejected_at is None:
             return False
@@ -48,7 +73,16 @@ class RiskCloseOrders:
     def _create_close_order(
         self, pos: SimpleNamespace, current_price: float, label: str = "Risk Close",
     ) -> CloseOrderResult:
-        """ポジション決済注文を moomoo 経由で発行する。"""
+        """ポジション決済注文を moomoo 経由で発行する。
+
+        Args:
+            pos: 決済対象ポジション。
+            current_price: 現在価格（指値算出・分析記録用）。
+            label: ログ・分析用ラベル（Stop Loss / Take Profit 判定に使用）。
+
+        Returns:
+            発注結果を含む CloseOrderResult。
+        """
         if pos.qty > 0:
             side = "SELL"
             qty = abs(pos.qty)
@@ -115,7 +149,15 @@ class RiskCloseOrders:
         )
 
     def _recycle_pending_close_order(self, symbol: str, current_price: float) -> None:
-        """セッション不整合や価格乖離のある未約定決済注文を取消する。"""
+        """セッション不整合や価格乖離のある未約定決済注文を取消する。
+
+        指値が現在価格から大きく乖離している、または注文タイプが
+        モードポリシーと不一致の場合に既存注文をキャンセルする。
+
+        Args:
+            symbol: 対象銘柄。
+            current_price: 現在価格（乖離判定用）。
+        """
         pos = next((p for p in self._svc._fetch_broker_positions() if p.symbol == symbol), None)
         if pos is None:
             return
@@ -144,6 +186,7 @@ class RiskCloseOrders:
                 should_replace = True
             else:
                 diff_ratio = abs(existing_limit - current_price) / current_price
+                # 乖離が閾値以上なら古い指値をキャンセルして再発注を促す
                 should_replace = diff_ratio >= RISK_CLOSE_PRICE_DIFF_RATIO
 
         if not should_replace:
@@ -154,4 +197,3 @@ class RiskCloseOrders:
             cancel = self._svc.broker.cancel_order(broker_order_id)
             if cancel.get("status") != "ok":
                 return
-

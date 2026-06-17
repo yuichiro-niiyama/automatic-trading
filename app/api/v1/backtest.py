@@ -25,6 +25,7 @@ def run_backtest(
     settings: Settings = Depends(get_settings),
 ) -> BacktestResultResponse:
     """指定パラメータでバックテストを実行する。"""
+    # API リクエストをサービス層の BacktestRequest に変換する。
     req = BacktestRequest(
         symbol=body.symbol,
         strategy_type=body.strategy_type,
@@ -34,6 +35,7 @@ def run_backtest(
         ktype=body.ktype,
     )
     result = BacktestService(settings).run(req)
+    # dataclass をレスポンススキーマへ展開する。
     return BacktestResultResponse(**result.__dict__)
 
 
@@ -55,6 +57,7 @@ def compare_backtests(
         long_windows=body.long_windows,
         ktype=body.ktype,
     )
+    # 比較結果の各 run をレスポンス型へ変換する。
     return BacktestCompareResponse(
         symbol=result.symbol,
         ktype=result.ktype,

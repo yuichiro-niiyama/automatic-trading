@@ -17,6 +17,7 @@ def compute_sma(prices: list[float], window: int) -> Optional[float]:
     """
     if len(prices) < window or window <= 0:
         return None
+    # 直近 window 本の算術平均
     return sum(prices[-window:]) / window
 
 
@@ -34,6 +35,7 @@ def compute_ema(prices: list[float], window: int) -> Optional[float]:
         return None
     multiplier = 2.0 / (window + 1)
     ema = sum(prices[:window]) / window  # 初期値はSMA
+    # 残りの価格で EMA を逐次更新
     for price in prices[window:]:
         ema = (price - ema) * multiplier + ema
     return ema
@@ -51,6 +53,7 @@ def compute_rsi(prices: list[float], window: int = 14) -> Optional[float]:
     """
     if len(prices) < window + 1:
         return None
+    # 直近 window 本の上昇幅・下落幅を単純平均して RSI を算出
     gains, losses = 0.0, 0.0
     for i in range(-window, 0):
         diff = prices[i] - prices[i - 1]
@@ -81,6 +84,7 @@ def compute_bollinger(
     """
     if len(prices) < window:
         return None
+    # 直近 window 本の SMA と標準偏差から上下バンドを算出
     middle = sum(prices[-window:]) / window
     variance = sum((p - middle) ** 2 for p in prices[-window:]) / window
     std = variance ** 0.5
@@ -103,6 +107,7 @@ def compute_macd(
     """
     if len(prices) < slow + signal_period:
         return None
+    # 直近 (slow + signal_period) 本で MACD 線を逐次更新し、シグナル線を EMA で追従
     subset = prices[-(slow + signal_period):]
     multiplier_fast = 2.0 / (fast + 1)
     multiplier_slow = 2.0 / (slow + 1)
@@ -142,6 +147,7 @@ def compute_atr(
     """
     if len(highs) < window + 1 or len(lows) < window + 1 or len(closes) < window + 1:
         return None
+    # True Range = max(H-L, |H-prevC|, |L-prevC|) の直近 window 本平均
     trs: list[float] = []
     for i in range(1, len(closes)):
         tr = max(

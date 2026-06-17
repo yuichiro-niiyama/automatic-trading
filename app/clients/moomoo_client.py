@@ -15,21 +15,37 @@ class MoomooClient:
     """
 
     def __init__(self, host: str, port: int, sdk: Optional[ModuleType] = None) -> None:
+        """OpenD 接続先とオプションの SDK モジュールを保持する。
+
+        Args:
+            host: OpenD ホスト。
+            port: OpenD ポート。
+            sdk: テスト用 mock 注入。省略時は moomoo を遅延 import。
+        """
         self._host = host
         self._port = port
         self._sdk = sdk
 
     @property
     def host(self) -> str:
+        """OpenD 接続ホストを返す。"""
         return self._host
 
     @property
     def port(self) -> int:
+        """OpenD 接続ポートを返す。"""
         return self._port
 
     @property
     def sdk(self) -> ModuleType:
-        """moomoo パッケージを遅延ロードして返す。"""
+        """moomoo パッケージを遅延ロードして返す。
+
+        Returns:
+            import 済み moomoo モジュール。
+
+        Raises:
+            RuntimeError: moomoo-api パッケージが未インストールの場合。
+        """
         if self._sdk is None:
             try:
                 self._sdk = importlib.import_module("moomoo")
@@ -48,6 +64,7 @@ class MoomooClient:
         try:
             yield ctx
         finally:
+            # 接続リーク防止のため必ず close
             ctx.close()
 
     @contextmanager
@@ -70,4 +87,5 @@ class MoomooClient:
         try:
             yield ctx
         finally:
+            # 取引コンテキストも必ず close して接続を解放
             ctx.close()

@@ -24,6 +24,7 @@ def list_audit_logs(
     db: Session = Depends(get_db),
 ) -> list[AuditLogResponse]:
     """監査ログ一覧を取得する。"""
+    # ORM をレスポンススキーマへ変換して返す。
     return [
         AuditLogResponse.model_validate(log)
         for log in AuditService(db).get_logs(event_type=event_type, limit=limit)

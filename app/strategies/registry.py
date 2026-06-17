@@ -41,7 +41,11 @@ class StrategyRegistry:
         return self._evaluators.get(strategy_type)
 
     def as_dict(self) -> dict[str, EvaluatorFn]:
-        """登録内容のコピーを返す（後方互換・診断用）。"""
+        """登録内容のコピーを返す（後方互換・診断用）。
+
+        Returns:
+            strategy_type → evaluator 関数の dict（シャローコピー）。
+        """
         return dict(self._evaluators)
 
     @staticmethod
@@ -79,8 +83,13 @@ class StrategyRegistry:
 
 
 def create_default_registry() -> StrategyRegistry:
-    """既定の戦略 evaluator を登録したレジストリを返す。"""
+    """既定の戦略 evaluator を登録したレジストリを返す。
+
+    Returns:
+        rsi / macd / squeeze_breakout 等が登録済みの StrategyRegistry。
+    """
     registry = StrategyRegistry()
+    # 現行戦略 evaluator を登録（sma_crossover は後方互換のため残す）
     registry.register("rsi", evaluate_rsi_v2)
     registry.register("macd", evaluate_macd_v2)
     registry.register("squeeze_breakout", evaluate_squeeze_breakout)

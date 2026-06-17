@@ -37,11 +37,24 @@ class TradingProfile:
 
     @property
     def is_live(self) -> bool:
+        """本番（live）モードかどうかを返す。
+
+        Returns:
+            trading_mode が "live" の場合 True。
+        """
         return self.trading_mode == "live"
 
     @staticmethod
     def _db_field(db_system: Optional[Any], name: str) -> str:
-        """system_settings の文字列フィールドを返す。未設定時は空文字。"""
+        """system_settings の文字列フィールドを返す。未設定時は空文字。
+
+        Args:
+            db_system: SystemSetting ORM。None の場合は未設定扱い。
+            name: 取得する属性名。
+
+        Returns:
+            トリム済みの文字列値。未設定時は空文字。
+        """
         if db_system is None:
             return ""
         return str(getattr(db_system, name, "") or "").strip()
@@ -62,24 +75,31 @@ class TradingProfile:
             client: moomoo SDK ラッパー。
             settings: アプリケーション設定（OpenD host/port 用）。
             db_system: SystemSetting ORM。None の場合はデフォルトのみで解決。
+
+        Returns:
+            解決済みの TradingProfile インスタンス。
         """
         _ = settings  # OpenD 接続は BrokerFactory 側で利用。将来拡張用に受け取る。
         sdk = client.sdk
 
+        # trading_mode: DB > DEFAULT_TRADING_MODE。live/real を live に正規化
         db_mode = cls._db_field(db_system, "trading_mode")
         trading_mode = db_mode.lower() if db_mode else DEFAULT_TRADING_MODE
         trading_mode = "live" if trading_mode in {"live", "real"} else "paper"
 
         trade_env = sdk.TrdEnv.REAL if trading_mode == "live" else sdk.TrdEnv.SIMULATE
 
+        # security_firm: DB > モード別デフォルト > SDK enum
         db_firm = cls._db_field(db_system, "security_firm").upper()
         firm_str = db_firm or DEFAULT_SECURITY_FIRM_BY_MODE.get(trading_mode, "FUTUINC")
         security_firm = getattr(sdk.SecurityFirm, firm_str, sdk.SecurityFirm.FUTUINC)
 
+        # market: DB > DEFAULT_MARKET > SDK enum
         db_market = cls._db_field(db_system, "market").upper()
         market_str = db_market or DEFAULT_MARKET
         market = getattr(sdk.TrdMarket, market_str, sdk.TrdMarket.US)
 
+        # currency: DB > 証券会社に応じたデフォルト（FUTUJP=JPY, 他=USD）
         db_currency = cls._db_field(db_system, "currency").upper()
         currency_str = db_currency or ("JPY" if firm_str == "FUTUJP" else "USD")
         if hasattr(sdk, "Currency") and hasattr(sdk.Currency, currency_str):
@@ -87,6 +107,7 @@ class TradingProfile:
         else:
             currency = currency_str
 
+        # allowed_order_types: DB > カンマ区切りデフォルト
         db_types = cls._db_field(db_system, "allowed_order_types")
         types_str = db_types or DEFAULT_ALLOWED_ORDER_TYPES
         allowed = [t.strip().upper() for t in types_str.split(",") if t.strip()] or ["NORMAL"]

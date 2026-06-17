@@ -1,69 +1,48 @@
 """日次損益集計サービス。実現損益＋含み損益の計算と日次サマリを担当する。"""
 
-from typing import Optional
-
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 from decimal import Decimal
+from typing import Optional
 
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.core.trading_constants import USMarketSession
 from app.factories.broker_factory import BrokerFactory
 from app.repositories.system_setting_repository import SystemSettingRepository
 from app.schemas.pnl import DailyPnlResponse, PnlSummaryResponse, SymbolPerformance
+from app.services.pnl import aggregation, market_time
+from app.services.pnl.position_pl import PnlPositionCalculator
+from app.services.pnl.realized_pl import PnlRealizedCalculator
 
 
 class PnlService:
     """日次損益の集計・取得を担当するサービス。trading_mode 別に独立集計する。"""
 
+    # 米国市場の取引日: プレマーケット開始(4:00 ET) 〜 アフターマーケット終了(20:00 ET)
+    PRE_MARKET_OPEN_ET = 4 * 60
+    AFTER_HOURS_CLOSE_ET = 20 * 60
+
     def __init__(self, db: Session, settings: Settings) -> None:
+        """Args:
+            db: SQLAlchemy セッション。
+            settings: OpenD 接続先などアプリケーション設定。
+        """
         self.db = db
         self.settings = settings
+        # trading_mode は損益集計のスコープ判定に使用
         system_setting = SystemSettingRepository(db).get_latest()
         self.trading_mode = system_setting.trading_mode
         self._system_setting = system_setting
+        self._realized = PnlRealizedCalculator(self)
+        self._position = PnlPositionCalculator(self)
 
     def _make_broker(self):
-        """TradingProfile を使用して BrokerGateway を生成する。"""
-        return BrokerFactory.create(self.settings, db_system=self._system_setting)
-
-    def _fetch_account_snapshot(self) -> tuple[Optional[Decimal], Optional[Decimal], Optional[Decimal]]:
-        """moomoo 口座情報から総資産・口座評価損益を取得する。
+        """TradingProfile を使用して BrokerGateway を生成する。
 
         Returns:
-            (total_assets, account_growth, account_unrealized_pl) のタプル。
-            account_growth は常に None（基準元本は廃止）。
-            取得失敗時は (None, None, None)。
+            BrokerGateway インスタンス。
         """
-        try:
-            broker = self._make_broker()
-            account = broker.get_account_information()
-            if account.status == "ok" and account.funds:
-                funds = account.funds[0]
-                raw = funds.get("total_assets")
-                total_assets: Optional[Decimal] = None
-                if raw is not None:
-                    try:
-                        total_assets = Decimal(str(raw))
-                    except Exception:
-                        total_assets = None
-                if total_assets is None:
-                    try:
-                        cash = Decimal(str(funds.get("available_cash") or funds.get("cash") or 0))
-                        market_val = Decimal(str(funds.get("market_val") or 0))
-                        total_assets = cash + market_val
-                    except Exception:
-                        total_assets = None
-                raw_unrealized = funds.get("unrealized_pl")
-                try:
-                    unrealized = Decimal(str(raw_unrealized)) if raw_unrealized is not None else None
-                except Exception:
-                    unrealized = None
-                return total_assets, None, unrealized
-        except Exception:
-            pass
-        return None, None, None
+        return BrokerFactory.create(self.settings, db_system=self._system_setting)
 
     def compute_today(self) -> DailyPnlResponse:
         """本日の実現損益＋含み損益を計算して返す。
@@ -74,17 +53,21 @@ class PnlService:
             DailyPnlResponse。
         """
         today = self._market_today()
+        # 口座スナップショット（総資産・当日増減）を取得
         total_assets, account_growth, _account_unrealized = self._fetch_account_snapshot()
 
+        # 本取引日のクローズ取引から実現損益を再構築
         day_closed_trades = self._collect_closed_trades_from_broker_orders(start_date=today)
         day_trades = len(day_closed_trades)
         day_wins = sum(1 for t in day_closed_trades if Decimal(str(t["realized_pl"])) > 0)
         realized = sum((Decimal(str(t["realized_pl"])) for t in day_closed_trades), Decimal("0"))
 
+        # ポジション一覧から含み損益を算出（口座 API と突合）
         breakdown = self._compute_today_pl_breakdown_from_positions()
         unrealized = breakdown[1] if breakdown is not None else Decimal("0")
         total = realized + unrealized
 
+        # 口座増減から逆算した実現損益（検証用）
         realized_account = (account_growth - unrealized) if account_growth is not None else None
 
         return DailyPnlResponse(
@@ -100,9 +83,18 @@ class PnlService:
         )
 
     def compute_for_date(self, target: date) -> DailyPnlResponse:
-        """指定取引日の実現損益＋含み損益を moomoo 履歴から計算して返す。"""
+        """指定取引日の実現損益＋含み損益を moomoo 履歴から計算して返す。
+
+        Args:
+            target: 集計対象の取引日（ET 4:00 区切り）。
+
+        Returns:
+            DailyPnlResponse。
+        """
+        # 指定日のクローズ取引のみ抽出
         closed = self._collect_closed_trades_from_broker_orders(start_date=target, end_date=target)
         realized = sum((Decimal(str(t["realized_pl"])) for t in closed), Decimal("0"))
+        # 含み損益は現在ポジションから算出（過去日は参考値）
         unrealized = self._compute_unrealized_pl()
         return DailyPnlResponse(
             date=target,
@@ -133,7 +125,7 @@ class PnlService:
         return []
 
     def get_summary(self, period: str = "all") -> PnlSummaryResponse:
-        """指定期間の損益サマリと銘柄別・戦略別パフォーマンスを返す。
+        """指定期間の損益サマリと銘柄別パフォーマンスを返す。
 
         Args:
             period: 集計期間。week / month / all。
@@ -142,11 +134,13 @@ class PnlService:
             PnlSummaryResponse。
         """
         start_date = self._period_start_date(period)
+        # 期間内のクローズ取引から実現損益を集計
         closed_trades = self._collect_closed_trades_from_broker_orders(start_date=start_date)
         realized_pl = sum((Decimal(str(t["realized_pl"])) for t in closed_trades), Decimal("0"))
         total_trades_count = len(closed_trades)
         total_wins = sum(1 for t in closed_trades if Decimal(str(t["realized_pl"])) > 0)
         total_assets, account_growth, account_unrealized = self._fetch_account_snapshot()
+        # 口座 API の含み損益を優先、なければポジションから算出
         unrealized_pl = account_unrealized if account_unrealized is not None else self._compute_unrealized_pl()
         realized_account = (account_growth - unrealized_pl) if account_growth is not None else None
         by_sym = self._group_by_symbol(closed_trades)
@@ -165,359 +159,163 @@ class PnlService:
             by_symbol=by_sym,
         )
 
-
     # ------------------------------------------------------------------
-    # private helpers
+    # テスト互換・内部委譲
     # ------------------------------------------------------------------
 
-    # 米国市場の取引日: プレマーケット開始(4:00 ET) 〜 アフターマーケット終了(20:00 ET)
-    # サマータイム: 3月第2日曜〜11月第1日曜は EDT(UTC-4), それ以外は EST(UTC-5)
-    PRE_MARKET_OPEN_ET = 4 * 60       # 4:00 ET
-    AFTER_HOURS_CLOSE_ET = 20 * 60    # 20:00 ET
-
-    @classmethod
-    def _et_now(cls) -> datetime:
-        """米国東部時間の現在日時を返す（サマータイム考慮）。"""
-        from zoneinfo import ZoneInfo
-        return datetime.now(timezone.utc).astimezone(ZoneInfo("America/New_York"))
-
-    @classmethod
-    def _market_day_start(cls) -> datetime:
-        """直近の取引日開始（ET 4:00）をUTCで返す。"""
-        et = cls._et_now()
-        today_start_et = et.replace(hour=4, minute=0, second=0, microsecond=0)
-        if et < today_start_et:
-            today_start_et -= timedelta(days=1)
-        return today_start_et.astimezone(timezone.utc)
-
-    @classmethod
-    def _market_today(cls) -> date:
-        """現在時刻の取引日付（ET基準）を返す。
-
-        4:00 ET を区切りとし、それ以前は前営業日扱い。
+    def _fetch_account_snapshot(self) -> tuple[Optional[Decimal], Optional[Decimal], Optional[Decimal]]:
+        """口座スナップショット取得（PnlPositionCalculator へ委譲）。
 
         Returns:
-            現在時刻に対応する取引日付。
+            (total_assets, account_growth, account_unrealized) のタプル。
         """
-        et = cls._et_now()
-        if et.hour < 4:
-            return (et - timedelta(days=1)).date()
-        return et.date()
-
-    @classmethod
-    def _period_start(cls, period: str) -> datetime:
-        """期間に応じた開始日時を返す（ET 4:00基準）。
-
-        Args:
-            period: 集計期間。"week" / "month" / "all"。
-
-        Returns:
-            ET 4:00基準の開始日時（UTC）。
-        """
-        today_cutoff = cls._market_day_start()
-        if period == "week":
-            return today_cutoff - timedelta(days=7)
-        if period == "month":
-            return today_cutoff - timedelta(days=30)
-        return datetime(2000, 1, 1, tzinfo=timezone.utc)
-
-    @classmethod
-    def _period_start_date(cls, period: str) -> date:
-        """期間に応じた開始日付（ET取引日）を返す。"""
-        today = cls._market_today()
-        if period == "week":
-            return today - timedelta(days=6)
-        if period == "month":
-            return today - timedelta(days=29)
-        return date(2000, 1, 1)
-
-    @classmethod
-    def _market_day_bounds(cls, target: date) -> tuple[datetime, datetime]:
-        """指定取引日のET 4:00開始・翌日4:00終了をUTCで返す。
-
-        Args:
-            target: 取引日（ET基準）。
-
-        Returns:
-            (開始UTC, 終了UTC)。
-        """
-        from zoneinfo import ZoneInfo
-
-        start_et = datetime(
-            target.year,
-            target.month,
-            target.day,
-            4,
-            0,
-            0,
-            tzinfo=ZoneInfo("America/New_York"),
-        )
-        end_et = start_et + timedelta(days=1)
-        return start_et.astimezone(timezone.utc), end_et.astimezone(timezone.utc)
-
-    @staticmethod
-    def _group_by_symbol(trades: list[dict[str, object]]) -> list[SymbolPerformance]:
-        """クローズ取引を銘柄別に集計する。"""
-        groups: dict[str, list[dict[str, object]]] = {}
-        for t in trades:
-            symbol = str(t.get("symbol", ""))
-            if not symbol:
-                continue
-            groups.setdefault(symbol, []).append(t)
-
-        result: list[SymbolPerformance] = []
-        for symbol, sym_trades in sorted(groups.items()):
-            wins = sum(1 for t in sym_trades if Decimal(str(t.get("realized_pl", 0))) > 0)
-            losses = sum(1 for t in sym_trades if Decimal(str(t.get("realized_pl", 0))) <= 0)
-            total = wins + losses
-            realized = sum((Decimal(str(t.get("realized_pl", 0))) for t in sym_trades), Decimal("0"))
-            result.append(SymbolPerformance(
-                symbol=symbol,
-                total_trades=total,
-                winning_trades=wins,
-                losing_trades=losses,
-                win_rate=Decimal(str(round(wins / total, 4))) if total > 0 else Decimal("0"),
-                total_realized_pl=realized,
-                avg_profit_per_trade=(realized / total) if total > 0 else Decimal("0"),
-            ))
-        return result
-
-    def _compute_realized_pl(self) -> Decimal:
-        """本取引日の実現損益を moomoo 正式履歴から計算する。
-
-        Returns:
-            本取引日の実現損益合計。
-        """
-        today = self._market_today()
-        closed = self._collect_closed_trades_from_broker_orders(start_date=today, end_date=today)
-        return sum((Decimal(str(t["realized_pl"])) for t in closed), Decimal("0"))
+        return self._position.fetch_account_snapshot()
 
     def _collect_closed_trades_from_broker_orders(
         self,
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
     ) -> list[dict[str, object]]:
-        """moomoo 正式注文履歴からクローズ取引を再構築する。
+        """moomoo 履歴からクローズ取引を収集（PnlRealizedCalculator へ委譲）。
 
         Args:
-            start_date: この取引日以降のクローズ取引のみ返す。None の場合は全期間。
-            end_date: この取引日以前のクローズ取引のみ返す。None の場合は上限なし。
+            start_date: 取引日の下限。
+            end_date: 取引日の上限。
 
         Returns:
-            クローズ取引情報のリスト。
+            {"symbol", "realized_pl"} のリスト。
         """
-        broker = self._make_broker()
-        resp = broker.get_orders(history=True)
-        if resp.status != "ok":
-            return []
+        return self._realized.collect_closed_trades(start_date=start_date, end_date=end_date)
 
-        filtered: list[dict[str, object]] = []
-        for row in resp.orders:
-            status = str(row.get("order_status", ""))
-            dealt_qty = int(float(row.get("dealt_qty", 0) or 0))
-            dealt_price = Decimal(str(row.get("dealt_avg_price", 0) or 0))
-            if "FILLED" not in status or dealt_qty <= 0 or dealt_price <= 0:
-                continue
-            updated_at = self._parse_broker_et_time_to_utc(str(row.get("updated_time", "")))
-            if updated_at is None:
-                continue
-            filtered.append({
-                "symbol": str(row.get("code", "")),
-                "side": str(row.get("trd_side", "")).upper(),
-                "qty": dealt_qty,
-                "price": dealt_price,
-                "updated_at": updated_at,
-            })
-        filtered.sort(key=lambda x: (x["updated_at"], x["symbol"]))
+    def _compute_realized_pl(self) -> Decimal:
+        """本取引日の実現損益合計（PnlRealizedCalculator へ委譲）。
 
-        position_qty: dict[str, int] = {}
-        position_avg: dict[str, Decimal] = {}
-        closed: list[dict[str, object]] = []
-        for row in filtered:
-            symbol = str(row["symbol"])
-            side = str(row["side"])
-            qty = int(row["qty"])
-            price = Decimal(str(row["price"]))
-            trade_date = self._market_date_from_utc(row["updated_at"])
-
-            current_qty = int(position_qty.get(symbol, 0))
-            current_avg = position_avg.get(symbol, Decimal("0"))
-            remaining = qty
-
-            if side == "BUY":
-                if current_qty < 0:
-                    close_qty = min(abs(current_qty), remaining)
-                    realized = (current_avg - price) * close_qty
-                    in_start = start_date is None or trade_date >= start_date
-                    in_end = end_date is None or trade_date <= end_date
-                    if in_start and in_end:
-                        closed.append({"symbol": symbol, "realized_pl": realized})
-                    current_qty += close_qty
-                    remaining -= close_qty
-                if remaining > 0:
-                    if current_qty > 0:
-                        total_cost = current_avg * current_qty + price * remaining
-                        current_qty += remaining
-                        current_avg = total_cost / current_qty
-                    else:
-                        current_qty = remaining
-                        current_avg = price
-            elif side == "SELL":
-                if current_qty > 0:
-                    close_qty = min(current_qty, remaining)
-                    realized = (price - current_avg) * close_qty
-                    in_start = start_date is None or trade_date >= start_date
-                    in_end = end_date is None or trade_date <= end_date
-                    if in_start and in_end:
-                        closed.append({"symbol": symbol, "realized_pl": realized})
-                    current_qty -= close_qty
-                    remaining -= close_qty
-                if remaining > 0:
-                    if current_qty < 0:
-                        total_cost = current_avg * abs(current_qty) + price * remaining
-                        current_qty -= remaining
-                        current_avg = total_cost / abs(current_qty)
-                    else:
-                        current_qty = -remaining
-                        current_avg = price
-
-            if current_qty == 0:
-                current_avg = Decimal("0")
-            position_qty[symbol] = current_qty
-            position_avg[symbol] = current_avg
-
-        return closed
+        Returns:
+            実現損益合計。
+        """
+        return self._realized.compute_realized_for_today()
 
     def _compute_unrealized_pl(self) -> Decimal:
-        """moomoo のポジション一覧から含み損益を計算する（現在価格ベース）。
-
-        moomoo の position_list_query を正とし、ローカルDBの paper_positions は参照しない。
+        """現在ポジションの含み損益（PnlPositionCalculator へ委譲）。
 
         Returns:
-            全保有ポジションの含み損益合計。
+            含み損益合計。
         """
-        broker = self._make_broker()
-        broker_resp = broker.get_positions()
-        if broker_resp.status != "ok" or not broker_resp.positions:
-            return Decimal("0")
-
-        pl = Decimal("0")
-        for bp in broker_resp.positions:
-            qty = int(bp.get("qty", 0) or 0)
-            if qty == 0:
-                continue
-            raw_unrealized = bp.get("unrealized_pl")
-            if raw_unrealized is not None:
-                try:
-                    pl += Decimal(str(raw_unrealized))
-                    continue
-                except Exception:
-                    # ブローカー値が "--" など数値変換不可の場合は再計算へフォールバック
-                    pass
-            nominal = float(bp.get("nominal_price", 0) or 0)
-            if nominal <= 0:
-                continue
-            cost = Decimal(str(bp.get("cost_price", 0) or 0))
-            pl += (Decimal(str(nominal)) - cost) * qty
-        return pl
+        return self._position.compute_unrealized_pl()
 
     def _compute_today_total_from_positions(self) -> tuple[Optional[Decimal], Optional[Decimal]]:
-        """ポジション一覧から moomoo 日次損益合計と評価損益合計を返す。
+        """ポジションから本日損益合計を算出（PnlPositionCalculator へ委譲）。
 
         Returns:
-            (today_pl_val 合計, pl_val 合計)。どちらも取得不可時は None。
+            (total_pl, unrealized_pl) のタプル。取得失敗時は (None, None)。
         """
-        broker = self._make_broker()
-        broker_resp = broker.get_positions()
-        if broker_resp.status != "ok" or not broker_resp.positions:
-            return None, None
+        return self._position.compute_today_total_from_positions()
 
-        today_total = Decimal("0")
-        unrealized_total = Decimal("0")
-        has_today = False
-        has_unrealized = False
-        for bp in broker_resp.positions:
-            today_raw = bp.get("today_pl_val")
-            if today_raw is not None:
-                try:
-                    today_total += Decimal(str(today_raw))
-                    has_today = True
-                except Exception:
-                    pass
-
-            pl_raw = bp.get("pl_val")
-            if pl_raw is not None:
-                try:
-                    unrealized_total += Decimal(str(pl_raw))
-                    has_unrealized = True
-                    continue
-                except Exception:
-                    pass
-
-        return (today_total if has_today else None, unrealized_total if has_unrealized else None)
-
-    def _compute_today_pl_breakdown_from_positions(self) -> Optional[tuple[Decimal, Decimal, Decimal]]:
-        """moomoo positions の today_pl_val を qty 別に集計して返す。
-
-        moomoo の `position_list_query` は当日関わったすべての銘柄を返す。
-        - qty != 0: 保有中ポジション。today_pl_val = 当日の評価変動。
-        - qty == 0: 当日に建てて当日に決済済みのポジション。today_pl_val = 当日の実現損益。
-        合計（保有中 + 決済済み）が moomoo アプリ「前日比 / 本日損益」と一致する。
+    def _compute_today_pl_breakdown_from_positions(
+        self,
+    ) -> Optional[tuple[Decimal, Decimal, Decimal]]:
+        """ポジションから本日損益内訳を算出（PnlPositionCalculator へ委譲）。
 
         Returns:
-            (today_total, holdings_today_pl_val, closed_today_pl_val) の3タプル。
-            - today_total: 全 today_pl_val 合計（moomoo「前日比」相当）
-            - holdings_today_pl_val: qty != 0 のみの today_pl_val 合計（moomoo「評価損益」相当）
-            - closed_today_pl_val: qty == 0 のみの today_pl_val 合計（moomoo「実現損益」相当）
-            positions が空・取得失敗時は None。
+            (realized, unrealized, total) のタプル。取得失敗時は None。
         """
-        broker = self._make_broker()
-        broker_resp = broker.get_positions()
-        if broker_resp.status != "ok" or not broker_resp.positions:
-            return None
+        return self._position.compute_today_pl_breakdown_from_positions()
 
-        today_total = Decimal("0")
-        holdings_today = Decimal("0")
-        closed_today = Decimal("0")
-        for bp in broker_resp.positions:
-            today_raw = bp.get("today_pl_val")
-            if today_raw is None:
-                continue
-            try:
-                v = Decimal(str(today_raw))
-            except Exception:
-                continue
-            today_total += v
-            try:
-                qty = int(float(bp.get("qty", 0) or 0))
-            except Exception:
-                qty = 0
-            if qty == 0:
-                closed_today += v
-            else:
-                holdings_today += v
-        return today_total, holdings_today, closed_today
+    @staticmethod
+    def _group_by_symbol(trades: list[dict[str, object]]) -> list[SymbolPerformance]:
+        """銘柄別パフォーマンス集計（aggregation へ委譲）。
+
+        Args:
+            trades: クローズ取引リスト。
+
+        Returns:
+            SymbolPerformance のリスト。
+        """
+        return aggregation.group_by_symbol(trades)
+
+    @classmethod
+    def _et_now(cls) -> datetime:
+        """米国東部の現在日時（market_time へ委譲）。
+
+        Returns:
+            America/New_York タイムゾーン付き datetime。
+        """
+        return market_time.et_now()
+
+    @classmethod
+    def _market_day_start(cls) -> datetime:
+        """直近取引日開始 UTC（market_time へ委譲）。
+
+        Returns:
+            ET 4:00 区切りの取引日開始（UTC）。
+        """
+        return market_time.market_day_start()
+
+    @classmethod
+    def _market_today(cls) -> date:
+        """現在の取引日（market_time へ委譲）。
+
+        Returns:
+            ET 4:00 区切りの取引日付。
+        """
+        return market_time.market_today()
+
+    @classmethod
+    def _period_start(cls, period: str) -> datetime:
+        """期間開始日時 UTC（market_time へ委譲）。
+
+        Args:
+            period: week / month / all。
+
+        Returns:
+            期間開始 datetime（UTC）。
+        """
+        return market_time.period_start(period)
+
+    @classmethod
+    def _period_start_date(cls, period: str) -> date:
+        """期間開始取引日（market_time へ委譲）。
+
+        Args:
+            period: week / month / all。
+
+        Returns:
+            期間開始 date（ET 取引日）。
+        """
+        return market_time.period_start_date(period)
+
+    @classmethod
+    def _market_day_bounds(cls, target: date) -> tuple[datetime, datetime]:
+        """指定取引日の境界 UTC（market_time へ委譲）。
+
+        Args:
+            target: 取引日（ET 基準）。
+
+        Returns:
+            (開始 UTC, 終了 UTC) のタプル。
+        """
+        return market_time.market_day_bounds(target)
 
     @classmethod
     def _parse_broker_et_time_to_utc(cls, value: str) -> Optional[datetime]:
-        """moomoo の ET 文字列時刻を UTC datetime に変換する。"""
-        if not value:
-            return None
-        try:
-            from zoneinfo import ZoneInfo
+        """moomoo ET 文字列を UTC に変換（market_time へ委譲）。
 
-            et = datetime.strptime(value, "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=ZoneInfo("America/New_York"))
-            return et.astimezone(timezone.utc)
-        except Exception:
-            return None
+        Args:
+            value: moomoo の時刻文字列。
+
+        Returns:
+            UTC datetime。パース失敗時は None。
+        """
+        return market_time.parse_broker_et_time_to_utc(value)
 
     @classmethod
     def _market_date_from_utc(cls, dt_utc: datetime) -> date:
-        """UTC 時刻から ET 4:00 区切りの取引日を返す。"""
-        from zoneinfo import ZoneInfo
+        """UTC 時刻から取引日を算出（market_time へ委譲）。
 
-        et = dt_utc.astimezone(ZoneInfo("America/New_York"))
-        if et.hour < 4:
-            return (et - timedelta(days=1)).date()
-        return et.date()
+        Args:
+            dt_utc: 約定時刻（UTC）。
 
+        Returns:
+            ET 4:00 区切りの取引日。
+        """
+        return market_time.market_date_from_utc(dt_utc)

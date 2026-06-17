@@ -1,3 +1,5 @@
+"""戦略セット API エンドポイント。"""
+
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -45,6 +47,7 @@ def create_strategy_set(body: StrategySetCreate, db: Session = Depends(get_db)) 
 def get_strategy_set(set_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
     """戦略セットの詳細を取得する。"""
     detail = StrategySetService(db).get_detail(set_id)
+    # セット未存在時は 404。
     if detail is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     return detail
@@ -72,6 +75,7 @@ def activate_strategy_set(set_id: uuid.UUID, db: Session = Depends(get_db)) -> d
     try:
         return StrategySetService(db).activate(set_id)
     except StrategySetNotFoundError:
+        # 有効化対象が見つからない場合は 404。
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
 
 

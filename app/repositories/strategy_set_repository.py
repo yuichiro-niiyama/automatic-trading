@@ -13,10 +13,19 @@ class StrategySetRepository(BaseRepository):
     _model_class: ClassVar[type] = StrategySet
 
     def __init__(self, db: Session) -> None:
+        """StrategySet リポジトリを初期化する。
+
+        Args:
+            db: SQLAlchemy セッション。
+        """
         super().__init__(db)
 
     def get_all(self) -> list[StrategySet]:
-        """全セットを戦略数・銘柄数付きで取得。"""
+        """全セットを戦略数・銘柄数付きで取得。
+
+        Returns:
+            戦略・銘柄を Eager Load した StrategySet リスト（created_at 降順）。
+        """
         return (
             self.db.query(StrategySet)
             .options(joinedload(StrategySet.strategies), joinedload(StrategySet.symbols))
@@ -25,10 +34,10 @@ class StrategySetRepository(BaseRepository):
         )
 
     def get_active(self) -> Optional[StrategySet]:
-        """有効なセットを取得（戦略・銘柄をEager Load）。
+        """有効なセットを取得（戦略・銘柄を Eager Load）。
 
         Returns:
-            有効な StrategySet。なければ None。
+            enabled=True の StrategySet。存在しない場合は None。
         """
         return (
             self.db.query(StrategySet)
@@ -44,14 +53,15 @@ class StrategySetRepository(BaseRepository):
         """指定セットを有効化し、他をすべて無効化。
 
         Args:
-            set_id: 有効化するセットのID。
+            set_id: 有効化するセットの ID。
 
         Returns:
             有効化された StrategySet。
 
         Raises:
-            ValueError: 指定IDのセットが存在しない場合。
+            ValueError: 指定 ID のセットが存在しない場合。
         """
+        # 全セットを一括で無効化してから対象のみ有効化
         self.db.query(StrategySet).update({"enabled": False})
         target = self.get_by_id(set_id)
         if target is None:
@@ -61,7 +71,14 @@ class StrategySetRepository(BaseRepository):
         return target
 
     def get_detail(self, set_id: uuid.UUID) -> Optional[StrategySet]:
-        """戦略・銘柄を含むセット詳細を取得。"""
+        """戦略・銘柄を含むセット詳細を取得。
+
+        Args:
+            set_id: 取得対象のセット ID。
+
+        Returns:
+            戦略・銘柄を Eager Load した StrategySet。存在しない場合は None。
+        """
         return (
             self.db.query(StrategySet)
             .filter(StrategySet.id == set_id)
@@ -79,10 +96,22 @@ class StrategySetStrategyRepository(BaseRepository):
     _model_class: ClassVar[type] = StrategySetStrategy
 
     def __init__(self, db: Session) -> None:
+        """StrategySetStrategy リポジトリを初期化する。
+
+        Args:
+            db: SQLAlchemy セッション。
+        """
         super().__init__(db)
 
     def get_by_set(self, set_id: uuid.UUID) -> list[StrategySetStrategy]:
-        """セットに紐づく全戦略を StrategyConfig 込みで取得。"""
+        """セットに紐づく全戦略を StrategyConfig 込みで取得。
+
+        Args:
+            set_id: 対象 StrategySet の ID。
+
+        Returns:
+            StrategyConfig を Eager Load した StrategySetStrategy リスト。
+        """
         return (
             self.db.query(StrategySetStrategy)
             .filter(StrategySetStrategy.strategy_set_id == set_id)
@@ -97,10 +126,22 @@ class StrategySetSymbolRepository(BaseRepository):
     _model_class: ClassVar[type] = StrategySetSymbol
 
     def __init__(self, db: Session) -> None:
+        """StrategySetSymbol リポジトリを初期化する。
+
+        Args:
+            db: SQLAlchemy セッション。
+        """
         super().__init__(db)
 
     def get_by_set(self, set_id: uuid.UUID) -> list[StrategySetSymbol]:
-        """セットに紐づく全銘柄を WatchlistItem 込みで取得。"""
+        """セットに紐づく全銘柄を WatchlistItem 込みで取得。
+
+        Args:
+            set_id: 対象 StrategySet の ID。
+
+        Returns:
+            WatchlistItem を Eager Load した StrategySetSymbol リスト（id 昇順）。
+        """
         return (
             self.db.query(StrategySetSymbol)
             .filter(StrategySetSymbol.strategy_set_id == set_id)

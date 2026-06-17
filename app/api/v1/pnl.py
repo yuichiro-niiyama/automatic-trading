@@ -31,6 +31,7 @@ def get_today_pnl(
 ) -> DailyPnlResponse:
     """指定日または本日の損益を計算して取得する。"""
     svc = PnlService(db, settings)
+    # date クエリ指定時はその日付、省略時は ET 基準の本日損益を返す。
     if date_param:
         target = date.fromisoformat(date_param)
         return svc.compute_for_date(target)

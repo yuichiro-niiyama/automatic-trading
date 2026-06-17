@@ -10,7 +10,12 @@ _is_configured = False
 
 
 def _configure_session_factory() -> None:
+    """SessionLocal に DB エンジンをバインドする（初回のみ実行）。
+
+    get_settings() から database_url を取得し、pool_pre_ping 付きエンジンを生成する。
+    """
     global _is_configured
+    # 初回のみエンジン生成（以降は同一 SessionLocal を再利用）
     settings = get_settings()
     engine = create_engine(settings.database_url, pool_pre_ping=True)
     SessionLocal.configure(bind=engine)
@@ -43,4 +48,5 @@ def get_db() -> Generator[Session, None, None]:
     try:
         yield db
     finally:
+        # リクエスト終了時に必ずセッションを閉じる（接続リーク防止）
         db.close()

@@ -1,3 +1,5 @@
+"""監視銘柄 API エンドポイント。"""
+
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -32,6 +34,7 @@ def create_watchlist_item(body: WatchlistItemCreate, db: Session = Depends(get_d
     try:
         return WatchlistService(db).create(body)
     except WatchlistDuplicateSymbolError as exc:
+        # 同一銘柄の重複登録は 409 で返す。
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
 
@@ -42,5 +45,6 @@ def create_watchlist_item(body: WatchlistItemCreate, db: Session = Depends(get_d
 )
 def delete_watchlist_item(item_id: uuid.UUID, db: Session = Depends(get_db)) -> None:
     """監視銘柄を削除する。"""
+    # 対象 ID が存在しない場合は 404。
     if not WatchlistService(db).delete(item_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)

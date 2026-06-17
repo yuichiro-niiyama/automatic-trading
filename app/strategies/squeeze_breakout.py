@@ -64,6 +64,7 @@ def evaluate_squeeze_breakout(
     cur_width = upper - lower
     prev_width = prev_upper - prev_lower
     in_squeeze = prev_width <= min_width * 1.2 if min_width > 0 else False
+    # バンド幅が拡大中かつスクイーズ状態からのブレイクを判定
     expanding = cur_width > prev_width
 
     if in_squeeze and expanding and latest_price is not None:

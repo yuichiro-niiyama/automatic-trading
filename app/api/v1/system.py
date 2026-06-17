@@ -41,4 +41,5 @@ def update_system_settings(
     try:
         return SystemSettingsService(db, settings).update_settings(body)
     except SystemSettingsModeUpdateError as exc:
+        # 取引モード変更の制約違反は 400 で返す。
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=exc.message)

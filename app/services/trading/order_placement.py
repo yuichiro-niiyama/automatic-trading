@@ -22,11 +22,23 @@ logger = logging.getLogger(__name__)
 
 
 class TradingOrderPlacement:
+    """注文のバリデーション・リスクチェック・ブローカー発注を一連で実行する。"""
+
     def __init__(self, service: "TradingService") -> None:
+        """Args:
+            service: 親 TradingService。
+        """
         self._svc = service
 
     def place(self, request: OrderRequest) -> OrderResponse:
-        """注文を受け付け、バリデーション → リスクチェック → moomoo 発注を実行する。"""
+        """注文を受け付け、バリデーション → リスクチェック → moomoo 発注を実行する。
+
+        Args:
+            request: 発注リクエスト。
+
+        Returns:
+            ブローカー応答または拒否理由を含む OrderResponse。
+        """
         current_price, _, _ = self._svc._fetch_prices(request.symbol)
         if current_price <= 0:
             return self._svc._build_rejected_response(request, "Failed to fetch current price.", qty=0)
@@ -43,6 +55,7 @@ class TradingOrderPlacement:
                 order_notional_usd=notional_usd,
             )
 
+        # live モードは明示確認なしでは発注しない
         if self._svc.trading_mode == "live" and not request.confirmed:
             return OrderResponse(
                 symbol=request.symbol,
@@ -81,6 +94,7 @@ class TradingOrderPlacement:
         pending_qty = pending_qty_for_symbol(open_rows, request.symbol, request.side)
         position_intent = self._svc._resolve_position_intent(request, current_qty)
 
+        # 新規建玉のみ二重エントリーガードを適用（決済注文は対象外）
         dup_reason = None
         try:
             guard = SymbolExposureGuard(self._svc.analytics, self._svc.broker)
@@ -171,6 +185,7 @@ class TradingOrderPlacement:
             "position_intent": position_intent,
         }
         self._svc.audit.log("ORDER_CREATED", "order", broker_order_id, order_details)
+        # 注文受付時点でエントリー戦略を先行紐付け（即時約定前の参照用）
         if position_intent == "open_long" and request.strategy_name:
             entry_attribution.record_entry(
                 request.symbol, request.strategy_name, request.strategy_type,
@@ -194,6 +209,7 @@ class TradingOrderPlacement:
             details=order_details,
         )
 
+        # 即時約定なら fill 記録まで一括処理
         synced = self._svc._fetch_order_response(broker_order_id)
         if synced is not None:
             if synced.status in ("FILLED", "PARTIAL"):
@@ -222,4 +238,3 @@ class TradingOrderPlacement:
             created_at=datetime.now(timezone.utc),
             updated_at=datetime.now(timezone.utc),
         )
-

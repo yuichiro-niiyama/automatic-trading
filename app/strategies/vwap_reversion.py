@@ -38,6 +38,7 @@ def evaluate_vwap_reversion(
     cum_vol = 0.0
     cum_pv = 0.0
     typical_prices: list[float] = []
+    # 当日足から出来高加重平均（VWAP）と typical price の分散を算出
     for c in intraday:
         h = _f(c.get("high"))
         low = _f(c.get("low"))
@@ -61,6 +62,7 @@ def evaluate_vwap_reversion(
     mean = sum(typical_prices) / len(typical_prices)
     variance = sum((p - mean) ** 2 for p in typical_prices) / len(typical_prices)
     std = variance ** 0.5
+    # VWAP ± deviation_sigma * σ のバンドで逆張り判定
     upper_band = vwap + deviation_sigma * std
     lower_band = vwap - deviation_sigma * std
     last = _f(intraday[-1].get("close"))

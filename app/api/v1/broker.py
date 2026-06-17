@@ -52,6 +52,7 @@ router = APIRouter(prefix="/broker")
 def broker_status(settings: Settings = Depends(get_settings)) -> BrokerStatusResponse:
     """OpenD のポートが到達可能かを確認する。"""
     result = BrokerDiagnosticsService(settings).check_opend_status()
+    # 疎通失敗時は監視系が検知できるよう 503 を返す。
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
     return result
@@ -94,6 +95,7 @@ def broker_connection(settings: Settings = Depends(get_settings)) -> BrokerConne
     """SDK レベルで OpenD と moomoo 側の接続状態を確認する。"""
     result = BrokerDiagnosticsService(settings).check_sdk_connection()
     if result.status != "ok":
+        # SDK 接続不可は 503 として詳細を返す。
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
     return result
 
@@ -129,6 +131,7 @@ def broker_connection(settings: Settings = Depends(get_settings)) -> BrokerConne
 def broker_account(settings: Settings = Depends(get_settings), db: Session = Depends(get_db)) -> BrokerAccountResponse:
     """口座一覧、取引権限、資金情報を取得する。"""
     result = BrokerDiagnosticsService(settings, db).get_account_information()
+    # 口座取得失敗時は 503 で詳細を返す。
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
     return result

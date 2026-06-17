@@ -18,7 +18,14 @@ COMMON_FILTER_PARAM_KEYS: frozenset[str] = frozenset(
 
 
 def _f(value: Any) -> Optional[float]:
-    """安全に float 化する（None や不正値で None を返す）。"""
+    """安全に float 化する（None や不正値で None を返す）。
+
+    Args:
+        value: 変換対象（数値・文字列・None）。
+
+    Returns:
+        変換成功時は float。None や変換不能時は None。
+    """
     if value is None:
         return None
     try:
@@ -28,7 +35,15 @@ def _f(value: Any) -> Optional[float]:
 
 
 def extract(candles: list[dict], key: str) -> list[float]:
-    """指定キーの値を float として抽出する。欠損行はスキップ。"""
+    """指定キーの値を float として抽出する。欠損行はスキップ。
+
+    Args:
+        candles: ローソク足データ。
+        key: 抽出するフィールド名（"close" 等）。
+
+    Returns:
+        有効な float 値のリスト（時系列順）。
+    """
     out: list[float] = []
     for c in candles:
         v = _f(c.get(key))
@@ -38,7 +53,14 @@ def extract(candles: list[dict], key: str) -> list[float]:
 
 
 def last_close(candles: list[dict]) -> Optional[float]:
-    """最新足の終値を返す（取得不可なら None）。"""
+    """最新足の終値を返す（取得不可なら None）。
+
+    Args:
+        candles: ローソク足データ。
+
+    Returns:
+        最新足の終値。データなし・不正値時は None。
+    """
     if not candles:
         return None
     return _f(candles[-1].get("close"))
@@ -64,6 +86,7 @@ def today_intraday_candles(candles: list[dict], now_et: Optional[datetime] = Non
 
     # moomoo の time_key は ET 表記（ナイーブ）として扱う。
     def _parse(ts: str) -> Optional[datetime]:
+        """ISO 形式の時刻文字列を datetime に変換する。"""
         if not ts:
             return None
         try:
@@ -76,6 +99,7 @@ def today_intraday_candles(candles: list[dict], now_et: Optional[datetime] = Non
         return list(candles)
     target_date = last_dt.date()
     out: list[dict] = []
+    # 同一取引日の足だけを収集（time_key 欠損行はスキップ）
     for c in candles:
         ts = c.get("time_key") or c.get("update_time")
         dt = _parse(str(ts) if ts else "")
@@ -137,6 +161,7 @@ def passes_atr_filter(candles: list[dict], max_atr_pct: float = 3.0, window: int
     atr = compute_atr(highs, lows, closes, window)
     if atr is None or not closes or closes[-1] <= 0:
         return False
+    # ATR を終値で正規化してボラ%を算出
     atr_pct = atr / closes[-1] * 100.0
     return atr_pct <= max_atr_pct
 
@@ -159,6 +184,7 @@ def passes_trend_filter(candles: list[dict], signal: str, window: int = 50) -> b
     if ema is None or not closes:
         return False
     last = closes[-1]
+    # BUY は終値が EMA 上、SELL は EMA 下を要求
     if signal == "BUY":
         return last > ema
     if signal == "SELL":
@@ -184,6 +210,7 @@ def apply_common_filters(
     Returns:
         フィルタ済みの SignalResult。
     """
+    # HOLD はフィルタ対象外（そのまま返す）
     if result.signal not in ("BUY", "SELL"):
         return result
 

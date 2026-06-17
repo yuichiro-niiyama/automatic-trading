@@ -105,6 +105,7 @@ def cancel_order(
     try:
         return TradingService(db, settings).cancel_order(broker_order_id)
     except ValueError as exc:
+        # 注文未存在は 404 として返す。
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
@@ -185,6 +186,7 @@ def toggle_emergency_stop(
 ) -> EmergencyStopResult:
     """緊急停止の有効化／解除を行う。"""
     svc = TradingService(db, settings)
+    # activate フラグで有効化と解除を切り替える。
     if activate:
         return svc.activate_emergency_stop(reason)
     return svc.deactivate_emergency_stop()
@@ -255,6 +257,7 @@ def list_executions(
         start_date=_parse_date(start_date),
         end_date=_parse_date(end_date),
     )
+    # broker 取得失敗時は詳細を 503 で返す。
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
     return result

@@ -15,11 +15,26 @@ logger = logging.getLogger(__name__)
 
 
 class TradingSessionClose:
+    """取引セッション終了時の全ポジション成行決済を担当する。"""
+
     def __init__(self, service: "TradingService") -> None:
+        """Args:
+            service: 親 TradingService。
+        """
         self._svc = service
 
     def close_all(self, reason: str = "session_close") -> dict:
-        """全保有ポジションを成行決済する。"""
+        """全保有ポジションを成行決済する。
+
+        ブローカー建玉を走査し、各銘柄に反対売買の MARKET 注文を発行する。
+        約定同期後に分析ログへセッション終了イベントを記録する。
+
+        Args:
+            reason: 決済理由コード（分析ログ・監査用）。
+
+        Returns:
+            closed_count / failed_count / closed_symbols / failed_symbols / reason を含む辞書。
+        """
         broker_resp = self._svc.broker.get_positions()
         if broker_resp.status != "ok":
             return {
@@ -38,6 +53,7 @@ class TradingSessionClose:
             if qty == 0 or not symbol:
                 continue
 
+            # ロングは SELL、ショートは BUY で決済
             side = "SELL" if qty > 0 else "BUY"
             order_qty = abs(qty)
             result = self._svc.broker.place_order(
@@ -86,6 +102,7 @@ class TradingSessionClose:
             )
             entry_attribution.clear_entry(symbol)
 
+            # 約定済みのみ成功カウント（PENDING は failed 扱い）
             if synced and synced.status in ("FILLED", "PARTIAL"):
                 closed.append(symbol)
             else:
@@ -98,4 +115,3 @@ class TradingSessionClose:
             "failed_symbols": failed,
             "reason": reason,
         }
-

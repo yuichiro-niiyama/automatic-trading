@@ -31,6 +31,7 @@ def get_bot_status(
 ) -> BotStatusResponse:
     """Bot の現在状態を取得する。"""
     status_data = BotService(db, settings).get_status()
+    # インメモリの取引ループ状態を DB 状態にマージする。
     status_data.loop_running = trading_loop.is_running
     return status_data
 

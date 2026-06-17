@@ -25,12 +25,26 @@ _MOOMOO_TIME_FORMATS = (
 
 
 def map_moomoo_status(moomoo_status: str) -> str:
-    """moomoo order_status を内部ステータスへ変換する。"""
+    """moomoo order_status を内部ステータスへ変換する。
+
+    Args:
+        moomoo_status: moomoo SDK の order_status 文字列。
+
+    Returns:
+        内部ステータス（FILLED / PENDING 等）。未登録時は PENDING。
+    """
     return MOOMOO_ORDER_STATUS_MAP.get(moomoo_status, "PENDING")
 
 
 def session_label(session: str) -> str:
-    """注文セッションを表示ラベルへ変換する。"""
+    """注文セッションを表示ラベルへ変換する。
+
+    Args:
+        session: SDK の session 文字列（RTH / ETH / ALL 等）。
+
+    Returns:
+        日本語表示ラベル。未知の値はそのまま返す。
+    """
     normalized = (session or "").upper()
     if normalized == "RTH":
         return "立会"
@@ -48,17 +62,25 @@ def parse_moomoo_time(value: Any) -> Optional[datetime]:
 
     SDK の create_time / updated_time は US 株では ET 基準の文字列
     （例: ``2021-09-06 10:17:52`` または ``2021-09-06 10:17:52.465``）で返る。
+
+    Args:
+        value: moomoo の日時フィールド（str / datetime / None）。
+
+    Returns:
+        ET タイムゾーン付き datetime。パース不能時は None。
     """
     if value is None:
         return None
 
     if isinstance(value, datetime):
+        # 既に datetime の場合は ET へ正規化
         if value.tzinfo is None:
             return value.replace(tzinfo=ET)
         return value.astimezone(ET)
 
     text = str(value).strip()
     if not text or text.lower() in {"nat", "none", "nan"}:
+        # pandas NaT 等の無効値
         return None
 
     for fmt in _MOOMOO_TIME_FORMATS:
@@ -68,6 +90,7 @@ def parse_moomoo_time(value: Any) -> Optional[datetime]:
             continue
 
     try:
+        # ISO 8601 形式のフォールバック
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
         if parsed.tzinfo is None:
             return parsed.replace(tzinfo=ET)
@@ -78,7 +101,14 @@ def parse_moomoo_time(value: Any) -> Optional[datetime]:
 
 
 def parse_moomoo_create_time(create_time_str: str) -> Optional[datetime]:
-    """後方互換の create_time パーサ。"""
+    """後方互換の create_time パーサ。
+
+    Args:
+        create_time_str: moomoo の create_time 文字列。
+
+    Returns:
+        ET タイムゾーン付き datetime。パース不能時は None。
+    """
     return parse_moomoo_time(create_time_str)
 
 
@@ -93,6 +123,7 @@ def broker_row_to_response(row: dict) -> Optional[OrderResponse]:
     """
     broker_order_id = str(row.get("order_id", ""))
     if not broker_order_id:
+        # order_id 欠落行はスキップ
         return None
 
     moomoo_status = str(row.get("order_status", ""))
@@ -122,7 +153,14 @@ def broker_row_to_response(row: dict) -> Optional[OrderResponse]:
 
 
 def is_open_order_status(status: str) -> bool:
-    """未決済ステータスか。"""
+    """未決済ステータスか。
+
+    Args:
+        status: 内部ステータス文字列。
+
+    Returns:
+        OPEN_ORDER_STATUSES に含まれる場合 True。
+    """
     return status in OPEN_ORDER_STATUSES
 
 
@@ -145,6 +183,7 @@ def pending_qty_for_symbol(orders: list[dict], symbol: str, side: str) -> float:
             continue
         status = map_moomoo_status(str(row.get("order_status", "")))
         if not is_open_order_status(status):
+            # 約定済み・キャンセル済みは未約定数量に含めない
             continue
         qty = float(row.get("qty", 0) or 0)
         dealt = float(row.get("dealt_qty", 0) or 0)
@@ -153,7 +192,14 @@ def pending_qty_for_symbol(orders: list[dict], symbol: str, side: str) -> float:
 
 
 def filter_open_orders(orders: list[dict]) -> list[dict]:
-    """未決済注文のみ返す。"""
+    """未決済注文のみ返す。
+
+    Args:
+        orders: moomoo 注文行のリスト。
+
+    Returns:
+        未決済ステータスの行のみを含む新規リスト。
+    """
     result: list[dict] = []
     for row in orders:
         status = map_moomoo_status(str(row.get("order_status", "")))
@@ -175,14 +221,26 @@ def sync_order_with_retry(
     attempts: int = CLOSE_ORDER_SYNC_ATTEMPTS,
     interval_sec: float = CLOSE_ORDER_SYNC_INTERVAL_SEC,
 ) -> Optional[OrderResponse]:
-    """決済注文の状態をリトライ付きで照会する。"""
+    """決済注文の状態をリトライ付きで照会する。
+
+    Args:
+        broker: sync_order_status を実装するブローカー。
+        broker_order_id: 照会対象の moomoo 注文 ID。
+        attempts: 最大照会回数。
+        interval_sec: リトライ間隔（秒）。
+
+    Returns:
+        約定または部分約定時は OrderResponse。タイムアウト時は最後の照会結果または None。
+    """
     synced: Optional[OrderResponse] = None
     for attempt in range(max(attempts, 1)):
         rows = broker.sync_order_status(broker_order_id=broker_order_id)
         if rows and rows[0].get("status") != "error":
             synced = broker_row_to_response(rows[0])
             if synced.status in ("FILLED", "PARTIAL"):
+                # 約定確認できたら即返却
                 return synced
         if attempt < attempts - 1:
+            # 次回照会まで待機
             time.sleep(interval_sec)
     return synced

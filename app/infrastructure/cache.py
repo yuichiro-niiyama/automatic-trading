@@ -34,6 +34,7 @@ class SettingCache:
             if entry is None:
                 return None
             value, created_at = entry
+            # TTL 超過エントリは削除してミス扱い
             if time.monotonic() - created_at > ttl:
                 del self._store[key]
                 return None
@@ -47,10 +48,15 @@ class SettingCache:
             value: 保存する値。
         """
         with self._lock:
+            # monotonic 時刻を created_at として TTL 判定に使用
             self._store[key] = (value, time.monotonic())
 
     def invalidate(self, *keys: str) -> None:
-        """指定キー（1つ以上）をキャッシュから削除する。キー未指定は全削除。"""
+        """指定キー（1つ以上）をキャッシュから削除する。キー未指定は全削除。
+
+        Args:
+            *keys: 削除対象キー。省略時は全キーをクリア。
+        """
         with self._lock:
             if not keys:
                 self._store.clear()
@@ -61,7 +67,11 @@ class SettingCache:
             logger.debug("Cache invalidated: %s", keys)
 
     def invalidate_prefix(self, prefix: str) -> None:
-        """指定プレフィックスに一致する全キーを削除する。"""
+        """指定プレフィックスに一致する全キーを削除する。
+
+        Args:
+            prefix: キーの先頭一致文字列（例: "broker:"）。
+        """
         with self._lock:
             keys_to_remove = [k for k in self._store if k.startswith(prefix)]
             for k in keys_to_remove:

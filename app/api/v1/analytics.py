@@ -51,5 +51,6 @@ def get_tuning_summary(
     db: Session = Depends(get_db),
 ) -> TuningSummaryResponse:
     """チューニング集計サマリを取得する（読み取り専用。DB修復は行わない）。"""
+    # period 未指定時の days フォールバックはサービス層へ委譲する。
     raw = TradeAnalyticsService(db).build_tuning_summary(period=period, days=days or 30)
     return TuningSummaryResponse.model_validate(raw)

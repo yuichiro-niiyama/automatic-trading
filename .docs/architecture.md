@@ -31,7 +31,7 @@ app/
 | `services/analytics/` | TradeAnalyticsService, position_lot_linking |
 | `services/config/` | Bot, ウォッチリスト, 戦略設定, 戦略セット, システム設定 |
 | `services/signal/` | SignalService（一次判定） |
-| `services/pnl/` | PnlService |
+| `services/pnl/` | PnlService, market_time, realized_pl, position_pl, aggregation |
 | `services/market/` | MarketDataService（API 向け薄いラッパー） |
 | `services/backtest/` | BacktestService |
 
@@ -66,7 +66,17 @@ app/
 | StrategySetService | services/config/strategy_set.py | 戦略セット CRUD |
 | SystemSettingsService | services/config/system_settings.py | システム設定 |
 | MarketDataService | services/market/service.py | API 向けマーケットデータ |
-| PnlService | services/pnl/service.py | 損益集計 |
+| PnlService | services/pnl/service.py | 損益集計（公開 API） |
+| pnl.realized_pl | services/pnl/realized_pl.py | 注文履歴から実現損益再構築 |
+| pnl.position_pl | services/pnl/position_pl.py | ポジション・口座から含み損益 |
+| pnl.market_time | services/pnl/market_time.py | ET 4:00 区切りの取引日時刻 |
+| broker.connection | services/broker/connection.py | OpenD / SDK 接続確認 |
+| broker.account_queries | services/broker/account_queries.py | 口座・権限・取引可能数量照会 |
+| trading.loop_cycle | services/trading/loop_cycle.py | 1サイクルのシグナル評価・発注 |
+| trading.fill_recording | services/trading/fill_recording.py | 約定記録・建玉意図解決 |
+| trading.order_placement | services/trading/order_placement.py | 注文発行オーケストレーション |
+| analytics.tuning_summary | services/analytics/tuning_summary.py | チューニング集計 |
+| analytics.maintenance | services/analytics/maintenance.py | ロット紐付け修復 |
 | BacktestService | services/backtest/service.py | バックテスト |
 | AuditService | infrastructure/audit.py | 監査ログ |
 | NotificationService | infrastructure/notification.py | 通知 |
@@ -156,20 +166,25 @@ TradeAnalyticsService … イベント記録・集計（修復は run_lot_link_m
 |------|----------|----------------|
 | API は Service 経由のみ | ~~`WatchlistRepository` / `StrategyConfigRepository` / `StrategySet*Repository` を API から直接呼ぶ~~ | ~~`watchlist.py`, `strategy.py`, `strategy_set.py`~~ **是正済** |
 | API は Broker 直結禁止 | ~~`BrokerFactory.create` を `market.py` / `broker.py` から直接~~ | ~~`market.py`, `broker.py`, `system.py`~~ **是正済** |
-| 巨大ファイル（500行超） | 責務過多・変更影響が追えない | `broker_service.py`(1441), `trade_analytics_service.py`(1182), `trading_service.py`(913), `trading_loop.py`(848), `risk_service.py`(741) |
+| 巨大ファイル（500行超） | 責務過多・変更影響が追えない | ~~旧 monolith 5本~~ **分割済**。残: `analytics/service.py`(744), `broker/account_queries.py`(612) |
 | GET は読み取り専用 | 集計 API 内での暗黙 `repair_*`（**是正済**） | `analytics.py` |
-| 重複ガード | ループと `place_order` の二重チェック（**ループ側は是正済**） | `trading_loop.py` |
-| ドキュメント未同期 | 実装済み API・`position_intent`・メンテ CLI | `api-spec.md`（**一部是正済**、全 API 未完了） |
-| 型 `Optional` 統一 | `X \| None` 残存 | `app/` は概ね OK。継続スキャン対象 |
+| 重複ガード | ループと `place_order` の二重チェック（**ループ側は是正済**） | `trading/loop.py` |
+| ドキュメント未同期 | 実装済み API・`position_intent`・メンテ CLI | `api-spec.md`（**同期済**） |
+| 型 `Optional` 統一 | `X \| None` 残存 | `app/` は概ね OK |
+| Docstring / 処理コメント | メソッド内コメント不足 | **2026-06-17 全 `app/` 走査・是正済** |
 
-**完了していないこと:** 巨大サービスの分割（フェーズ3）、全 `.docs/` の完全同期、scripts / フロントの責務分離（フェーズ6）、`operations.md` / `database.md` の同期。
+**残タスク:** `account_queries` / `analytics/service` のさらなる分割（任意）、scripts / フロントの責務分離（フェーズ6）。
 
-### フェーズ進捗（2026-06-10）
+### フェーズ進捗（2026-06-17）
 
 | フェーズ | 状態 | 備考 |
 |----------|------|------|
-| **2. API 層** | **完了** | 全 `app/api/v1/*.py` から Repository / BrokerFactory 直結を排除。Service 経由のみ |
-| 3. 巨大サービス解体 | 進行中 | `broker_sdk_payload` / `broker_account_resolver` / `broker_market_data` へ切り出し済 |
+| **2. API 層** | **完了** | 全 `app/api/v1/*.py` から Repository / BrokerFactory 直結を排除 |
+| **3. 巨大サービス解体** | **ほぼ完了** | broker / trading / analytics / pnl をサブモジュール化。500行超は2ファイルのみ |
+| **4. 取引経路一本化** | **完了** | `position_intent` / `closed_lots` / `SymbolExposureGuard` |
+| **5. テスト** | **進行中** | `pytest -q` 226 passed。層別方針は architecture に記載 |
+| 1. ドキュメント正 | 進行中 | `architecture.md` 更新済。`operations.md` / `database.md` は継続 |
+| 6. scripts / フロント | 未着手 | CLI は Taskfile 経由で API と同契約 |
 
 ### 完了定義チェックリスト（PM / Manager レビュー必須）
 
@@ -185,8 +200,17 @@ TradeAnalyticsService … イベント記録・集計（修復は run_lot_link_m
 | 6 | レイヤー違反なし（API→Service→Repository） | API から Repository 直叩き |
 
 **負債は SE だけに押し付けない。** Manager は上記チェックリストでマージ前レビューする（`targeted-review` Skill）。
-| 4. 取引経路一本化 | 一部完了 | `position_intent` / `SymbolExposureGuard` 導入済 |
-| 5. テスト | 進行中 | `tests/test_config_services.py` 追加。層別方針は未文書化 |
+
+### テスト配置方針（フェーズ5）
+
+| 層 | 配置 | 例 |
+|----|------|-----|
+| Service | `tests/test_*_service.py` | `test_pnl_service.py`, `test_config_services.py` |
+| API | `tests/test_api_*.py` または統合 | FastAPI TestClient |
+| Repository | Service テストから間接検証 | 単体は最小限 |
+| 取引経路 | `test_trading_*`, `test_trade_analytics.py` | ガード・ロット紐付け |
+
+実行: `task test`（`docker compose exec api python -m pytest -q`）
 
 ### フェーズ（プロジェクト全体・順序固定）
 
@@ -212,4 +236,4 @@ TradeAnalyticsService … イベント記録・集計（修復は run_lot_link_m
 ### 進捗の見方
 
 正常化は **1 PR で終わらない**。フェーズごとに「何ファイルを触ったか」「規約違反が何件減ったか」を残す。  
-直近: フェーズ2（API 層の Service 経由化）完了。分析 API 読み取り専用化・ガード単一化と合わせ、レイヤー違反は API 層から解消済み。残りはフェーズ3（巨大サービス解体）以降。
+直近: フェーズ3（巨大サービス解体）・Docstring/処理コメント監査完了。`pytest -q` 226 passed。残りはフェーズ6（scripts/フロント）と 500行超2ファイルの任意分割。
