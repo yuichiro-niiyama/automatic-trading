@@ -13,8 +13,8 @@ from app.schemas.bot import (
     BotStatusResponse,
 )
 from app.schemas.common import SimpleResult
-from app.services.bot_service import BotService
-from app.services.trading_loop import trading_loop
+from app.services.config.bot import BotService
+from app.services.trading.loop import trading_loop
 
 router = APIRouter(prefix="/bot")
 

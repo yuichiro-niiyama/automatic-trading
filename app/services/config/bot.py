@@ -19,9 +19,9 @@ from app.schemas.bot import (
     BotSettingsUpdateResponse,
     BotStatusResponse,
 )
-from app.services.audit_service import AuditService
-from app.services.cache_service import market_data_cache, setting_cache
-from app.services.pnl_service import PnlService
+from app.infrastructure.audit import AuditService
+from app.infrastructure.cache import market_data_cache, setting_cache
+from app.services.pnl.service import PnlService
 
 
 @dataclass

@@ -13,11 +13,11 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional, TYPE_CHECKING
 
-from app.services.broker_order_helpers import pending_qty_for_symbol
+from app.services.broker.order_helpers import pending_qty_for_symbol
 
 if TYPE_CHECKING:
     from app.interfaces.broker_gateway import BrokerGateway
-    from app.services.trade_analytics_service import TradeAnalyticsService
+    from app.services.analytics.service import TradeAnalyticsService
 
 logger = logging.getLogger(__name__)
 

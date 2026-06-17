@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.schemas.audit import AuditLogResponse
-from app.services.audit_service import AuditService
+from app.infrastructure.audit import AuditService
 
 router = APIRouter(prefix="/audit-logs")
 

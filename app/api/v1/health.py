@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.schemas.health import HealthResponse
-from app.services.health_service import HealthService
+from app.infrastructure.health import HealthService
 
 router = APIRouter()
 

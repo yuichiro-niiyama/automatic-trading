@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from app.models.trade_analytics_event import TradeAnalyticsEvent
-from app.services.position_lot_linking import (
+from app.services.analytics.position_lot_linking import (
     match_round_trips_by_lots,
     plan_closed_lots,
 )

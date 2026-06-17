@@ -40,7 +40,7 @@ from app.repositories.strategy_set_repository import (
     StrategySetSymbolRepository,
 )
 from app.repositories.watchlist_repository import WatchlistRepository
-from app.services.cache_service import setting_cache
+from app.infrastructure.cache import setting_cache
 
 LEGACY_SET_NAME = "5万円デイトレ"
 LEGACY_VWAP_CONFIG_ID = "01d69af0-2b42-437c-9f57-ef144769c6c1"

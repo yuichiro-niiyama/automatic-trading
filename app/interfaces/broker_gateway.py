@@ -11,7 +11,7 @@ from app.schemas.broker import (
     BrokerPositionsResponse,
 )
 from app.schemas.market import MarketCandlesResponse, MarketSnapshotResponse
-from app.services.trading_profile import TradingProfile
+from app.domain.trading_profile import TradingProfile
 
 
 class BrokerGateway(ABC):

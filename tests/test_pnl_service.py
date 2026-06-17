@@ -15,7 +15,7 @@ from app.models.system_setting import SystemSetting
 from app.models.user import User
 from app.models.watchlist_item import WatchlistItem
 from app.models.strategy_set import StrategySet, StrategySetStrategy, StrategySetSymbol
-from app.services.pnl_service import PnlService
+from app.services.pnl.service import PnlService
 
 @pytest.fixture
 def db_session() -> Session:

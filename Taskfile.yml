@@ -55,10 +55,16 @@ tasks:
         cmd: docker compose exec db psql -U postgres -d trading -c "TRUNCATE trade_analytics_events;"
 
     analytics:tuning:
-        desc: 取引分析データの調整案をターミナル表示します（LLM/診断用。UI/APIでも同内容）。
+        desc: 取引分析データの調整案をターメナル表示します（LLM/診断用。UI/APIでも同内容）。
         vars:
             DAYS: '{{.DAYS | default "30"}}'
         cmd: docker compose exec api python scripts/analyze_tuning_data.py --days {{.DAYS}}
+
+    analytics:repair-lots:
+        desc: 分析DBのロット紐付け修復のみ実行します（集計表示・GET API とは分離）。
+        vars:
+            DAYS: '{{.DAYS | default "30"}}'
+        cmd: docker compose exec api python scripts/analyze_tuning_data.py --repair-only --days {{.DAYS}}
 
     analytics:backfill-exit-strategy:
         desc: 損切・利確の戦略名を直前 BUY 注文から復元します（LLM/メンテ用）。

@@ -3,9 +3,9 @@ from typing import Optional
 from types import SimpleNamespace
 
 from app.core.config import Settings
-from app.services.cache_service import market_data_cache
-from app.services.broker_service import BrokerService
-from app.services.moomoo_client import MoomooClient
+from app.infrastructure.cache import market_data_cache
+from app.services.broker.service import BrokerService
+from app.clients.moomoo_client import MoomooClient
 
 # Helper to create a BrokerService with mock SDK for tests
 def _make_broker(settings, sdk=None, trading_mode=None, db_system=None):
@@ -18,7 +18,7 @@ def _make_broker(settings, sdk=None, trading_mode=None, db_system=None):
             currency="",
             allowed_order_types="",
         )
-    from app.services.trading_profile import TradingProfile
+    from app.domain.trading_profile import TradingProfile
     profile = TradingProfile.create(client, settings, db_system=db_system)
     return BrokerService(client, profile)
 
@@ -36,7 +36,7 @@ def test_broker_service_returns_ok_when_opend_is_reachable(monkeypatch) -> None:
         assert timeout == 3
         return DummyConnection()
 
-    monkeypatch.setattr("app.services.broker_service.socket.create_connection", fake_create_connection)
+    monkeypatch.setattr("app.services.broker.service.socket.create_connection", fake_create_connection)
 
     settings = Settings(
         _env_file=None,
@@ -57,7 +57,7 @@ def test_broker_service_returns_error_when_opend_is_not_reachable(monkeypatch) -
         assert timeout == 3
         raise OSError("connection refused")
 
-    monkeypatch.setattr("app.services.broker_service.socket.create_connection", fake_create_connection)
+    monkeypatch.setattr("app.services.broker.service.socket.create_connection", fake_create_connection)
 
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
     result = _make_broker(settings).check_opend_status()

@@ -1,8 +1,8 @@
 from types import SimpleNamespace
 
 from app.core.config import Settings
-from app.services.moomoo_client import MoomooClient
-from app.services.trading_profile import TradingProfile
+from app.clients.moomoo_client import MoomooClient
+from app.domain.trading_profile import TradingProfile
 
 
 class _DummySdk:

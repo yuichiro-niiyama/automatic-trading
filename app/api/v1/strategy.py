@@ -5,9 +5,8 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.models.strategy_config import StrategyConfig
-from app.repositories.strategy_config_repository import StrategyConfigRepository
 from app.schemas.strategy import StrategyConfigCreate, StrategyConfigResponse, StrategyConfigUpdate
-from app.services.cache_service import setting_cache
+from app.services.config.strategy import StrategyConfigService
 
 router = APIRouter(prefix="/strategies")
 
@@ -20,7 +19,7 @@ router = APIRouter(prefix="/strategies")
 )
 def list_strategies(db: Session = Depends(get_db)) -> list[StrategyConfig]:
     """戦略設定一覧を取得する。"""
-    return StrategyConfigRepository(db).get_all()
+    return StrategyConfigService(db).list_all()
 
 
 @router.post(
@@ -35,14 +34,7 @@ def create_strategy(
     db: Session = Depends(get_db),
 ) -> StrategyConfig:
     """戦略設定を新規登録する。"""
-    config = StrategyConfig(
-        name=body.name,
-        strategy_type=body.strategy_type,
-        parameters=body.parameters,
-    )
-    config = StrategyConfigRepository(db).create(config)
-    setting_cache.invalidate("strategies_all")
-    return config
+    return StrategyConfigService(db).create(body)
 
 
 @router.patch(
@@ -57,16 +49,9 @@ def update_strategy(
     db: Session = Depends(get_db),
 ) -> StrategyConfig:
     """戦略設定を部分的に更新する。"""
-    repo = StrategyConfigRepository(db)
-    config = repo.get_by_id(config_id)
+    config = StrategyConfigService(db).update(config_id, body)
     if config is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-    if body.name is not None:
-        config.name = body.name
-    if body.parameters is not None:
-        config.parameters = body.parameters
-    config = repo.update(config)
-    setting_cache.invalidate("strategies_all")
     return config
 
 
@@ -81,9 +66,5 @@ def delete_strategy(
     db: Session = Depends(get_db),
 ) -> None:
     """戦略設定を削除する。"""
-    repo = StrategyConfigRepository(db)
-    config = repo.get_by_id(config_id)
-    if config is None:
+    if not StrategyConfigService(db).delete(config_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-    repo.delete(config)
-    setting_cache.invalidate("strategies_all")

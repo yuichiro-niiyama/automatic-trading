@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from app.core.config import Settings
 from app.factories.broker_factory import BrokerFactory
-from app.services.signal_service import evaluate_sma_crossover
+from app.services.signal.service import evaluate_sma_crossover
 
 
 @dataclass

@@ -1,4 +1,4 @@
-from app.services.order_validation_service import OrderValidationService
+from app.services.trading.order_validation import OrderValidationService
 
 
 def test_validation_pass_buy() -> None:

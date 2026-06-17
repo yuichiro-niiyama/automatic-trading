@@ -4,33 +4,74 @@
 
 ```
 app/
-  api/v1/        # REST エンドポイント（リクエスト処理のみ）
-  services/      # 業務ロジック
-  repositories/  # DB アクセス
-  models/        # SQLAlchemy ORM モデル
-  schemas/       # Pydantic リクエスト/レスポンス DTO
-  core/          # 設定、DB接続、ロギング
-  interfaces/    # BrokerGateway 等の抽象インターフェース
-  factories/     # BrokerFactory 等の生成
-  strategies/    # 戦略 evaluator（StrategyRegistry）
+  api/v1/           # REST エンドポイント（リクエスト処理のみ）
+  services/         # 業務ロジック（サブパッケージで責務分割）
+    broker/         # moomoo/OpenD 連携（BrokerService 実装）
+  clients/          # 外部 SDK ラッパー（MoomooClient。業務ロジックではない）
+  domain/           # ドメインオブジェクト・ポリシー（TradingProfile 等）
+  infrastructure/   # 横断インフラ（キャッシュ等）
+  repositories/     # DB アクセス
+  models/           # SQLAlchemy ORM モデル
+  schemas/          # Pydantic リクエスト/レスポンス DTO
+  core/             # 設定、DB接続、ロギング
+  interfaces/       # BrokerGateway 等の抽象インターフェース
+  factories/        # BrokerFactory 等の生成
+  strategies/       # 戦略 evaluator（StrategyRegistry）
 ```
+
+### services/ のディレクトリ分け（2026-06 時点）
+
+| パス | 内容 |
+|------|------|
+| `clients/` | MoomooClient（OpenD / SDK） |
+| `domain/` | TradingProfile, TradingModePolicy |
+| `infrastructure/` | cache, audit, notification, health |
+| `services/broker/` | BrokerService 実装と SDK サブモジュール |
+| `services/trading/` | TradingService, TradingLoop, RiskService, 建玉ガード, 注文サイズ等 |
+| `services/analytics/` | TradeAnalyticsService, position_lot_linking |
+| `services/config/` | Bot, ウォッチリスト, 戦略設定, 戦略セット, システム設定 |
+| `services/signal/` | SignalService（一次判定） |
+| `services/pnl/` | PnlService |
+| `services/market/` | MarketDataService（API 向け薄いラッパー） |
+| `services/backtest/` | BacktestService |
+
+`services/` 直下に `.py` は **`__init__.py` のみ**（フラット配置は廃止）。
 
 ## 主要コンポーネント
 
 | コンポーネント | ファイル | 役割 |
 |---|---|---|
-| BrokerGateway / BrokerService | interfaces/broker_gateway.py, services/broker_service.py | moomoo/OpenD 接続、口座、注文、約定、ポジション取得（SDK 正） |
+| BrokerGateway / BrokerService | interfaces/broker_gateway.py, services/broker/service.py | moomoo/OpenD 接続、口座、注文、約定、ポジション取得（SDK 正） |
+| MoomooClient | clients/moomoo_client.py | OpenD 接続・SDK コンテキスト（クライアント層） |
+| broker.sdk_payload | services/broker/sdk_payload.py | SDK 戻り値の正規化・エラーメッセージ整形 |
+| broker.account_resolver | services/broker/account_resolver.py | 口座 ID（acc_id）解決・優先順位ソート |
+| broker.market_data | services/broker/market_data.py | スナップショット・ローソク足・現在価格取得 |
+| broker.order_execution | services/broker/order_execution.py | 注文発行・キャンセル・当日ステータス照会 |
+| broker.trade_queries | services/broker/trade_queries.py | ポジション・注文・約定の読み取り照会 |
+| broker.diagnostics | services/broker/diagnostics.py | API 向け読み取り専用 Broker 診断 |
 | BrokerFactory | factories/broker_factory.py | DB 設定を反映した BrokerGateway 生成。モード切替時にキャッシュ無効化 |
-| TradingProfile | services/trading_profile.py | モード依存設定（trade_env, security_firm, market, currency）の不変値オブジェクト |
-| TradingService | services/trading_service.py | paper/live 共通の注文・ポジション API。`/api/trading/*` の実装 |
-| SignalService | services/signal_service.py | 6戦略の一次判定＋共通フィルタ＋同銘柄の信頼度スコア集約。SecondaryJudge で AI 二次判定差し替え可 |
+| TradingProfile | domain/trading_profile.py | モード依存設定（trade_env, security_firm, market, currency）の不変値オブジェクト |
+| TradingModePolicy | domain/trading_mode_policy.py | paper/live 別の注文・セッション方針 |
+| SettingCache | infrastructure/cache.py | TTL 付きインメモリキャッシュ |
+| TradingService | services/trading/service.py | paper/live 共通の注文・ポジション API |
+| TradingLoop | services/trading/loop.py | シグナル評価サイクル |
+| RiskService | services/trading/risk.py | 損切・利確・緊急停止 |
+| SymbolExposureGuard | services/trading/symbol_exposure_guard.py | 新規建玉拒否の単一関門 |
+| TradeAnalyticsService | services/analytics/service.py | 取引分析イベント・チューニング集計 |
+| position_lot_linking | services/analytics/position_lot_linking.py | closed_lots によるロット突合 |
+| SignalService | services/signal/service.py | 6戦略の一次判定・フィルタ |
+| BotService | services/config/bot.py | モード切替・Bot 状態 |
+| WatchlistService | services/config/watchlist.py | 監視銘柄 CRUD |
+| StrategyConfigService | services/config/strategy.py | 戦略設定 CRUD |
+| StrategySetService | services/config/strategy_set.py | 戦略セット CRUD |
+| SystemSettingsService | services/config/system_settings.py | システム設定 |
+| MarketDataService | services/market/service.py | API 向けマーケットデータ |
+| PnlService | services/pnl/service.py | 損益集計 |
+| BacktestService | services/backtest/service.py | バックテスト |
+| AuditService | infrastructure/audit.py | 監査ログ |
+| NotificationService | infrastructure/notification.py | 通知 |
 | StrategyRegistry | strategies/registry.py | strategy_type → evaluator の登録 |
-| RiskService | services/risk_service.py | 損切・利確・日次損失上限・緊急停止・ポジション数上限・資金配分 |
-| BotService | services/bot_service.py | 取引モード切替（paper/live）、Bot状態取得、設定更新 |
-| PnlService | services/pnl_service.py | 損益集計（日次・銘柄別）。moomoo 履歴注文から実現損益を算出 |
-| BacktestService | services/backtest_service.py | バックテスト実行・比較 |
-| AuditService | services/audit_service.py | 操作監査ログ記録 |
-| NotificationService | services/notification_service.py | イベント通知（Console/Slack） |
+| HealthService | infrastructure/health.py | ヘルスチェック |
 
 ## 稼働モード
 
@@ -76,3 +117,99 @@ audit_logs ───< 操作監査ログ
 - OpenAPI JSON: `/api/openapi.json`
 - 注文・ポジション・約定: `/api/trading/*`（paper/live 共通、moomoo SDK 正）
 - 接続診断・口座権限: `/api/broker/*`（trading データの重複取得は行わない）
+- **GET は読み取り専用**（集計表示で DB 修復しない）。メンテナンスは CLI / 取引ループの明示処理のみ
+
+## 取引オーケストレーション（責務）
+
+```
+TradingLoop          … シグナル評価・サイクル制御（1銘柄1シグナル/サイクル）
+  └─ TradingService.place_order(position_intent=…)  … 発注＋分析記録
+       └─ SymbolExposureGuard                      … 新規建玉の拒否（ここだけ）
+TradeAnalyticsService … イベント記録・集計（修復は run_lot_link_maintenance）
+```
+
+---
+
+## 全コード正常化ロードマップ
+
+**対象は一部の取引分析だけではない。** 次をすべて含む。
+
+| 領域 | ファイル数目安 | 内容 |
+|------|----------------|------|
+| `app/api/` | 15 | エンドポイント（リクエスト処理のみに限定） |
+| `app/services/` | 23 | 業務ロジックの正 |
+| `app/repositories/` | 11 | DB アクセスのみ |
+| `app/models/` | 12 | ORM |
+| `app/schemas/` | 18 | Pydantic（全 Field に description） |
+| `app/strategies/` | 14 | 戦略 evaluator |
+| `app/core/` `factories/` `interfaces/` | 10 | 設定・生成・抽象 |
+| `tests/` | 約 30 | 規約どおり `tests/test_*.py` |
+| `scripts/` | 約 10 | CLI（API と同じ責務分離） |
+| `.docs/` | 9 | `api-spec.md` 等、実装と一致必須 |
+| フロント（兄弟 repo） | — | API 変更時は連動確認 |
+
+参照規約: `.claude/skills/coding-standard/SKILL.md`（Docstring / Schema / レイヤー / 型 / テスト / ドキュメント）
+
+### 現状監査（2026-06 時点・抜粋）
+
+| 規約 | 違反の例 | 対象ファイル数 |
+|------|----------|----------------|
+| API は Service 経由のみ | ~~`WatchlistRepository` / `StrategyConfigRepository` / `StrategySet*Repository` を API から直接呼ぶ~~ | ~~`watchlist.py`, `strategy.py`, `strategy_set.py`~~ **是正済** |
+| API は Broker 直結禁止 | ~~`BrokerFactory.create` を `market.py` / `broker.py` から直接~~ | ~~`market.py`, `broker.py`, `system.py`~~ **是正済** |
+| 巨大ファイル（500行超） | 責務過多・変更影響が追えない | `broker_service.py`(1441), `trade_analytics_service.py`(1182), `trading_service.py`(913), `trading_loop.py`(848), `risk_service.py`(741) |
+| GET は読み取り専用 | 集計 API 内での暗黙 `repair_*`（**是正済**） | `analytics.py` |
+| 重複ガード | ループと `place_order` の二重チェック（**ループ側は是正済**） | `trading_loop.py` |
+| ドキュメント未同期 | 実装済み API・`position_intent`・メンテ CLI | `api-spec.md`（**一部是正済**、全 API 未完了） |
+| 型 `Optional` 統一 | `X \| None` 残存 | `app/` は概ね OK。継続スキャン対象 |
+
+**完了していないこと:** 巨大サービスの分割（フェーズ3）、全 `.docs/` の完全同期、scripts / フロントの責務分離（フェーズ6）、`operations.md` / `database.md` の同期。
+
+### フェーズ進捗（2026-06-10）
+
+| フェーズ | 状態 | 備考 |
+|----------|------|------|
+| **2. API 層** | **完了** | 全 `app/api/v1/*.py` から Repository / BrokerFactory 直結を排除。Service 経由のみ |
+| 3. 巨大サービス解体 | 進行中 | `broker_sdk_payload` / `broker_account_resolver` / `broker_market_data` へ切り出し済 |
+
+### 完了定義チェックリスト（PM / Manager レビュー必須）
+
+コード変更を「完了」と言う前に、実装者だけでなくレビュー担当が以下を確認する。
+
+| # | 項目 | 不合格例 |
+|---|------|----------|
+| 1 | 全 public メソッドに `Args` / `Returns` / `Raises`（該当時） | 説明1行のみ |
+| 2 | 分岐・副作用・キャッシュ無効化に処理コメント | メソッド名だけで意図を推測させる |
+| 3 | 型は `Optional[X]` 統一 | `X \| None` |
+| 4 | `pytest -q` 全通過 | 未実行・部分のみ |
+| 5 | `.docs/` と実装の一致 | API 変更のみで doc 未更新 |
+| 6 | レイヤー違反なし（API→Service→Repository） | API から Repository 直叩き |
+
+**負債は SE だけに押し付けない。** Manager は上記チェックリストでマージ前レビューする（`targeted-review` Skill）。
+| 4. 取引経路一本化 | 一部完了 | `position_intent` / `SymbolExposureGuard` 導入済 |
+| 5. テスト | 進行中 | `tests/test_config_services.py` 追加。層別方針は未文書化 |
+
+### フェーズ（プロジェクト全体・順序固定）
+
+バグ修正や機能追加より **先に** こちらを完了する。フェーズを飛ばさない。
+
+| フェーズ | 内容 | 完了の定義 |
+|----------|------|------------|
+| **0. 凍結** | 新ガード・新 repair・新スクリプトの追加禁止 | 変更は正常化 PR のみ |
+| **1. ドキュメント正** | `.docs/api-spec.md` を全エンドポイントと一致、`architecture.md` を実装と一致 | ドキュメントだけ読んで挙動が予測できる |
+| **2. API 層** | 全 `app/api/v1/*.py` から Repository / BrokerFactory 直結を排除し Service へ | API ファイルは Depends + Service 呼び出し + HTTP 変換のみ |
+| **3. 巨大サービス解体** | 500行超を責務単位で分割（**新規ファイルは Service 境界にのみ**） | 1ファイル 1責務、循環 import なし |
+| **4. 取引経路一本化** | 建玉記録 = `position_intent` + `closed_lots`、拒否 = `SymbolExposureGuard` のみ | 同じことをするコードパスが 1 本 |
+| **5. テスト** | 層ごとのテスト配置見直し、E2E は最小 | `pytest -q` 全通過 + 層別カバレッジ方針を文書化 |
+| **6. scripts / フロント** | CLI と UI が API・Service と同じ契約を使う | 二重実装なし |
+
+### やらないこと（正常化中）
+
+- 症状だけのバグパッチを先に入れる
+- 説明のないファイル・モジュールの追加
+- GET / 集計処理での DB 書き換え
+- ドキュメントを更新せずに API / Schema を変える
+
+### 進捗の見方
+
+正常化は **1 PR で終わらない**。フェーズごとに「何ファイルを触ったか」「規約違反が何件減ったか」を残す。  
+直近: フェーズ2（API 層の Service 経由化）完了。分析 API 読み取り専用化・ガード単一化と合わせ、レイヤー違反は API 層から解消済み。残りはフェーズ3（巨大サービス解体）以降。

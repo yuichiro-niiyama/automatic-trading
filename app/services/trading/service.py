@@ -15,7 +15,7 @@ from app.factories.broker_factory import BrokerFactory
 from app.interfaces.broker_gateway import BrokerGateway
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
-from app.services import entry_attribution
+from app.services.trading import entry_attribution
 from app.repositories.system_setting_repository import SystemSettingRepository
 from app.schemas.broker import BrokerExecutionsResponse
 from app.schemas.order import CancelOrderResponse, OrderRequest, OrderResponse
@@ -26,10 +26,10 @@ from app.schemas.position import (
     PositionSyncItem,
     PositionSyncResponse,
 )
-from app.services.audit_service import AuditService
-from app.services.symbol_exposure_guard import EntryIntent, SymbolExposureGuard
-from app.services.trade_analytics_service import TradeAnalyticsService
-from app.services.broker_order_helpers import (
+from app.infrastructure.audit import AuditService
+from app.services.trading.symbol_exposure_guard import EntryIntent, SymbolExposureGuard
+from app.services.analytics.service import TradeAnalyticsService
+from app.services.broker.order_helpers import (
     broker_row_to_response,
     filter_open_orders,
     is_open_order_status,
@@ -37,10 +37,10 @@ from app.services.broker_order_helpers import (
     pending_qty_for_symbol,
     sync_order_with_retry,
 )
-from app.services.notification_service import NotificationEvent, NotificationService
-from app.services.order_sizing import parameters_from_order_request, resolve_order_qty_with_meta
-from app.services.order_validation_service import OrderValidationService
-from app.services.risk_service import EmergencyStopResult, RiskCheckResult, RiskService
+from app.infrastructure.notification import NotificationEvent, NotificationService
+from app.services.trading.order_sizing import parameters_from_order_request, resolve_order_qty_with_meta
+from app.services.trading.order_validation import OrderValidationService
+from app.services.trading.risk import EmergencyStopResult, RiskCheckResult, RiskService
 
 logger = logging.getLogger(__name__)
 

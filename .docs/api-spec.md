@@ -367,17 +367,35 @@ POST /api/backtest/compare
 
 ## 取引分析（チューニング用）
 
+分析データの**正**は `trade_analytics_events` に記録された `position_intent`（建玉意図）と `closed_lots`（決済が閉じた建玉ロット ID）です。  
+**GET は読み取り専用**です。ロット紐付けの修復は `task analytics:repair-lots` または `scripts/analyze_tuning_data.py --repair-only` で明示実行します。
+
+### 建玉・決済の記録ルール（実装）
+
+| 項目 | 内容 |
+|------|------|
+| 建玉ロット ID | 建玉注文の `broker_order_id` |
+| 建玉意図 | `open_long` / `open_short` / `close_long` / `cover_short`（`OrderRequest.position_intent`） |
+| 決済紐付け | 決済イベント `details.closed_lots[]` に `entry_broker_order_id` と `qty` |
+| 新規エントリー拒否 | `SymbolExposureGuard`（`TradingService.place_order` の単一関門） |
+
 GET /api/analytics/events
 
 - チューニング用に蓄積したイベントを新しい順に返す。
-- クエリ: `event_type`, `symbol`, `strategy_name`, `days`（デフォルト 7）, `limit`（デフォルト 200, 最大 1000）。
-- イベント種別: `SIGNAL_BUY`, `SIGNAL_SELL`, `ORDER_CREATED`, `ORDER_FILLED`, `ORDER_REJECTED`, `STOP_LOSS_TRIGGERED`, `TAKE_PROFIT_TRIGGERED`。
+- クエリ: `event_type`, `symbol`, `strategy_name`, `period`（`today` / `7d` / `30d`）, `days`, `limit`（デフォルト 200, 最大 1000）。
+- イベント種別: `SIGNAL_BUY`, `SIGNAL_SELL`, `SIGNAL_FILTERED`, `ORDER_CREATED`, `ORDER_FILLED`, `ORDER_REJECTED`, `STOP_LOSS_TRIGGERED`, `TAKE_PROFIT_TRIGGERED`, `SESSION_CLOSE_TRIGGERED`, `STRATEGY_EXIT_TRIGGERED` など。
 
 GET /api/analytics/tuning-summary
 
 - 銘柄・戦略別の損切/利確/シグナル集計と簡易調整提案（`recommendation`）を返す。
-- クエリ: `days`（デフォルト 30, 最大 365）。
-- **データは Bot 運用中に自動記録** される（`idempotency_key` で重複除外）。管理 UI からの参照を想定。
+- クエリ: `period`（`today` / `7d` / `30d`、デフォルト `today`）, `days`（`period` 未使用時の後方互換）。
+- レスポンスに `unmatched_entries`（決済ログ未紐付けの建玉）を含む。**この GET は DB を変更しない。**
+- データは Bot 運用中に自動記録（`idempotency_key` で重複除外）。
+
+メンテナンス（CLI）
+
+- `task analytics:repair-lots` — ロット紐付け修復のみ（集計 API とは分離）
+- `task analytics:tuning` — 修復後に集計をターミナル表示
 
 ## 通知・監査
 

@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from app.services.order_sizing import floor_qty, resolve_order_qty
+from app.services.trading.order_sizing import floor_qty, resolve_order_qty
 
 
 def test_resolve_qty_from_order_notional_usd() -> None:

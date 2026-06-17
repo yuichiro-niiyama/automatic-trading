@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.database import get_db
 from app.main import app
-from app.services.health_service import HealthService
+from app.infrastructure.health import HealthService
 
 engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
 TestingSessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)

@@ -9,7 +9,7 @@ from app.schemas.backtest import (
     BacktestResultResponse,
     BacktestRunRequest,
 )
-from app.services.backtest_service import BacktestRequest, BacktestService
+from app.services.backtest.service import BacktestRequest, BacktestService
 
 router = APIRouter(prefix="/backtest")
 

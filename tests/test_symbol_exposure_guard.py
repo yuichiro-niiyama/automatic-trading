@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.services.symbol_exposure_guard import EntryIntent, SymbolExposureGuard
+from app.services.trading.symbol_exposure_guard import EntryIntent, SymbolExposureGuard
 
 
 class _BrokerStub:
@@ -89,7 +89,7 @@ class TestSymbolExposureGuard:
 
 class TestPickOneSignalPerSymbol:
     def test_picks_highest_score_per_symbol(self) -> None:
-        from app.services.trading_loop import TradingLoop
+        from app.services.trading.loop import TradingLoop
 
         targets = [
             {"symbol": "US.SOFI", "strategy_name": "a"},

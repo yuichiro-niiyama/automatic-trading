@@ -12,7 +12,7 @@ from app.core.trading_constants import (
     DEFAULT_SECURITY_FIRM_BY_MODE,
     DEFAULT_TRADING_MODE,
 )
-from app.services.moomoo_client import MoomooClient
+from app.clients.moomoo_client import MoomooClient
 
 
 @dataclass(frozen=True)

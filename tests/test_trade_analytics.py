@@ -12,7 +12,7 @@ from app.models.strategy_config import StrategyConfig
 from app.models.strategy_set import StrategySet, StrategySetStrategy, StrategySetSymbol
 from app.models.trade_analytics_event import TradeAnalyticsEvent
 from app.models.watchlist_item import WatchlistItem
-from app.services.trade_analytics_service import (
+from app.services.analytics.service import (
     TradeAnalyticsService,
     _strategy_recommendation,
     _symbol_recommendation,
@@ -262,7 +262,7 @@ def test_repair_pending_close_fills(db_session: Session, monkeypatch) -> None:
     from unittest.mock import MagicMock
 
     from app.schemas.order import OrderResponse
-    from app.services.trading_service import TradingService
+    from app.services.trading.service import TradingService
 
     analytics = TradeAnalyticsService(db_session)
     analytics.record_broker_order(
@@ -303,7 +303,7 @@ def test_repair_pending_close_fills(db_session: Session, monkeypatch) -> None:
 
 def test_session_close_order_ledger_action(db_session: Session) -> None:
     """終場決済の注文行が建/決=終場になること。"""
-    from app.services.trade_analytics_service import _ledger_item
+    from app.services.analytics.service import _ledger_item
 
     svc = TradeAnalyticsService(db_session)
     svc.record_session_close(

@@ -13,9 +13,9 @@ from app.core.config import Settings
 from app.factories.broker_factory import BrokerFactory
 from app.interfaces.broker_gateway import BrokerGateway
 from app.schemas.signal import SignalConfidence, SignalResult
-from app.services.broker_service import BrokerService
-from app.services.moomoo_client import MoomooClient
-from app.services.order_sizing import ORDER_SIZING_PARAM_KEYS
+from app.services.broker.service import BrokerService
+from app.clients.moomoo_client import MoomooClient
+from app.services.trading.order_sizing import ORDER_SIZING_PARAM_KEYS
 from app.strategies import (
     COMMON_FILTER_PARAM_KEYS,
     DEFAULT_REGISTRY,

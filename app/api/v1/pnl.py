@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.schemas.pnl import DailyPnlResponse, PnlSummaryResponse, SymbolPerformance
-from app.services.pnl_service import PnlService
+from app.services.pnl.service import PnlService
 
 router = APIRouter(prefix="/pnl")
 

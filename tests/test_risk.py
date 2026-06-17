@@ -22,7 +22,7 @@ from app.models.user import User  # noqa: F401
 from app.models.watchlist_item import WatchlistItem  # noqa: F401
 from app.repositories.system_setting_repository import SystemSettingRepository
 from app.schemas.broker import BrokerOrdersResponse, BrokerPositionsResponse
-from app.services.risk_service import RiskService, RuntimeRiskSnapshot
+from app.services.trading.risk import RiskService, RuntimeRiskSnapshot
 
 
 @pytest.fixture

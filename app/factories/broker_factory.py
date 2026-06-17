@@ -7,9 +7,9 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.interfaces.broker_gateway import BrokerGateway
 from app.repositories.system_setting_repository import SystemSettingRepository
-from app.services.broker_service import BrokerService
-from app.services.moomoo_client import MoomooClient
-from app.services.trading_profile import TradingProfile
+from app.services.broker.service import BrokerService
+from app.clients.moomoo_client import MoomooClient
+from app.domain.trading_profile import TradingProfile
 
 
 class BrokerFactory:

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.models.trade_analytics_event import TradeAnalyticsEvent
-from app.services import entry_attribution
+from app.services.trading import entry_attribution
 
 
 def test_stop_loss_cooldown_blocks_entry() -> None:

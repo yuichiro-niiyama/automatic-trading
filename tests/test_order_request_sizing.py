@@ -2,7 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.schemas.order import OrderRequest
-from app.services.order_sizing import parameters_from_order_request, resolve_order_qty_with_meta
+from app.services.trading.order_sizing import parameters_from_order_request, resolve_order_qty_with_meta
 
 
 def test_order_request_requires_qty_or_notional() -> None:

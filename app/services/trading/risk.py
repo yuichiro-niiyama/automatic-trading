@@ -21,14 +21,14 @@ from app.interfaces.broker_gateway import BrokerGateway
 from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
 from app.repositories.system_setting_repository import SystemSettingRepository
-from app.services.audit_service import AuditService
-from app.services import entry_attribution
-from app.services.trade_analytics_service import TradeAnalyticsService
-from app.services.broker_order_helpers import filter_open_orders, map_moomoo_status
-from app.services.cache_service import setting_cache
-from app.services.notification_service import NotificationEvent, NotificationService
-from app.services.pnl_service import PnlService
-from app.services.trading_mode_policy import TradingModePolicy
+from app.infrastructure.audit import AuditService
+from app.services.trading import entry_attribution
+from app.services.analytics.service import TradeAnalyticsService
+from app.services.broker.order_helpers import filter_open_orders, map_moomoo_status
+from app.infrastructure.cache import setting_cache
+from app.infrastructure.notification import NotificationEvent, NotificationService
+from app.services.pnl.service import PnlService
+from app.domain.trading_mode_policy import TradingModePolicy
 
 
 @dataclass
@@ -666,7 +666,7 @@ class RiskService:
             )
 
         broker_order_id = result["broker_order_id"]
-        from app.services.broker_order_helpers import sync_order_with_retry
+        from app.services.broker.order_helpers import sync_order_with_retry
 
         synced = sync_order_with_retry(self.broker, broker_order_id)
         status = synced.status if synced else "PENDING"

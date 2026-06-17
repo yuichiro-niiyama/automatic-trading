@@ -12,7 +12,7 @@ sys.path.append(os.getcwd())
 
 from app.core.database import SessionLocal, ensure_session_factory
 from app.models.strategy_config import StrategyConfig
-from app.services.cache_service import setting_cache
+from app.infrastructure.cache import setting_cache
 
 FILTER_SETTINGS = {
     "vwap_reversion": {"volume_multiplier": 1.0, "max_atr_pct": 3.0, "trend_window": 0},

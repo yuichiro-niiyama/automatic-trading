@@ -16,8 +16,8 @@ from app.schemas.position import (
     PositionAutoTradeToggleResponse,
     PositionSyncResponse,
 )
-from app.services.risk_service import EmergencyStopResult, RiskCheckResult
-from app.services.trading_service import TradingService
+from app.services.trading.risk import EmergencyStopResult, RiskCheckResult
+from app.services.trading.service import TradingService
 
 router = APIRouter(prefix="/trading")
 

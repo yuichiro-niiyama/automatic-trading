@@ -1,7 +1,7 @@
 from typing import Optional
 
 from app.schemas.signal import SignalConfidence, SignalResult
-from app.services.signal_service import (
+from app.services.signal.service import (
     PassThroughJudge,
     SignalService,
     _apply_common_filters,

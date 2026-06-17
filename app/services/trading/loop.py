@@ -22,16 +22,16 @@ from app.repositories.strategy_set_repository import (
 from app.repositories.watchlist_repository import WatchlistRepository
 from app.core.trading_constants import AUTO_SCHEDULE_INTERVAL_SEC, DEFAULT_CYCLE_INTERVAL_SEC, USMarketSession
 from app.factories.broker_factory import BrokerFactory
-from app.services.broker_order_helpers import filter_open_orders
-from app.services.cache_service import setting_cache
-from app.services.risk_service import RiskService, RuntimeRiskSnapshot
-from app.services.signal_service import SignalService
-from app.services.trading_mode_policy import TradingModePolicy
-from app.services import entry_attribution
-from app.services.order_sizing import resolve_order_qty
-from app.services.symbol_exposure_guard import SymbolExposureGuard
-from app.services.trade_analytics_service import TradeAnalyticsService
-from app.services.trading_service import TradingService
+from app.services.broker.order_helpers import filter_open_orders
+from app.infrastructure.cache import setting_cache
+from app.services.trading.risk import RiskService, RuntimeRiskSnapshot
+from app.services.signal.service import SignalService
+from app.domain.trading_mode_policy import TradingModePolicy
+from app.services.trading import entry_attribution
+from app.services.trading.order_sizing import resolve_order_qty
+from app.services.trading.symbol_exposure_guard import SymbolExposureGuard
+from app.services.analytics.service import TradeAnalyticsService
+from app.services.trading.service import TradingService
 from app.schemas.order import OrderRequest
 
 logger = logging.getLogger(__name__)
@@ -732,23 +732,6 @@ class TradingLoop:
             logger.info("Skip auto %s due to post-auto-close guard: %s", result.signal, symbol)
             return
 
-        def _block_new_entry(side: str) -> bool:
-            open_long = guard.snapshot(symbol, broker_qty=broker_qty, open_order_rows=open_order_rows).open_long_lots
-            open_short = guard.snapshot(symbol, broker_qty=broker_qty, open_order_rows=open_order_rows).open_short_lots
-            if open_long > 1e-9 or open_short > 1e-9:
-                logger.info(
-                    "Skip auto %s: open lots exist on %s (long=%s short=%s)",
-                    side, symbol, open_long, open_short,
-                )
-                return True
-            reason = guard.block_reason_for_new_entry(
-                symbol, side, open_order_rows=open_order_rows,
-            )
-            if reason:
-                logger.info("Skip auto %s: %s — %s", side, symbol, reason)
-                return True
-            return False
-
         if result.signal == "BUY":
             blocked, reason = entry_attribution.is_entry_blocked(
                 symbol,
@@ -821,8 +804,6 @@ class TradingLoop:
                 if cycle_key in self._cycle_entry_keys:
                     logger.info("Skip auto LONG: already entered this cycle for %s", symbol)
                     return
-                if _block_new_entry("BUY"):
-                    return
                 if not _should_place("auto_long"):
                     return
                 resp = _order("BUY", qty, "open_long")
@@ -850,8 +831,6 @@ class TradingLoop:
                 cycle_key = (symbol, "SHORT")
                 if cycle_key in self._cycle_entry_keys:
                     logger.info("Skip auto SHORT: already entered this cycle for %s", symbol)
-                    return
-                if _block_new_entry("SELL"):
                     return
                 if not _should_place("auto_short"):
                     return

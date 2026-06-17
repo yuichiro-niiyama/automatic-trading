@@ -22,7 +22,7 @@ from app.models.paper_position import PaperPosition
 from app.models.system_setting import SystemSetting
 from app.models.watchlist_item import WatchlistItem
 from app.repositories.bot_setting_repository import BotSettingRepository
-from app.services.notification_service import (
+from app.infrastructure.notification import (
     ConsoleNotificationBackend,
     NotificationEvent,
     NotificationService,

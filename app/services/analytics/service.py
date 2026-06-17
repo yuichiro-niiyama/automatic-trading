@@ -14,7 +14,7 @@ from app.core.trading_constants import (
 )
 from app.models.trade_analytics_event import TradeAnalyticsEvent
 from app.repositories.trade_analytics_repository import TradeAnalyticsRepository
-from app.services.position_lot_linking import (
+from app.services.analytics.position_lot_linking import (
     closed_lots_from_exit,
     entry_lot_id,
     match_round_trips_by_lots,
@@ -489,9 +489,8 @@ class TradeAnalyticsService:
         since: Optional[datetime] = None,
         limit: int = 5000,
     ) -> list[dict[str, Any]]:
-        """未決済ロット（決済イベントと突合できなかった建玉）を列挙する。"""
+        """未決済ロット（決済イベントと突合できなかった建玉）を列挙する（読み取り専用）。"""
         since = since or datetime(2020, 1, 1, tzinfo=timezone.utc)
-        self.repair_exit_lot_links(since=since)
         long_entries = self.repo.list_long_entry_fills_chronological(since=since, limit=limit)
         short_entries = self.repo.list_short_entry_fills_chronological(since=since, limit=limit)
         exit_events = self.repo.list_exit_events_chronological(since=since, limit=limit)
@@ -833,18 +832,32 @@ class TradeAnalyticsService:
             return fallback_lookup.get("strategy_name")
         return None
 
+    def run_lot_link_maintenance(
+        self,
+        *,
+        since: Optional[datetime] = None,
+        include_legacy_repairs: bool = True,
+    ) -> dict[str, int]:
+        """分析DBのロット紐付け修復を一括実行する（メンテナンス専用。GET API からは呼ばない）。"""
+        since = since or (datetime.now(timezone.utc) - timedelta(days=30))
+        counts = {
+            "missing_entry_fills": self.repair_missing_entry_fills(since=since),
+            "exit_lot_links": self.repair_exit_lot_links(since=since),
+            "exit_strategy": self.repair_exit_strategy_attribution(since=since),
+        }
+        if include_legacy_repairs:
+            counts["misclassified_covers"] = self.repair_misclassified_cover_fills(since=since)
+            counts["session_close_orphans"] = self.repair_session_close_orphans(since=since)
+        return counts
+
     def build_tuning_summary(
         self,
         *,
         period: Optional[PeriodKey] = None,
         days: int = 30,
     ) -> dict[str, Any]:
-        """銘柄・戦略別の集計と調整提案を返す。"""
+        """銘柄・戦略別の集計と調整提案を返す（読み取り専用）。"""
         since, period_key, period_label = resolve_period_since(period, days=days)
-        self.repair_missing_entry_fills(since=since)
-        self.repair_exit_lot_links(since=since)
-        self.repair_exit_strategy_attribution(since=since)
-
         long_entries = self.repo.list_long_entry_fills_chronological(since=since, limit=500)
         short_entries = self.repo.list_short_entry_fills_chronological(since=since, limit=500)
         # STRATEGY_EXIT_TRIGGERED を含む。ORDER_FILLED の SELL/BUY はショート建玉と混同するため使わない。

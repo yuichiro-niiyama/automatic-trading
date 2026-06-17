@@ -19,10 +19,10 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal, ensure_session_factory
 from app.models.strategy_config import StrategyConfig
 from app.models.watchlist_item import WatchlistItem
-from app.services.broker_service import BrokerService
-from app.services.moomoo_client import MoomooClient
-from app.services.trading_profile import TradingProfile
-from app.services.signal_service import (
+from app.services.broker.service import BrokerService
+from app.clients.moomoo_client import MoomooClient
+from app.domain.trading_profile import TradingProfile
+from app.services.signal.service import (
     _COMMON_FILTER_PARAM_KEYS,
     _STRATEGY_EVALUATORS,
     _apply_common_filters,

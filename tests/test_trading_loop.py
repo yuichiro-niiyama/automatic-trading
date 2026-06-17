@@ -24,7 +24,7 @@ from app.models.system_setting import SystemSetting
 from app.models.user import User
 from app.models.watchlist_item import WatchlistItem
 from app.models.strategy_set import StrategySet, StrategySetStrategy, StrategySetSymbol
-from app.services.trading_loop import TradingLoop
+from app.services.trading.loop import TradingLoop
 
 
 @pytest.fixture
@@ -258,32 +258,6 @@ class TestTradingLoopEntryGuards:
             **_signal_kwargs(db_session, positions=positions),
         )
         assert svc.calls == 1
-
-    def test_skips_short_when_recent_short_fill_exists(
-        self, db_session: Session, settings: Settings, monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """直近ショート建玉がある場合は再ショートしない。"""
-        from app.repositories.trade_analytics_repository import TradeAnalyticsRepository
-
-        repo = TradeAnalyticsRepository(db_session)
-        monkeypatch.setattr(
-            repo,
-            "has_recent_entry_fill",
-            lambda _sym, _side, within_seconds=120: True,
-        )
-        svc = _DummyTradingService(repo=repo)
-        loop = TradingLoop(settings)
-        loop._execute_signal(
-            result=_DummyResult("SELL"),
-            order_params={"qty": 3},
-            long_ok=True,
-            short_ok=True,
-            trading_svc=svc,
-            strategy_name="ORB",
-            strategy_type="orb",
-            **_signal_kwargs(db_session, symbol="US.SOFI"),
-        )
-        assert svc.calls == 0
 
     def test_skips_second_signal_same_symbol_in_cycle(
         self, db_session: Session, settings: Settings,

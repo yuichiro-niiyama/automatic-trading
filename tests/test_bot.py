@@ -23,8 +23,8 @@ from app.schemas.bot import BotModeUpdateRequest, BotSettingsUpdateRequest
 from app.schemas.broker import BrokerAccountResponse, BrokerOrdersResponse, BrokerPositionsResponse
 from app.schemas.order import OrderRequest
 from app.repositories.system_setting_repository import SystemSettingRepository
-from app.services.bot_service import BotService
-from app.services.trading_service import TradingService
+from app.services.config.bot import BotService
+from app.services.trading.service import TradingService
 
 
 @pytest.fixture
@@ -53,7 +53,7 @@ def settings() -> Settings:
 @pytest.fixture(autouse=True)
 def _stub_broker_daily_pl(monkeypatch: pytest.MonkeyPatch) -> None:
     """OpenD 未接続環境で broker 経由の日次損益取得をスタブする。"""
-    from app.services.risk_service import RiskService
+    from app.services.trading.risk import RiskService
 
     monkeypatch.setattr(BotService, "_compute_daily_realized_pl", lambda self: Decimal("0"))
     monkeypatch.setattr(RiskService, "_compute_daily_realized_pl", lambda self: Decimal("0"))
@@ -410,7 +410,7 @@ class TestTradingLoopSchedule:
 
     def test_parse_time(self) -> None:
         """HH:MM のパースが正しい。"""
-        from app.services.trading_loop import TradingLoop
+        from app.services.trading.loop import TradingLoop
         assert TradingLoop._parse_time("00:00") == 0
         assert TradingLoop._parse_time("06:00") == 360
         assert TradingLoop._parse_time("23:30") == 1410
@@ -418,7 +418,7 @@ class TestTradingLoopSchedule:
 
     def test_regular_session_in_session(self) -> None:
         """通常セッション（start < end）の時間帯判定。"""
-        from app.services.trading_loop import TradingLoop
+        from app.services.trading.loop import TradingLoop
         tl = TradingLoop()
         # 09:00-17:00 のセッションで 12:00 はセッション内
         start, end, current = 540, 1020, 720  # 09:00, 17:00, 12:00

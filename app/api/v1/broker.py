@@ -1,14 +1,12 @@
 """証券会社（moomoo/OpenD）接続・設定確認 API。"""
 
-from typing import Optional, Annotated
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
-from app.factories.broker_factory import BrokerFactory
-from app.interfaces.broker_gateway import BrokerGateway
 from app.schemas.broker import (
     BrokerAccountResponse,
     BrokerCapabilitiesResponse,
@@ -18,23 +16,9 @@ from app.schemas.broker import (
     BrokerStatusResponse,
     BrokerTradingInfoResponse,
 )
+from app.services.broker.diagnostics import BrokerDiagnosticsService
 
 router = APIRouter(prefix="/broker")
-
-
-def _broker(settings: Settings, db: Optional[Session] = None) -> BrokerGateway:
-    """BrokerGateway を生成する。
-
-    Args:
-        settings: アプリケーション設定。
-        db: SQLAlchemy セッション。指定時は system_settings を反映する。
-
-    Returns:
-        BrokerGateway 実装。
-    """
-    if db is not None:
-        return BrokerFactory.create_from_db(db, settings)
-    return BrokerFactory.create(settings)
 
 
 @router.get(
@@ -67,10 +51,9 @@ def _broker(settings: Settings, db: Optional[Session] = None) -> BrokerGateway:
 )
 def broker_status(settings: Settings = Depends(get_settings)) -> BrokerStatusResponse:
     """OpenD のポートが到達可能かを確認する。"""
-    result = _broker(settings).check_opend_status()
+    result = BrokerDiagnosticsService(settings).check_opend_status()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
-
     return result
 
 
@@ -109,10 +92,9 @@ def broker_status(settings: Settings = Depends(get_settings)) -> BrokerStatusRes
 )
 def broker_connection(settings: Settings = Depends(get_settings)) -> BrokerConnectionResponse:
     """SDK レベルで OpenD と moomoo 側の接続状態を確認する。"""
-    result = _broker(settings).check_sdk_connection()
+    result = BrokerDiagnosticsService(settings).check_sdk_connection()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
-
     return result
 
 
@@ -146,10 +128,9 @@ def broker_connection(settings: Settings = Depends(get_settings)) -> BrokerConne
 )
 def broker_account(settings: Settings = Depends(get_settings), db: Session = Depends(get_db)) -> BrokerAccountResponse:
     """口座一覧、取引権限、資金情報を取得する。"""
-    result = _broker(settings, db).get_account_information()
+    result = BrokerDiagnosticsService(settings, db).get_account_information()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
-
     return result
 
 
@@ -185,10 +166,9 @@ def broker_account(settings: Settings = Depends(get_settings), db: Session = Dep
 )
 def broker_permissions(settings: Settings = Depends(get_settings), db: Session = Depends(get_db)) -> BrokerPermissionsResponse:
     """口座権限の要約情報を取得する。"""
-    result = _broker(settings, db).get_permissions()
+    result = BrokerDiagnosticsService(settings, db).get_permissions()
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
-
     return result
 
 
@@ -230,10 +210,9 @@ def broker_capabilities(
     db: Session = Depends(get_db),
 ) -> BrokerCapabilitiesResponse:
     """運用前に必要な権限・市場・注文種別の整合性を一括確認する。"""
-    result = _broker(settings, db).get_capabilities(symbol=symbol, price=price)
+    result = BrokerDiagnosticsService(settings, db).get_capabilities(symbol=symbol, price=price)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
-
     return result
 
 
@@ -257,10 +236,11 @@ def broker_trading_info(
     db: Session = Depends(get_db),
 ) -> BrokerTradingInfoResponse:
     """注文前の取引可能数量を確認する。"""
-    result = _broker(settings, db).get_trading_info(symbol=symbol, order_type=order_type, price=price)
+    result = BrokerDiagnosticsService(settings, db).get_trading_info(
+        symbol=symbol, order_type=order_type, price=price,
+    )
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
-
     return result
 
 
@@ -281,4 +261,6 @@ def broker_order_types(
     db: Session = Depends(get_db),
 ) -> BrokerOrderTypesResponse:
     """注文種別ごとの利用可否を確認する。"""
-    return _broker(settings, db).check_order_types(symbol=symbol, price=price, order_types=order_types)
+    return BrokerDiagnosticsService(settings, db).check_order_types(
+        symbol=symbol, price=price, order_types=order_types,
+    )

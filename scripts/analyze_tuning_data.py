@@ -17,7 +17,7 @@ sys.path.insert(0, os.getcwd())
 from app.core.database import SessionLocal, ensure_session_factory
 from app.models import audit_log, bot_setting, paper_position, strategy_config  # noqa: F401
 from app.models import strategy_set, system_setting, trade_analytics_event, user, watchlist_item  # noqa: F401
-from app.services.trade_analytics_service import TradeAnalyticsService
+from app.services.analytics.service import TradeAnalyticsService, resolve_period_since
 
 RECOMMENDATION_JA = {
     "keep_watch": "様子見（データ不足）",
@@ -35,7 +35,10 @@ def print_summary(days: int) -> None:
     try:
         svc = TradeAnalyticsService(db)
         period = "7d" if days <= 7 else "30d"
-        svc.repair_missing_entry_fills()
+        repaired = svc.run_lot_link_maintenance()
+        if any(repaired.values()):
+            db.commit()
+            print(f"（メンテ: {repaired}）")
         summary = svc.build_tuning_summary(period=period, days=days)
         print(f"=== 取引分析（{summary['period_label']} / since {summary['since']}）===")
         totals = summary.get("totals", {})
@@ -81,10 +84,31 @@ def print_summary(days: int) -> None:
         db.close()
 
 
+def run_repair(days: int) -> None:
+    """ロット紐付け修復のみ実行する（集計表示はしない）。"""
+    ensure_session_factory()
+    db = SessionLocal()
+    try:
+        since, _, _ = resolve_period_since("30d", days=days)
+        counts = TradeAnalyticsService(db).run_lot_link_maintenance(since=since)
+        db.commit()
+        print(counts)
+    finally:
+        db.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="取引分析データからチューニング案を表示")
     parser.add_argument("--days", type=int, default=30, help="集計日数（デフォルト30）")
+    parser.add_argument(
+        "--repair-only",
+        action="store_true",
+        help="ロット紐付け修復のみ実行し、集計は表示しない",
+    )
     args = parser.parse_args()
+    if args.repair_only:
+        run_repair(args.days)
+        return
     print_summary(args.days)
 
 

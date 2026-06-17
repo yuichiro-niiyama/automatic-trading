@@ -99,13 +99,6 @@ class TradeAnalyticsRepository(BaseRepository):
                 TradeAnalyticsEvent.details["is_entry"].is_(None),
                 TradeAnalyticsEvent.details["is_entry"].as_boolean().is_(True),
             ),
-            or_(
-                TradeAnalyticsEvent.details.is_(None),
-                TradeAnalyticsEvent.details["position_intent"].is_(None),
-                TradeAnalyticsEvent.details["position_intent"].astext.in_(
-                    ["open_long", "open_short"],
-                ),
-            ),
         )
 
     @staticmethod

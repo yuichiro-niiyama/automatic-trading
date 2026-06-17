@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.models.trade_analytics_event import TradeAnalyticsEvent
-from app.services.trade_analytics_service import TradeAnalyticsService
+from app.services.analytics.service import TradeAnalyticsService
 
 
 @pytest.fixture

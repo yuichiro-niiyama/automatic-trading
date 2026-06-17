@@ -5,8 +5,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
-from app.factories.broker_factory import BrokerFactory
 from app.schemas.market import MarketCandlesResponse, MarketSnapshotResponse
+from app.services.market.service import MarketDataService
 
 router = APIRouter(prefix="/market")
 
@@ -49,7 +49,7 @@ def market_snapshots(
     settings: Settings = Depends(get_settings),
 ) -> MarketSnapshotResponse:
     """指定銘柄のスナップショットを取得する。"""
-    result = BrokerFactory.create_from_db(db, settings).get_market_snapshot(symbols)
+    result = MarketDataService(db, settings).get_snapshots(symbols)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
     return result
@@ -97,9 +97,7 @@ def market_candles(
     settings: Settings = Depends(get_settings),
 ) -> MarketCandlesResponse:
     """指定銘柄のローソク足を取得する。"""
-    result = BrokerFactory.create_from_db(db, settings).get_market_candles(
-        symbol=symbol, ktype=ktype, count=count,
-    )
+    result = MarketDataService(db, settings).get_candles(symbol=symbol, ktype=ktype, count=count)
     if result.status != "ok":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=result.model_dump())
     return result

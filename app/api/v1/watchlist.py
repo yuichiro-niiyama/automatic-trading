@@ -5,9 +5,8 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.models.watchlist_item import WatchlistItem
-from app.repositories.watchlist_repository import WatchlistRepository
 from app.schemas.watchlist import WatchlistItemCreate, WatchlistItemResponse
-from app.services.cache_service import setting_cache
+from app.services.config.watchlist import WatchlistDuplicateSymbolError, WatchlistService
 
 router = APIRouter(prefix="/watchlist")
 
@@ -18,7 +17,8 @@ router = APIRouter(prefix="/watchlist")
     summary="監視銘柄一覧を取得",
 )
 def list_watchlist(db: Session = Depends(get_db)) -> list[WatchlistItem]:
-    return WatchlistRepository(db).get_all()
+    """監視銘柄一覧を取得する。"""
+    return WatchlistService(db).list_all()
 
 
 @router.post(
@@ -28,13 +28,11 @@ def list_watchlist(db: Session = Depends(get_db)) -> list[WatchlistItem]:
     summary="監視銘柄を追加",
 )
 def create_watchlist_item(body: WatchlistItemCreate, db: Session = Depends(get_db)) -> WatchlistItem:
-    repo = WatchlistRepository(db)
-    if repo.get_by_symbol(body.symbol):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Symbol already exists: {body.symbol}")
-    item = WatchlistItem(symbol=body.symbol, name=body.name, market=body.market)
-    item = repo.create(item)
-    setting_cache.invalidate("watchlist_all")
-    return item
+    """監視銘柄を新規登録する。"""
+    try:
+        return WatchlistService(db).create(body)
+    except WatchlistDuplicateSymbolError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
 
 @router.delete(
@@ -43,9 +41,6 @@ def create_watchlist_item(body: WatchlistItemCreate, db: Session = Depends(get_d
     summary="監視銘柄を削除",
 )
 def delete_watchlist_item(item_id: uuid.UUID, db: Session = Depends(get_db)) -> None:
-    repo = WatchlistRepository(db)
-    item = repo.get_by_id(item_id)
-    if item is None:
+    """監視銘柄を削除する。"""
+    if not WatchlistService(db).delete(item_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-    repo.delete(item)
-    setting_cache.invalidate("watchlist_all")
