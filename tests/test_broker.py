@@ -36,7 +36,7 @@ def test_broker_service_returns_ok_when_opend_is_reachable(monkeypatch) -> None:
         assert timeout == 3
         return DummyConnection()
 
-    monkeypatch.setattr("app.services.broker.service.socket.create_connection", fake_create_connection)
+    monkeypatch.setattr("app.services.broker.connection.socket.create_connection", fake_create_connection)
 
     settings = Settings(
         _env_file=None,
@@ -57,7 +57,7 @@ def test_broker_service_returns_error_when_opend_is_not_reachable(monkeypatch) -
         assert timeout == 3
         raise OSError("connection refused")
 
-    monkeypatch.setattr("app.services.broker.service.socket.create_connection", fake_create_connection)
+    monkeypatch.setattr("app.services.broker.connection.socket.create_connection", fake_create_connection)
 
     settings = Settings(_env_file=None, MOOMOO_OPEND_HOST="127.0.0.1", MOOMOO_OPEND_PORT=11111)
     result = _make_broker(settings).check_opend_status()
