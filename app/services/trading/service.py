@@ -3,7 +3,6 @@
 from typing import Optional, Any
 
 import logging
-import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -20,7 +19,6 @@ from app.repositories.system_setting_repository import SystemSettingRepository
 from app.schemas.broker import BrokerExecutionsResponse
 from app.schemas.order import CancelOrderResponse, OrderRequest, OrderResponse
 from app.schemas.position import (
-    PaperPositionResponse,
     PaperPositionSummaryResponse,
     PositionAutoTradeToggleResponse,
     PositionSyncItem,
@@ -38,8 +36,10 @@ from app.services.broker.order_helpers import (
     sync_order_with_retry,
 )
 from app.infrastructure.notification import NotificationEvent, NotificationService
+from app.services.trading.fill_recording import TradingFillRecorder
 from app.services.trading.order_sizing import parameters_from_order_request, resolve_order_qty_with_meta
 from app.services.trading.order_validation import OrderValidationService
+from app.services.trading.position_view import TradingPositionView
 from app.services.trading.risk import EmergencyStopResult, RiskCheckResult, RiskService
 
 logger = logging.getLogger(__name__)
@@ -87,6 +87,8 @@ class TradingService:
         self.analytics = TradeAnalyticsService(db)
         self.notification = NotificationService()
         self.runtime_snapshot = runtime_snapshot
+        self._fill_recorder = TradingFillRecorder(self)
+        self._position_view = TradingPositionView(self)
 
     def place_order(self, request: OrderRequest) -> OrderResponse:
         """注文を受け付け、バリデーション → リスクチェック → moomoo 発注を実行する。"""
@@ -552,69 +554,16 @@ class TradingService:
         return broker_row_to_response(rows[0])
 
     def repair_pending_close_fills(self, *, since: Optional[datetime] = None, limit: int = 100) -> int:
-        """決済注文（終場・損切・利確）の未記録約定をブローカー照会で補完する。"""
-        since = since or (datetime.now(timezone.utc) - timedelta(days=7))
-        repaired = 0
-        rows = self.analytics.repo.list_events(
-            event_type="ORDER_CREATED",
-            since=since,
-            limit=limit,
-        )
-        for row in rows:
-            details = row.details or {}
-            if not details.get("close_reason"):
-                continue
-            if not row.broker_order_id:
-                continue
-            fill_key = TradeAnalyticsService.order_idempotency_key(
-                "ORDER_FILLED", row.broker_order_id,
-            )
-            if self.analytics.repo.exists_by_idempotency_key(fill_key):
-                continue
-            synced = self._fetch_order_response(row.broker_order_id)
-            if not synced or synced.status not in ("FILLED", "PARTIAL"):
-                continue
-            fill_price = float(synced.filled_price) if synced.filled_price else (
-                float(row.price) if row.price is not None else None
-            )
-            order_at = row.created_at
-            if order_at.tzinfo is None:
-                order_at = order_at.replace(tzinfo=timezone.utc)
-            self.analytics.record(
-                "ORDER_FILLED",
-                symbol=row.symbol,
-                strategy_name=row.strategy_name,
-                strategy_type=row.strategy_type,
-                side=row.side,
-                qty=synced.filled_qty or row.qty,
-                price=fill_price,
-                trading_mode=row.trading_mode,
-                broker_order_id=row.broker_order_id,
-                idempotency_key=fill_key,
-                details={**details, "status": synced.status},
-                created_at=order_at + timedelta(milliseconds=1),
-            )
-            repaired += 1
-        return repaired
+        """決済注文の未記録約定補完（TradingFillRecorder へ委譲）。"""
+        if not hasattr(self, "_fill_recorder"):
+            self._fill_recorder = TradingFillRecorder(self)
+        return self._fill_recorder.repair_pending_close_fills(since=since, limit=limit)
 
     def _resolve_position_intent(self, request: OrderRequest, current_qty: float) -> str:
-        """注文の建玉意図を解決する（明示指定 > DB未決済ロット > ブローカー建玉）。"""
-        if request.position_intent:
-            return request.position_intent
-        guard = SymbolExposureGuard(self.analytics, self.broker)
-        try:
-            return guard.classify_intent_for_symbol(
-                request.symbol,
-                request.side,
-                broker_qty=current_qty,
-            ).value
-        except Exception:
-            logger.debug(
-                "Intent resolution fell back to broker qty for %s",
-                request.symbol,
-                exc_info=True,
-            )
-            return guard.classify_intent(request.side, current_qty).value
+        """注文の建玉意図を解決する（TradingFillRecorder へ委譲）。"""
+        if not hasattr(self, "_fill_recorder"):
+            self._fill_recorder = TradingFillRecorder(self)
+        return self._fill_recorder.resolve_position_intent(request, current_qty)
 
     def _record_synced_fill(
         self,
@@ -627,215 +576,42 @@ class TradingService:
         current_price: float,
         broker_order_id: str,
     ) -> None:
-        """約定同期後の分析ログを建玉意図に沿って記録する。"""
-        fill_price = float(synced.filled_price) if synced.filled_price else current_price
-        fill_qty = float(synced.filled_qty or resolved_qty)
-        fill_recorded_at = datetime.now(timezone.utc)
-
-        if position_intent == "open_long" and request.strategy_name:
-            entry_attribution.record_entry(
-                request.symbol, request.strategy_name, request.strategy_type,
-            )
-        elif position_intent == "open_short" and request.strategy_name:
-            entry_attribution.record_entry(
-                request.symbol, request.strategy_name, request.strategy_type,
-            )
-
-        if position_intent in ("close_long", "cover_short") and request.strategy_name:
-            close_direction = "long" if position_intent == "close_long" else "short"
-            entry = entry_attribution.get_entry(request.symbol) or (
-                self.analytics.lookup_entry_strategy(request.symbol)
-            )
-            entry_name = entry.get("strategy_name") if entry else request.strategy_name
-            entry_type = entry.get("strategy_type") if entry else request.strategy_type
-            closed_lots = self.analytics.plan_closed_lots_for_symbol(
-                symbol=request.symbol,
-                direction=close_direction,
-                close_qty=fill_qty,
-            )
-            exit_details: dict[str, Any] = {
-                "entry_strategy_name": entry_name,
-                "exit_channel": "strategy_signal",
-                "broker_order_id": broker_order_id,
-                "position_intent": position_intent,
-            }
-            if position_intent == "cover_short":
-                exit_details["position_side"] = "short"
-            if closed_lots:
-                exit_details["closed_lots"] = closed_lots
-            exit_message = (
-                "Strategy signal BUY (cover short)"
-                if position_intent == "cover_short"
-                else "Strategy signal SELL (close long)"
-            )
-            self.analytics.record(
-                "STRATEGY_EXIT_TRIGGERED",
-                symbol=request.symbol,
-                strategy_name=entry_name,
-                strategy_type=entry_type,
-                side=request.side,
-                qty=synced.filled_qty or resolved_qty,
-                price=fill_price,
-                trading_mode=self.trading_mode,
-                broker_order_id=broker_order_id,
-                message=exit_message,
-                idempotency_key=TradeAnalyticsService.order_idempotency_key(
-                    "STRATEGY_EXIT_TRIGGERED", broker_order_id,
-                ),
-                details=exit_details,
-            )
-            entry_attribution.clear_entry(request.symbol)
-
-        is_entry_fill = position_intent in ("open_long", "open_short")
-        fill_details: dict[str, Any] = {
-            **order_details,
-            "status": synced.status,
-            "position_intent": position_intent,
-            "is_entry": is_entry_fill,
-        }
-        if is_entry_fill:
-            fill_details["position_lot_id"] = broker_order_id
-            fill_details["position_direction"] = (
-                "long" if position_intent == "open_long" else "short"
-            )
-        self.analytics.record(
-            "ORDER_FILLED",
-            symbol=request.symbol,
-            strategy_name=request.strategy_name,
-            strategy_type=request.strategy_type,
-            signal=request.signal,
-            side=request.side,
-            qty=synced.filled_qty or resolved_qty,
-            price=fill_price,
-            trading_mode=self.trading_mode,
+        """約定同期後の分析ログ記録（TradingFillRecorder へ委譲）。"""
+        if not hasattr(self, "_fill_recorder"):
+            self._fill_recorder = TradingFillRecorder(self)
+        self._fill_recorder.record_synced_fill(
+            request=request,
+            order_details=order_details,
+            position_intent=position_intent,
+            synced=synced,
+            resolved_qty=resolved_qty,
+            current_price=current_price,
             broker_order_id=broker_order_id,
-            idempotency_key=TradeAnalyticsService.order_idempotency_key("ORDER_FILLED", broker_order_id),
-            details=fill_details,
-            created_at=fill_recorded_at,
         )
 
     def _fetch_position_qty(self, symbol: str) -> float:
-        resp = self.broker.get_positions()
-        if resp.status != "ok":
-            return 0.0
-        for bp in resp.positions:
-            if str(bp.get("code", "")) == symbol:
-                return float(bp.get("qty", 0) or 0)
-        return 0.0
-
-    @staticmethod
-    def _safe_decimal(value: object) -> Optional[Decimal]:
-        if value is None:
-            return None
-        try:
-            d = Decimal(str(value))
-            if not d.is_finite():
-                return None
-            return d
-        except Exception:
-            return None
+        """銘柄のブローカー建玉数量（TradingPositionView へ委譲）。"""
+        if not hasattr(self, "_position_view"):
+            self._position_view = TradingPositionView(self)
+        return self._position_view.fetch_position_qty(symbol)
 
     def _get_broker_positions(self) -> PaperPositionSummaryResponse:
-        broker_resp = self.broker.get_positions()
-        if broker_resp.status != "ok":
-            return PaperPositionSummaryResponse(
-                positions=[],
-                total_market_value=Decimal("0"),
-                available_cash=Decimal("0"),
-                message=f"Broker position fetch failed: {broker_resp.message}",
-            )
-
-        auto_trade_disabled_symbols = self.position_repo.get_auto_trade_disabled_symbols()
-        pos_responses: list[PaperPositionResponse] = []
-        total_market_value = Decimal("0")
-
-        for bp in broker_resp.positions:
-            symbol = str(bp.get("code", ""))
-            qty = float(bp.get("qty", 0) or 0)
-            if qty == 0 or not symbol:
-                continue
-            qty_dec = Decimal(str(qty))
-            cost = Decimal(str(bp.get("cost_price", 0) or 0))
-            nominal_price = self._safe_decimal(bp.get("nominal_price", 0) or 0)
-            market_val_raw = self._safe_decimal(bp.get("market_val", 0) or 0)
-            current_price = nominal_price
-            market_value = market_val_raw
-
-            if current_price is not None and current_price > 0:
-                if market_value is None or market_value == 0:
-                    market_value = current_price * abs(qty_dec)
-                unrealized_pl = (current_price - cost) * qty_dec
-                pl_ratio = unrealized_pl / (cost * abs(qty_dec)) if cost > 0 and qty != 0 else Decimal("0")
-                total_market_value += market_value or Decimal("0")
-            else:
-                market_value = None
-                unrealized_pl = None
-                pl_ratio = None
-
-            today_pl = self._safe_decimal(bp.get("today_pl_val", 0) or 0)
-            pos_responses.append(PaperPositionResponse(
-                id=uuid.uuid5(uuid.NAMESPACE_OID, symbol),
-                symbol=symbol,
-                qty=qty,
-                avg_cost_price=cost,
-                current_price=current_price,
-                market_value=market_value,
-                unrealized_pl=unrealized_pl if current_price else None,
-                pl_ratio=pl_ratio if current_price else None,
-                today_pl_val=today_pl if today_pl and today_pl != 0 else None,
-                auto_trade_enabled=(symbol not in auto_trade_disabled_symbols),
-                updated_at=datetime.now(timezone.utc),
-            ))
-
-        available_cash = Decimal("0")
-        total_assets = None
-        account_market_val = None
-        account_unrealized_pl = None
-        summary_message = "ok"
-        account = self.broker.get_account_information()
-        if account.status == "ok" and account.funds:
-            funds = account.funds[0]
-            available_cash = self._safe_decimal(funds.get("available_cash") or funds.get("cash", 0) or 0) or Decimal("0")
-            total_assets = self._safe_decimal(funds.get("total_assets"))
-            account_market_val = self._safe_decimal(funds.get("market_val"))
-            account_unrealized_pl = self._safe_decimal(funds.get("unrealized_pl"))
-        elif account.status != "ok":
-            summary_message = account.message or "Broker account fetch failed."
-        elif not account.funds:
-            summary_message = "Broker account funds are empty."
-
-        pos_responses.sort(key=lambda p: p.symbol)
-        return PaperPositionSummaryResponse(
-            positions=pos_responses,
-            total_market_value=total_market_value,
-            available_cash=available_cash,
-            total_assets=total_assets,
-            account_market_val=account_market_val,
-            account_unrealized_pl=account_unrealized_pl,
-            message=summary_message,
-        )
+        """ブローカー建玉一覧（TradingPositionView へ委譲）。"""
+        if not hasattr(self, "_position_view"):
+            self._position_view = TradingPositionView(self)
+        return self._position_view.get_broker_positions()
 
     def _fetch_prices(self, symbol: str) -> tuple[float, Optional[float], Optional[float]]:
-        if self.runtime_snapshot and self.runtime_snapshot.price_by_symbol:
-            snapshot_price = self.runtime_snapshot.price_by_symbol.get(symbol, 0.0)
-            if snapshot_price > 0:
-                return snapshot_price, None, None
-        prices = self.broker.get_current_prices([symbol])
-        return prices.get(symbol, 0.0), None, None
+        """銘柄の現在価格（TradingPositionView へ委譲）。"""
+        if not hasattr(self, "_position_view"):
+            self._position_view = TradingPositionView(self)
+        return self._position_view.fetch_prices(symbol)
 
     def _fetch_available_cash_usd(self) -> float:
-        """米国株注文の資金チェック用。口座残高は USD 建てで取得する。"""
-        if self.runtime_snapshot and self.runtime_snapshot.available_cash is not None:
-            return self.runtime_snapshot.available_cash
-        account = self.broker.get_account_information(currency="USD")
-        if account.status == "ok" and account.funds:
-            funds = account.funds[0]
-            raw = funds.get("available_cash") or funds.get("cash", 0) or 0
-            try:
-                return float(raw)
-            except (ValueError, TypeError):
-                return 0.0
-        return 0.0
+        """USD 口座残高（TradingPositionView へ委譲）。"""
+        if not hasattr(self, "_position_view"):
+            self._position_view = TradingPositionView(self)
+        return self._position_view.fetch_available_cash_usd()
 
     def _resolve_sizing(
         self,
