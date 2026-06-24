@@ -1,0 +1,42 @@
+---
+description: 取引ループの設定キャッシュ。ORM禁止・スナップショット必須・invalidate一本化。
+globs: app/services/trading/loop*.py,app/services/trading/cycle_settings.py,app/infrastructure/cache.py,app/services/config/*.py
+alwaysApply: false
+---
+
+# 取引ループ設定キャッシュ
+
+## なぜキャッシュするか
+
+- サイクル 10 秒 × 設定 SELECT 複数本 → TTL 10 秒のスナップショットキャッシュで DB 負荷を約 90% 削減
+- **キャッシュ全削除はしない**（パフォーマンス劣化）
+
+## 必須ルール
+
+1. **SQLAlchemy ORM を `setting_cache` に put しない**（`DetachedInstanceError` でループ全停止）
+2. **必ず `app/services/trading/cycle_settings.py` 経由** — `snapshot_*` → `SimpleNamespace` / `dict` のみキャッシュ
+3. **設定変更後は `invalidate_cycle_settings()` のみ** — キー文字列のバラバラ invalidate 禁止
+4. **キャッシュキー定数は `cycle_settings.py` にのみ定義**
+
+## 実装パターン
+
+```python
+# ✅ GOOD
+from app.services.trading.cycle_settings import (
+    get_bot_setting_snap,
+    invalidate_cycle_settings,
+)
+bot = get_bot_setting_snap(db)
+invalidate_cycle_settings()
+
+# ❌ BAD
+db.expunge(orm_row)
+setting_cache.put("bot_setting", orm_row)
+setting_cache.invalidate("watchlist_all")  # 散在 invalidate
+```
+
+## 変更時チェック
+
+- [ ] 新しい設定読み込み → `cycle_settings.py` にスナップショット関数追加
+- [ ] テスト追加（キャッシュヒットで DB 未呼び出し）
+- [ ] `pytest` 実行結果を報告

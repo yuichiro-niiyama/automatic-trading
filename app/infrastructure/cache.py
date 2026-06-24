@@ -1,7 +1,16 @@
 """取引ループ向け設定キャッシュ。
 
-毎サイクルDBから取得していた BotSetting, RiskState, Watchlist, StrategyConfig を
-インメモリキャッシュし、設定更新APIで明示的に破棄することでDB負荷を低減する。
+毎サイクル DB から取得していた BotSetting / SystemSetting / 戦略セット等を
+インメモリキャッシュし、設定更新 API で明示的に破棄することで DB 負荷を低減する。
+
+## 使い方のルール（必須）
+
+1. **ORM オブジェクトを put しない** — セッションをまたぐと DetachedInstanceError になる。
+   必ず ``app.services.trading.cycle_settings`` のスナップショット関数を経由する。
+2. **設定変更時は invalidate** — ``cycle_settings.CYCLE_SETTING_CACHE_KEYS`` 参照。
+3. **TTL 既定 10 秒** — サイクル 10 秒と同程度。鮮度と DB 負荷のバランス。
+
+ローソク足・株価は ``market_data_cache`` を使用（別用途）。
 """
 
 import logging

@@ -18,7 +18,7 @@ from app.schemas.strategy_set import (
     StrategySetSymbolCreate,
     StrategySetUpdate,
 )
-from app.infrastructure.cache import setting_cache
+from app.services.trading.cycle_settings import invalidate_cycle_settings
 
 
 class StrategySetNotFoundError(Exception):
@@ -44,7 +44,7 @@ class StrategySetService:
 
         セットの作成・更新・有効化・紐づけ変更のたびに呼ぶ。
         """
-        setting_cache.invalidate("active_strategy_set")
+        invalidate_cycle_settings()
 
     @staticmethod
     def _set_summary(s: StrategySet, *, strategy_count: int = 0, symbol_count: int = 0) -> dict:

@@ -1,0 +1,30 @@
+---
+description: 実装完了までの必須フロー。ユーザーに言われる前に毎回実行する。
+alwaysApply: true
+---
+
+# 必須完了フロー（言われる前にやる）
+
+実装・修正・取引ロジック・DB調整の依頼では、**最初の応答から**以下を守る。口頭の約束だけで終わらせない。
+
+## 開始時（team-manager）
+
+1. タスクボードを出す（`team-agents.mdc` 参照）
+2. SE 着手前に Skill を読んで従う: `coding-standard`, `safe-implement`, `cost-plan`
+
+## 完了時（言われなくても必須）
+
+1. **team-tester**: `minimal-verify` でテスト実行（結果を数字で報告）
+2. **targeted-review**: 差分を Critical → High → Medium でレビュー（Findings / Open Questions / Suggested Tests）
+3. **ship-note**: Changes / Why / Verification / Caveats を出す
+
+## 禁止
+
+- 「次回やります」「この場限り」でスキップしない
+- レビュー・テスト・ship-note をユーザー催促後だけ実行しない
+- ルール違反を指摘されたあとだけ Docstring・テストを足すような後追い対応だけで終わらない
+
+## 参照
+
+- 手順の正: `AGENTS.md`
+- コーディング規約: `.claude/skills/coding-standard/SKILL.md`

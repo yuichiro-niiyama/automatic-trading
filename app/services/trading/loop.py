@@ -1,38 +1,15 @@
 """シグナル評価・注文・リスク管理を継続実行するバックグラウンド取引ループ。"""
 
-from typing import Optional
-
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
-from types import SimpleNamespace
+from typing import Optional
 
 from app.core.config import Settings, get_settings
 from app.core.database import SessionLocal
-from app.repositories.bot_setting_repository import BotSettingRepository
-from app.repositories.system_setting_repository import SystemSettingRepository
-from app.repositories.paper_position_repository import PaperPositionRepository
-from app.repositories.strategy_config_repository import StrategyConfigRepository
-from app.repositories.strategy_set_repository import (
-    StrategySetRepository,
-    StrategySetStrategyRepository,
-    StrategySetSymbolRepository,
-)
-from app.repositories.watchlist_repository import WatchlistRepository
 from app.core.trading_constants import AUTO_SCHEDULE_INTERVAL_SEC, DEFAULT_CYCLE_INTERVAL_SEC, USMarketSession
-from app.factories.broker_factory import BrokerFactory
-from app.services.broker.order_helpers import filter_open_orders
-from app.infrastructure.cache import setting_cache
-from app.services.trading.risk import RiskService, RuntimeRiskSnapshot
-from app.services.signal.service import SignalService
-from app.domain.trading_mode_policy import TradingModePolicy
-from app.services.trading import entry_attribution
-from app.services.trading.order_sizing import resolve_order_qty
-from app.services.trading.symbol_exposure_guard import SymbolExposureGuard
-from app.services.analytics.service import TradeAnalyticsService
+from app.services.trading.cycle_settings import get_bot_setting_snap
 from app.services.trading.service import TradingService
-from app.schemas.order import OrderRequest
 
 logger = logging.getLogger(__name__)
 
@@ -159,13 +136,7 @@ class TradingLoop:
             try:
                 db = SessionLocal()
                 try:
-                    setting = setting_cache.get("bot_setting")
-                    if setting is None:
-                        setting = BotSettingRepository(db).get_latest()
-                        # キャッシュ越しに別セッションへ持ち越すため、現セッションから切り離す。
-                        # 後続の commit による属性 expire と close 後の DetachedInstanceError を防ぐ。
-                        db.expunge(setting)
-                        setting_cache.put("bot_setting", setting)
+                    setting = get_bot_setting_snap(db)
                     if setting.auto_start_enabled and setting.auto_start_time and setting.auto_end_time:
                         now_jst = datetime.now(JST)
                         current_minutes = now_jst.hour * 60 + now_jst.minute

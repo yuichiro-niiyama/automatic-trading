@@ -41,6 +41,7 @@ from app.repositories.strategy_set_repository import (
 )
 from app.repositories.watchlist_repository import WatchlistRepository
 from app.infrastructure.cache import setting_cache
+from app.services.trading.cycle_settings import invalidate_cycle_settings
 
 LEGACY_SET_NAME = "5万円デイトレ"
 LEGACY_VWAP_CONFIG_ID = "01d69af0-2b42-437c-9f57-ef144769c6c1"
@@ -97,18 +98,23 @@ V2_STRATEGIES: list[dict[str, Any]] = [
 V2_SYMBOLS = ("US.PLTR", "US.AMD", "US.AAPL", "US.NVDA")
 
 SMALL_CAP_SET_NAME = "5万円デイトレ v2 小型株"
+# base_capital $600 × max_capital_per_symbol_pct 30% = $180（1銘柄あたり上限ギリギリ）
+SMALL_CAP_ORDER_NOTIONAL_USD = 180.0
 SMALL_CAP_SET_DESCRIPTION = (
     "2026-06 小型株向け。SOFI/NIO/RIOT/LCID（株価$5〜$20帯）。"
-    "order_notional_usd=50 + whole_shares_only=true でペーパーでも1株以上。"
-    "基準元本 $320 ≒ 5万円@160円。"
+    f"order_notional_usd={int(SMALL_CAP_ORDER_NOTIONAL_USD)} + whole_shares_only=true。"
+    "基準元本 $600・1銘柄上限30%に合わせた最大注文額。"
 )
+SMALL_CAP_ORDER_SIZING = {
+    "order_notional_usd": SMALL_CAP_ORDER_NOTIONAL_USD,
+    "whole_shares_only": True,
+}
 SMALL_CAP_STRATEGIES: list[dict[str, Any]] = [
     {
         "name": "VWAPリバージョン (5分足) - 5万円 v2 小型株",
         "strategy_type": "vwap_reversion",
         "parameters": {
-            **V2_ORDER_SIZING,
-            "whole_shares_only": True,
+            **SMALL_CAP_ORDER_SIZING,
             "ktype": "K_5M",
             "deviation_sigma": 1.8,
             "trend_window": 0,
@@ -120,8 +126,7 @@ SMALL_CAP_STRATEGIES: list[dict[str, Any]] = [
         "name": "ORBブレイクアウト (5分足) - 5万円 v2 小型株",
         "strategy_type": "orb_breakout",
         "parameters": {
-            **V2_ORDER_SIZING,
-            "whole_shares_only": True,
+            **SMALL_CAP_ORDER_SIZING,
             "ktype": "K_5M",
             "opening_minutes": 30,
             "trend_window": 50,
@@ -390,10 +395,8 @@ def apply(*, dry_run: bool = False) -> None:
             return
 
         db.commit()
-        setting_cache.invalidate("active_strategy_set")
-        setting_cache.invalidate("strategies_all")
+        invalidate_cycle_settings()
         setting_cache.invalidate("strategies_enabled")
-        setting_cache.invalidate("watchlist_all")
         small_names = ", ".join(s["name"] for s in SMALL_CAP_STRATEGIES)
         print(f"\n適用完了（{datetime.now(timezone.utc).date()}）。")
         print(f"有効セット: {SMALL_CAP_SET_NAME}")

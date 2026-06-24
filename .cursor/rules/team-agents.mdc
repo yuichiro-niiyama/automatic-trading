@@ -11,6 +11,12 @@ alwaysApply: true
 
 team-manager → us-day-trader（取引時）→ Owner 承認 → system-engineer → team-tester → Skill `targeted-review` → `ship-note`
 
+**完了の定義**: ship-note と targeted-review をユーザー催促なしで毎回出す。`.cursor/rules/mandatory-completion.mdc` 参照。
+
+## 取引ループ設定キャッシュ
+
+ORM をキャッシュしない。`cycle_settings.py` + `invalidate_cycle_settings()`。詳細は `.cursor/rules/trading-loop-settings-cache.mdc`。
+
 ## サブエージェント（`.cursor/agents/*.md`）
 
 | 名前            | いつ                           | モデル       |

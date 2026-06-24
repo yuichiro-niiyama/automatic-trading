@@ -9,20 +9,17 @@ from typing import TYPE_CHECKING, Optional
 
 from app.core.trading_constants import USMarketSession
 from app.factories.broker_factory import BrokerFactory
-from app.infrastructure.cache import setting_cache
-from app.repositories.bot_setting_repository import BotSettingRepository
 from app.repositories.paper_position_repository import PaperPositionRepository
-from app.repositories.strategy_config_repository import StrategyConfigRepository
-from app.repositories.strategy_set_repository import StrategySetRepository
-from app.repositories.watchlist_repository import WatchlistRepository
-from app.repositories.system_setting_repository import SystemSettingRepository
+from app.services.trading.cycle_settings import (
+    get_bot_setting_snap,
+    get_system_setting_snap,
+    get_watchlist_and_strategies_snaps,
+)
 from app.services.analytics.service import TradeAnalyticsService
 from app.services.broker.order_helpers import filter_open_orders
 from app.services.signal.service import SignalService
 from app.domain.trading_mode_policy import TradingModePolicy
 from app.services.trading.loop_helpers import (
-    build_strategies_from_set,
-    build_watchlist_from_set,
     pick_one_signal_per_symbol,
     snapshot_positions,
 )
@@ -62,57 +59,19 @@ class TradingCycleRunner:
         except Exception:
             logger.exception("repair_pending_close_fills failed")
 
-        # キャッシュ越しに別セッションへ持ち越すため、ORM オブジェクトはロード直後に
-        # 現セッションから切り離す（expunge）。これにより、後続の commit による属性 expire と
-        # close 後の DetachedInstanceError を防ぐ。
-        bot_setting = setting_cache.get("bot_setting")
-        if bot_setting is None:
-            bot_setting = BotSettingRepository(db).get_latest()
-            db.expunge(bot_setting)
-            setting_cache.put("bot_setting", bot_setting)
-
-        system_setting = setting_cache.get("system_setting")
-        if system_setting is None:
-            system_setting = SystemSettingRepository(db).get_latest()
-            db.expunge(system_setting)
-            setting_cache.put("system_setting", system_setting)
+        # 設定は TTL 10 秒のスナップショットキャッシュ（ORM は保持しない）
+        bot_setting = get_bot_setting_snap(db)
+        system_setting = get_system_setting_snap(db)
         if not bot_setting.enabled:
             return
 
         if bot_setting.emergency_stop_active:
             return
 
-        # アクティブな戦略セットがあればそれを参照、なければグローバル設定
-        active_set = setting_cache.get("active_strategy_set")
-        if active_set is None:
-            active_set = StrategySetRepository(db).get_active()
-            if active_set is not None:
-                db.expunge(active_set)
-            setting_cache.put("active_strategy_set", active_set)
+        watchlist, strategies = get_watchlist_and_strategies_snaps(db)
 
-        if active_set is not None:
-            # 戦略セット使用: セットの銘柄リストと戦略リストを構築
-            watchlist = build_watchlist_from_set(active_set)
-            strategies = build_strategies_from_set(active_set)
-            if not watchlist:
-                return
-        else:
-            # 後方互換: 全グローバル設定を使用（有効/無効はセット側で管理）
-            watchlist = setting_cache.get("watchlist_all")
-            if watchlist is None:
-                watchlist = WatchlistRepository(db).get_all()
-                for w in watchlist:
-                    db.expunge(w)
-                setting_cache.put("watchlist_all", watchlist)
-            if not watchlist:
-                return
-
-            strategies = setting_cache.get("strategies_all")
-            if strategies is None:
-                strategies = StrategyConfigRepository(db).get_all()
-                for s in strategies:
-                    db.expunge(s)
-                setting_cache.put("strategies_all", strategies)
+        if not watchlist:
+            return
 
         if not strategies:
             return

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.models.watchlist_item import WatchlistItem
 from app.repositories.watchlist_repository import WatchlistRepository
 from app.schemas.watchlist import WatchlistItemCreate
-from app.infrastructure.cache import setting_cache
+from app.services.trading.cycle_settings import invalidate_cycle_settings
 
 
 class WatchlistDuplicateSymbolError(Exception):
@@ -68,7 +68,7 @@ class WatchlistService:
         item = self.repo.create(item)
 
         # TradingLoop / SignalService が次サイクルで最新一覧を読むようキャッシュを落とす
-        setting_cache.invalidate("watchlist_all")
+        invalidate_cycle_settings()
         return item
 
     def delete(self, item_id: uuid.UUID) -> bool:
@@ -89,5 +89,5 @@ class WatchlistService:
 
         # 物理削除後にウォッチリストキャッシュを無効化
         self.repo.delete(item)
-        setting_cache.invalidate("watchlist_all")
+        invalidate_cycle_settings()
         return True

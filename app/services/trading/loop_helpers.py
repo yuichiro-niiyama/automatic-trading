@@ -3,7 +3,6 @@
 from types import SimpleNamespace
 from typing import Optional
 
-
 def build_watchlist_from_set(active_set) -> list:
     """アクティブセットの有効銘柄から watchlist 互換のリストを構築する。
 
@@ -29,6 +28,21 @@ def build_watchlist_from_set(active_set) -> list:
     return result
 
 
+def materialize_strategy_set_bundle(active_set) -> tuple[list, list]:
+    """StrategySet ORM をセッション内で watchlist/strategies リストへ変換する。
+
+    Args:
+        active_set: StrategySet ORM（symbols / strategies を Eager Load 済みであること）。
+
+    Returns:
+        (watchlist, strategies) のタプル。build_*_from_set と同形式の SimpleNamespace リスト。
+    """
+    return (
+        build_watchlist_from_set(active_set),
+        build_strategies_from_set(active_set),
+    )
+
+
 def build_strategies_from_set(active_set) -> list:
     """アクティブセットの有効戦略から StrategyConfig 互換のリストを構築する。
 
@@ -48,7 +62,7 @@ def build_strategies_from_set(active_set) -> list:
         result.append(SimpleNamespace(
             name=cfg.name,
             strategy_type=cfg.strategy_type,
-            parameters=cfg.parameters,
+            parameters=dict(cfg.parameters or {}),
             enabled=True,
         ))
     return result

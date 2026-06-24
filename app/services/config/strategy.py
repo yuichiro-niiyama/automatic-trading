@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.models.strategy_config import StrategyConfig
 from app.repositories.strategy_config_repository import StrategyConfigRepository
 from app.schemas.strategy import StrategyConfigCreate, StrategyConfigUpdate
-from app.infrastructure.cache import setting_cache
+from app.services.trading.cycle_settings import invalidate_cycle_settings
 
 
 class StrategyConfigService:
@@ -51,7 +51,7 @@ class StrategyConfigService:
         config = self.repo.create(config)
 
         # 戦略マスタ一覧キャッシュを落とし、次回評価で新設定を読む
-        setting_cache.invalidate("strategies_all")
+        invalidate_cycle_settings()
         return config
 
     def update(self, config_id: uuid.UUID, body: StrategyConfigUpdate) -> Optional[StrategyConfig]:
@@ -77,7 +77,7 @@ class StrategyConfigService:
             config.parameters = body.parameters
 
         config = self.repo.update(config)
-        setting_cache.invalidate("strategies_all")
+        invalidate_cycle_settings()
         return config
 
     def delete(self, config_id: uuid.UUID) -> bool:
@@ -94,5 +94,5 @@ class StrategyConfigService:
             return False
 
         self.repo.delete(config)
-        setting_cache.invalidate("strategies_all")
+        invalidate_cycle_settings()
         return True

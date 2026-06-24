@@ -21,7 +21,7 @@ from app.repositories.system_setting_repository import SystemSettingRepository
 from app.infrastructure.audit import AuditService
 from app.services.trading import entry_attribution
 from app.services.analytics.service import TradeAnalyticsService
-from app.infrastructure.cache import setting_cache
+from app.services.trading.cycle_settings import invalidate_cycle_settings
 from app.infrastructure.notification import NotificationEvent, NotificationService
 from app.domain.trading_mode_policy import TradingModePolicy
 
@@ -175,7 +175,7 @@ class RiskService:
         state.emergency_stop_active = True
         state.emergency_stop_reason = reason
         self.bot_setting_repo.update(state)
-        setting_cache.invalidate("bot_setting")
+        invalidate_cycle_settings()
 
         self.audit.log("EMERGENCY_STOP_ACTIVATED", "bot_setting", str(state.id), {"reason": reason})
         self.notification.notify(
@@ -213,7 +213,7 @@ class RiskService:
         state.emergency_stop_active = False
         state.emergency_stop_reason = None
         self.bot_setting_repo.update(state)
-        setting_cache.invalidate("bot_setting")
+        invalidate_cycle_settings()
         self.audit.log("EMERGENCY_STOP_DEACTIVATED", "bot_setting", str(state.id))
         return EmergencyStopResult(activated=False, message="Emergency stop deactivated.")
 

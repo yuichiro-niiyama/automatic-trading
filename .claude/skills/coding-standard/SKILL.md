@@ -46,6 +46,12 @@ description: コーディング規約の詳細。実装時に必ず参照する�
 - テストファイル: `tests/test_*.py`、テストクラス: `Test*`、テスト関数: `test_*`
 - 実行: `python3 -m pytest tests/ -q`
 
+## 取引ループ設定キャッシュ
+
+- `setting_cache` に **ORM を put しない**（`cycle_settings.py` のスナップショット経由のみ）
+- 無効化は `invalidate_cycle_settings()` に統一
+- 詳細: `.cursor/rules/trading-loop-settings-cache.mdc`
+
 ## ドキュメント更新
 
 - API 追加・変更時は `.docs/api-spec.md` を同時更新

@@ -20,7 +20,8 @@ from app.schemas.bot import (
     BotStatusResponse,
 )
 from app.infrastructure.audit import AuditService
-from app.infrastructure.cache import market_data_cache, setting_cache
+from app.infrastructure.cache import market_data_cache
+from app.services.trading.cycle_settings import invalidate_cycle_settings
 from app.services.pnl.service import PnlService
 
 
@@ -207,7 +208,7 @@ class BotService:
         if request.entry_cooldown_after_stop_loss_min is not None:
             bot_setting.entry_cooldown_after_stop_loss_min = request.entry_cooldown_after_stop_loss_min
         self.bot_setting_repo.update(bot_setting)
-        setting_cache.invalidate("bot_setting")
+        invalidate_cycle_settings()
         self.audit.log("SETTINGS_UPDATED", "bot_setting", str(bot_setting.id), {
             "max_daily_loss": str(bot_setting.max_daily_loss),
             "stop_loss_pct": str(bot_setting.stop_loss_pct),
@@ -308,8 +309,7 @@ class BotService:
     def _invalidate_mode_caches() -> None:
         """paper/live 切替後に broker キャッシュと設定キャッシュを破棄する。"""
         market_data_cache.invalidate_prefix("broker:")
-        setting_cache.invalidate("system_setting")
-        setting_cache.invalidate("bot_setting")
+        invalidate_cycle_settings()
 
     def _resolved_connection_settings(self, system_setting) -> dict[str, str]:
         """TradingProfile 解決後の接続設定を返す。

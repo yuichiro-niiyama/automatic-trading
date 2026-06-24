@@ -13,7 +13,8 @@ from app.schemas.system import (
 )
 from app.infrastructure.audit import AuditService
 from app.services.config.bot import BotService
-from app.infrastructure.cache import market_data_cache, setting_cache
+from app.infrastructure.cache import market_data_cache
+from app.services.trading.cycle_settings import invalidate_cycle_settings
 from app.domain.trading_profile import TradingProfile
 
 
@@ -113,7 +114,7 @@ class SystemSettingsService:
 
         # security_firm 変更で口座解決が変わるため broker キャッシュを全消去
         market_data_cache.invalidate_prefix("broker:")
-        setting_cache.invalidate("system_setting")
+        invalidate_cycle_settings()
 
         profile = self._broker_profile()
         audit_details = {
