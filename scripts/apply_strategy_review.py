@@ -139,6 +139,58 @@ SMALL_CAP_STRATEGIES: list[dict[str, Any]] = [
 # 5万円デイトレ向け・$50で1株以上になりやすい銘柄
 SMALL_CAP_SYMBOLS = ("US.SOFI", "US.NIO", "US.RIOT", "US.LCID")
 
+# --- v3（2026-07 レビュー: 銘柄分散・資本衝突解消）---
+V3_SET_NAME = "5万円デイトレ v3 小型株"
+V3_ORDER_NOTIONAL_USD = 150.0
+V3_SET_DESCRIPTION = (
+    "2026-07 レビュー。SOFI/NIO 除外、8〜9銘柄に分散。"
+    "暗号は RIOT のみ。order_notional_usd=150（base $600×30% 衝突回避）+ whole_shares_only。"
+    "volume_multiplier=1.0 でシグナル過多を抑制。"
+)
+V3_ORDER_SIZING = {
+    "order_notional_usd": V3_ORDER_NOTIONAL_USD,
+    "whole_shares_only": True,
+}
+V3_STRATEGIES: list[dict[str, Any]] = [
+    {
+        "name": "VWAPリバージョン (5分足) - 5万円 v3 小型株",
+        "strategy_type": "vwap_reversion",
+        "parameters": {
+            **V3_ORDER_SIZING,
+            "ktype": "K_5M",
+            "deviation_sigma": 1.8,
+            "trend_window": 0,
+            "volume_multiplier": 1.0,
+            "max_atr_pct": 2.5,
+        },
+    },
+    {
+        "name": "ORBブレイクアウト (5分足) - 5万円 v3 小型株",
+        "strategy_type": "orb_breakout",
+        "parameters": {
+            **V3_ORDER_SIZING,
+            "ktype": "K_5M",
+            "opening_minutes": 30,
+            "trend_window": 50,
+            "volume_multiplier": 1.0,
+            "max_atr_pct": 2.5,
+            "candle_minutes": 5,
+        },
+    },
+]
+# LCID/RIOT 維持。SOFI/NIO 除外。分散追加（暗号は RIOT のみ）
+V3_SYMBOLS = (
+    "US.LCID",
+    "US.RIOT",
+    "US.F",
+    "US.SNAP",
+    "US.PLTR",
+    "US.HOOD",
+    "US.RIVN",
+    "US.INTC",
+    "US.UPST",
+)
+
 MAX_POSITIONS = 2
 
 
@@ -373,13 +425,24 @@ def apply(*, dry_run: bool = False) -> None:
             dry_run=dry_run,
         )
 
-        print("\n=== Step 3: v2 小型株セット（ペーパー・整数株向け）===")
+        print("\n=== Step 3: v2 小型株セット（履歴・無効化）===")
         _ensure_strategy_set(
             db,
             name=SMALL_CAP_SET_NAME,
             description=SMALL_CAP_SET_DESCRIPTION,
             strategy_specs=SMALL_CAP_STRATEGIES,
             symbols=SMALL_CAP_SYMBOLS,
+            activate=False,
+            dry_run=dry_run,
+        )
+
+        print("\n=== Step 4: v3 小型株セット（有効化）===")
+        _ensure_strategy_set(
+            db,
+            name=V3_SET_NAME,
+            description=V3_SET_DESCRIPTION,
+            strategy_specs=V3_STRATEGIES,
+            symbols=V3_SYMBOLS,
             activate=True,
             dry_run=dry_run,
         )
@@ -397,15 +460,15 @@ def apply(*, dry_run: bool = False) -> None:
         db.commit()
         invalidate_cycle_settings()
         setting_cache.invalidate("strategies_enabled")
-        small_names = ", ".join(s["name"] for s in SMALL_CAP_STRATEGIES)
+        v3_names = ", ".join(s["name"] for s in V3_STRATEGIES)
         print(f"\n適用完了（{datetime.now(timezone.utc).date()}）。")
-        print(f"有効セット: {SMALL_CAP_SET_NAME}")
-        print(f"有効戦略: {small_names}")
+        print(f"有効セット: {V3_SET_NAME}")
+        print(f"有効戦略: {v3_names}")
         print(
-            f"注文サイズ: order_notional_usd={V2_ORDER_NOTIONAL_USD}、whole_shares_only=true。"
-            f"銘柄×戦略={len(SMALL_CAP_SYMBOLS)}×{len(SMALL_CAP_STRATEGIES)}"
+            f"注文サイズ: order_notional_usd={V3_ORDER_NOTIONAL_USD}、whole_shares_only=true。"
+            f"銘柄×戦略={len(V3_SYMBOLS)}×{len(V3_STRATEGIES)}"
         )
-        print(f"大型株セット（{V2_SET_NAME}）は無効のまま。live 小数株運用時に戦略セット画面で切替。")
+        print(f"v2 小型株・大型株セットは無効のまま。")
     finally:
         db.close()
 

@@ -6,19 +6,22 @@
 - どの段階（evaluator / volume / atr / trend）で弾かれているか
 を一目でわかる表として出力する。
 """
-from typing import Optional
-
 from __future__ import annotations
 
 import os
 import sys
+from typing import Optional
 
 sys.path.append(os.getcwd())
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal, ensure_session_factory
-from app.models.strategy_config import StrategyConfig
-from app.models.watchlist_item import WatchlistItem
+from app.models import (  # noqa: F401 — SQLAlchemy relationship 解決用
+    strategy_config,
+    strategy_set,
+    watchlist_item,
+)
+from app.repositories.strategy_set_repository import StrategySetRepository
 from app.services.broker.service import BrokerService
 from app.clients.moomoo_client import MoomooClient
 from app.domain.trading_profile import TradingProfile
@@ -28,12 +31,10 @@ from app.services.signal.service import (
     _apply_common_filters,
     _estimate_candle_count,
     _extract,
-    _passes_atr_filter,
-    _passes_trend_filter,
-    _passes_volume_filter,
     compute_atr,
     compute_ema,
 )
+from app.services.trading.order_sizing import ORDER_SIZING_PARAM_KEYS
 
 
 def _vol_diag(candles, multiplier, lookback=20):
@@ -79,12 +80,34 @@ def main():
     settings = get_settings()
     db = SessionLocal()
     try:
-        watchlist = db.query(WatchlistItem).filter(WatchlistItem.enabled.is_(True)).all()
-        strategies = db.query(StrategyConfig).filter(StrategyConfig.enabled.is_(True)).all()
+        active = StrategySetRepository(db).get_active()
+        if active is None:
+            print("有効な戦略セットがありません。")
+            return
+        detail = StrategySetRepository(db).get_detail(active.id)
+        if detail is None:
+            print(f"戦略セット詳細を取得できません: {active.name}")
+            return
 
-        print(f"=== Watchlist (enabled): {[w.symbol for w in watchlist]}")
-        print(f"=== Strategies (enabled): {[(s.name, s.strategy_type) for s in strategies]}")
+        watchlist = [
+            link.watchlist_item
+            for link in (detail.symbols or [])
+            if link.enabled and link.watchlist_item is not None
+        ]
+        strategies = [
+            link.strategy_config
+            for link in (detail.strategies or [])
+            if link.enabled and link.strategy_config is not None
+        ]
+
+        print(f"=== Strategy set: {detail.name}")
+        print(f"=== Symbols: {[w.symbol for w in watchlist]}")
+        print(f"=== Strategies: {[(s.name, s.strategy_type) for s in strategies]}")
         print()
+
+        if not watchlist or not strategies:
+            print("銘柄または戦略が空です。")
+            return
 
         client = MoomooClient(settings.moomoo_opend_host, settings.moomoo_opend_port)
         profile = TradingProfile.create(client, settings)
@@ -111,7 +134,9 @@ def main():
 
             evaluator_params = {
                 k: v for k, v in params.items()
-                if k not in _COMMON_FILTER_PARAM_KEYS and k not in ("qty", "ktype")
+                if k not in _COMMON_FILTER_PARAM_KEYS
+                and k not in ORDER_SIZING_PARAM_KEYS
+                and k != "ktype"
             }
 
             for w, cr in zip(watchlist, results):
