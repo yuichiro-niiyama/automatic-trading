@@ -24,15 +24,29 @@ tasks:
         cmd: docker compose build --no-cache
 
     init:
-        desc: 初期化を行います。初期化時は依存関係やDockerfileの変更も反映するため、明示的にビルドします。
+        desc: clone 直後の初期構築です。.env 作成、ビルド、起動完了待ち、マイグレーションまで実行します。既存の .env は上書きしません。
+        preconditions:
+            - sh: command -v docker >/dev/null 2>&1
+              msg: "Docker が見つかりません。Docker Desktop をインストールしてから再実行してください。 https://www.docker.com/products/docker-desktop/"
+            - sh: docker info >/dev/null 2>&1
+              msg: "Docker デーモンが起動していません。Docker Desktop を起動してから再実行してください。"
         cmds:
-            - task build
-            - task up
-            - task migrate
+            - task: ensure-env
+            - task: build
+            - docker compose up -d --wait
+            - task: migrate
+
+    ensure-env:
+        desc: .env が無いときだけ .env.example から作成します。既存の .env は上書きしません。
+        status:
+            - test -f .env
+        cmds:
+            - cp .env.example .env
+            - echo ".env を .env.example から作成しました。OpenD を使う場合は MOOMOO_OPEND_HOST / MOOMOO_OPEND_PORT を確認してください。"
 
     migrate:
         desc: Alembicで初期マイグレーションを適用します。
-        cmd: docker compose exec api alembic upgrade head
+        cmd: docker compose exec -T api alembic upgrade head
 
     test:
         desc: pytestを実行します。`python -m pytest` で実行し、コンテナ内でも import パスを安定させます。
