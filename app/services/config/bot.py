@@ -22,6 +22,7 @@ from app.schemas.bot import (
 from app.infrastructure.audit import AuditService
 from app.infrastructure.cache import market_data_cache
 from app.services.trading.cycle_settings import invalidate_cycle_settings
+from app.services.broker.sdk_call_timeout import run_with_opend_timeout
 from app.services.pnl.service import PnlService
 
 
@@ -277,10 +278,18 @@ class BotService:
     def _compute_daily_realized_pl(self) -> Decimal:
         """本取引日の実現損益を moomoo 履歴から算出する。
 
+        OpenD 未接続時はブロックせず 0 を返し、/bot/status を速やかに応答する。
+
         Returns:
             本取引日の実現損益合計。
         """
-        return PnlService(self.db, self.settings)._compute_realized_pl()
+        try:
+            return run_with_opend_timeout(
+                lambda: PnlService(self.db, self.settings)._compute_realized_pl(),
+                action="bot_daily_realized_pl",
+            )
+        except TimeoutError:
+            return Decimal("0")
 
     @staticmethod
     def _sync_connection_for_mode(system_setting, trading_mode: str) -> None:

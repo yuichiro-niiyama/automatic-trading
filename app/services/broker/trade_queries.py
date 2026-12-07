@@ -3,6 +3,7 @@
 from typing import Any, Callable, Optional
 
 from app.schemas.broker import BrokerExecutionsResponse, BrokerOrdersResponse, BrokerPositionsResponse
+from app.services.broker.sdk_call_timeout import run_with_opend_timeout
 from app.services.broker.sdk_payload import build_sdk_error_message, dataframe_to_rows, ensure_time_format
 from app.infrastructure.cache import market_data_cache
 from app.clients.moomoo_client import MoomooClient
@@ -79,18 +80,59 @@ class BrokerTradeQueries:
             # TTL 内のキャッシュヒット
             return cached
 
-        try:
-            sdk = self.client.sdk
-            with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
-                query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
-                # position_list_query で保有建玉を取得
-                ret, data = trade_ctx.position_list_query(
-                    position_market=self.profile.market,
-                    refresh_cache=True,
-                    **query_kwargs,
+        def fetch() -> BrokerPositionsResponse:
+            try:
+                sdk = self.client.sdk
+                with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
+                    query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
+                    ret, data = trade_ctx.position_list_query(
+                        position_market=self.profile.market,
+                        refresh_cache=True,
+                        **query_kwargs,
+                    )
+            except Exception as exc:
+                return BrokerPositionsResponse(
+                    status="error",
+                    trading_env=self.profile.trading_mode,
+                    market=self.profile.market_str,
+                    positions=[],
+                    message=build_sdk_error_message("get_positions", exc),
                 )
-        except Exception as exc:
-            # SDK 接続・照会例外
+
+            if ret != getattr(sdk, "RET_OK", 0):
+                return BrokerPositionsResponse(
+                    status="error",
+                    trading_env=self.profile.trading_mode,
+                    market=self.profile.market_str,
+                    positions=[],
+                    message=str(data),
+                )
+
+            resp = BrokerPositionsResponse(
+                status="ok",
+                trading_env=self.profile.trading_mode,
+                market=self.profile.market_str,
+                positions=dataframe_to_rows(data),
+                message="Broker positions retrieved.",
+            )
+            market_data_cache.put(cache_key, resp)
+
+            if resp.positions:
+                market_data_cache.put(non_empty_cache_key, resp)
+                return resp
+
+            fallback = market_data_cache.get(
+                non_empty_cache_key, ttl=self._positions_non_empty_fallback_ttl_sec,
+            )
+            if fallback is not None:
+                return fallback.model_copy(
+                    update={"message": "Broker positions retrieved (fallback to recent non-empty snapshot)."},
+                )
+            return resp
+
+        try:
+            return run_with_opend_timeout(fetch, action="get_positions")
+        except TimeoutError as exc:
             return BrokerPositionsResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -98,37 +140,6 @@ class BrokerTradeQueries:
                 positions=[],
                 message=build_sdk_error_message("get_positions", exc),
             )
-
-        if ret != getattr(sdk, "RET_OK", 0):
-            # position_list_query が RET_OK 以外
-            return BrokerPositionsResponse(
-                status="error",
-                trading_env=self.profile.trading_mode,
-                market=self.profile.market_str,
-                positions=[],
-                message=str(data),
-            )
-
-        resp = BrokerPositionsResponse(
-            status="ok",
-            trading_env=self.profile.trading_mode,
-            market=self.profile.market_str,
-            positions=dataframe_to_rows(data),
-            message="Broker positions retrieved.",
-        )
-        market_data_cache.put(cache_key, resp)
-
-        if resp.positions:
-            market_data_cache.put(non_empty_cache_key, resp)
-            return resp
-
-        # 瞬断で空配列が返ったとき、直近の非空スナップショットで誤フラットを防ぐ
-        fallback = market_data_cache.get(non_empty_cache_key, ttl=self._positions_non_empty_fallback_ttl_sec)
-        if fallback is not None:
-            return fallback.model_copy(
-                update={"message": "Broker positions retrieved (fallback to recent non-empty snapshot)."}
-            )
-        return resp
 
     def get_orders(
         self,
@@ -168,30 +179,61 @@ class BrokerTradeQueries:
             # TTL 内のキャッシュヒット
             return cached
 
+        def fetch() -> BrokerOrdersResponse:
+            try:
+                sdk = self.client.sdk
+                with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
+                    query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
+                    if history:
+                        kwargs: dict[str, Any] = {
+                            "order_market": self.profile.market,
+                            **query_kwargs,
+                        }
+                        if start_date:
+                            kwargs["start"] = ensure_time_format(start_date, is_end=False)
+                        if end_date:
+                            kwargs["end"] = ensure_time_format(end_date, is_end=True)
+                        ret, data = trade_ctx.history_order_list_query(**kwargs)
+                    else:
+                        ret, data = trade_ctx.order_list_query(
+                            order_market=self.profile.market,
+                            refresh_cache=True,
+                            **query_kwargs,
+                        )
+            except Exception as exc:
+                return BrokerOrdersResponse(
+                    status="error",
+                    trading_env=self.profile.trading_mode,
+                    market=self.profile.market_str,
+                    history=history,
+                    orders=[],
+                    message=build_sdk_error_message("get_orders", exc),
+                )
+
+            if ret != getattr(sdk, "RET_OK", 0):
+                return BrokerOrdersResponse(
+                    status="error",
+                    trading_env=self.profile.trading_mode,
+                    market=self.profile.market_str,
+                    history=history,
+                    orders=[],
+                    message=str(data),
+                )
+
+            resp = BrokerOrdersResponse(
+                status="ok",
+                trading_env=self.profile.trading_mode,
+                market=self.profile.market_str,
+                history=history,
+                orders=dataframe_to_rows(data),
+                message="Broker orders retrieved.",
+            )
+            market_data_cache.put(cache_key, resp)
+            return resp
+
         try:
-            sdk = self.client.sdk
-            with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
-                query_kwargs = self._build_trade_query_kwargs(sdk, trade_ctx)
-                if history:
-                    # 履歴注文は日付範囲付き history_order_list_query
-                    kwargs: dict[str, Any] = {
-                        "order_market": self.profile.market,
-                        **query_kwargs,
-                    }
-                    if start_date:
-                        kwargs["start"] = ensure_time_format(start_date, is_end=False)
-                    if end_date:
-                        kwargs["end"] = ensure_time_format(end_date, is_end=True)
-                    ret, data = trade_ctx.history_order_list_query(**kwargs)
-                else:
-                    # 当日注文は order_list_query（refresh_cache=True）
-                    ret, data = trade_ctx.order_list_query(
-                        order_market=self.profile.market,
-                        refresh_cache=True,
-                        **query_kwargs,
-                    )
-        except Exception as exc:
-            # SDK 接続・照会例外
+            return run_with_opend_timeout(fetch, action="get_orders")
+        except TimeoutError as exc:
             return BrokerOrdersResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -200,28 +242,6 @@ class BrokerTradeQueries:
                 orders=[],
                 message=build_sdk_error_message("get_orders", exc),
             )
-
-        if ret != getattr(sdk, "RET_OK", 0):
-            # 注文一覧取得が RET_OK 以外
-            return BrokerOrdersResponse(
-                status="error",
-                trading_env=self.profile.trading_mode,
-                market=self.profile.market_str,
-                history=history,
-                orders=[],
-                message=str(data),
-            )
-
-        resp = BrokerOrdersResponse(
-            status="ok",
-            trading_env=self.profile.trading_mode,
-            market=self.profile.market_str,
-            history=history,
-            orders=dataframe_to_rows(data),
-            message="Broker orders retrieved.",
-        )
-        market_data_cache.put(cache_key, resp)
-        return resp
 
     def get_executions(
         self,

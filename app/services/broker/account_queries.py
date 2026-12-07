@@ -16,6 +16,7 @@ from app.services.broker.account_resolver import (
     sort_accounts_by_priority,
     to_positive_int,
 )
+from app.services.broker.sdk_call_timeout import run_with_opend_timeout
 from app.services.broker.sdk_payload import build_sdk_error_message, dataframe_to_rows
 from app.infrastructure.cache import market_data_cache
 from app.clients.moomoo_client import MoomooClient
@@ -94,91 +95,108 @@ class BrokerAccountQueries:
             # TTL 内のキャッシュヒット
             return cached
 
-        try:
-            sdk = self.client.sdk
-            with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
-                ret_accounts, account_data = trade_ctx.get_acc_list()
-                if ret_accounts != getattr(sdk, "RET_OK", 0):
-                    # 口座一覧取得失敗
-                    return BrokerAccountResponse(
-                        status="error",
-                        trading_env=self.profile.trading_mode,
-                        market=self.profile.market_str,
-                        accounts=[],
-                        funds=[],
-                        message=str(account_data),
-                    )
+        def fetch() -> BrokerAccountResponse:
+            try:
+                sdk = self.client.sdk
+                with self.client.trade_context(self.profile.market, self.profile.security_firm) as trade_ctx:
+                    ret_accounts, account_data = trade_ctx.get_acc_list()
+                    if ret_accounts != getattr(sdk, "RET_OK", 0):
+                        return BrokerAccountResponse(
+                            status="error",
+                            trading_env=self.profile.trading_mode,
+                            market=self.profile.market_str,
+                            accounts=[],
+                            funds=[],
+                            message=str(account_data),
+                        )
 
-                account_rows = dataframe_to_rows(account_data)
+                    account_rows = dataframe_to_rows(account_data)
 
-                # 対象環境の口座を収集
-                target_env = "REAL" if self.profile.trading_mode in {"real", "live"} else "SIMULATE"
-                configured_market = self.profile.market_str.upper()
-                matching_accounts: list[dict[str, Any]] = []
-                for acc in account_rows:
-                    if is_matching_trade_env(acc.get("trd_env"), target_env):
-                        matching_accounts.append(acc)
+                    target_env = "REAL" if self.profile.trading_mode in {"real", "live"} else "SIMULATE"
+                    configured_market = self.profile.market_str.upper()
+                    matching_accounts: list[dict[str, Any]] = []
+                    for acc in account_rows:
+                        if is_matching_trade_env(acc.get("trd_env"), target_env):
+                            matching_accounts.append(acc)
 
-                fund_rows: list[dict[str, Any]] = []
-                last_error: Optional[str] = None
+                    fund_rows: list[dict[str, Any]] = []
+                    last_error: Optional[str] = None
 
-                # 資金のある口座を優先して探索
-                for acc in sort_accounts_by_priority(matching_accounts, configured_market):
-                    acc_id = to_positive_int(acc.get("acc_id"))
-                    fund_kwargs: dict[str, Any] = {
-                        "trd_env": self.profile.trade_env,
-                        "refresh_cache": True,
-                        "currency": currency or self.profile.currency,
-                    }
-                    if acc_id is not None:
-                        fund_kwargs["acc_id"] = acc_id
-                    ret_funds, fund_data = trade_ctx.accinfo_query(**fund_kwargs)
-                    if ret_funds == getattr(sdk, "RET_OK", 0):
-                        rows = dataframe_to_rows(fund_data)
-                        if rows:
-                            fund_rows = rows
-                            total_assets = rows[0].get("total_assets", 0)
-                            if isinstance(total_assets, (int, float)) and float(total_assets) > 0:
-                                break
-                    else:
-                        last_error = str(fund_data)
+                    for acc in sort_accounts_by_priority(matching_accounts, configured_market):
+                        acc_id = to_positive_int(acc.get("acc_id"))
+                        fund_kwargs: dict[str, Any] = {
+                            "trd_env": self.profile.trade_env,
+                            "refresh_cache": True,
+                            "currency": currency or self.profile.currency,
+                        }
+                        if acc_id is not None:
+                            fund_kwargs["acc_id"] = acc_id
+                        ret_funds, fund_data = trade_ctx.accinfo_query(**fund_kwargs)
+                        if ret_funds == getattr(sdk, "RET_OK", 0):
+                            rows = dataframe_to_rows(fund_data)
+                            if rows:
+                                fund_rows = rows
+                                total_assets = rows[0].get("total_assets", 0)
+                                if isinstance(total_assets, (int, float)) and float(total_assets) > 0:
+                                    break
+                        else:
+                            last_error = str(fund_data)
 
-                # 対象口座がなく、従来の fallback で試行
-                if not matching_accounts:
-                    acc_id = self._account_resolver.select_account_id_from_accounts(account_rows)
-                    fund_kwargs_fb: dict[str, Any] = {
-                        "trd_env": self.profile.trade_env,
-                        "refresh_cache": True,
-                        "currency": currency or self.profile.currency,
-                    }
-                    if acc_id is not None:
-                        fund_kwargs_fb["acc_id"] = acc_id
-                    ret_funds, fund_data = trade_ctx.accinfo_query(**fund_kwargs_fb)
-                    if ret_funds != getattr(sdk, "RET_OK", 0):
-                        # fallback 口座でも資金照会失敗
+                    if not matching_accounts:
+                        acc_id = self._account_resolver.select_account_id_from_accounts(account_rows)
+                        fund_kwargs_fb: dict[str, Any] = {
+                            "trd_env": self.profile.trade_env,
+                            "refresh_cache": True,
+                            "currency": currency or self.profile.currency,
+                        }
+                        if acc_id is not None:
+                            fund_kwargs_fb["acc_id"] = acc_id
+                        ret_funds, fund_data = trade_ctx.accinfo_query(**fund_kwargs_fb)
+                        if ret_funds != getattr(sdk, "RET_OK", 0):
+                            return BrokerAccountResponse(
+                                status="error",
+                                trading_env=self.profile.trading_mode,
+                                market=self.profile.market_str,
+                                accounts=account_rows,
+                                funds=[],
+                                message=str(fund_data),
+                            )
+                        fund_rows = dataframe_to_rows(fund_data)
+
+                    if not fund_rows and last_error:
                         return BrokerAccountResponse(
                             status="error",
                             trading_env=self.profile.trading_mode,
                             market=self.profile.market_str,
                             accounts=account_rows,
                             funds=[],
-                            message=str(fund_data),
+                            message=last_error,
                         )
-                    fund_rows = dataframe_to_rows(fund_data)
 
-                if not fund_rows and last_error:
-                    # 全口座で資金取得失敗
-                    return BrokerAccountResponse(
-                        status="error",
-                        trading_env=self.profile.trading_mode,
-                        market=self.profile.market_str,
-                        accounts=account_rows,
-                        funds=[],
-                        message=last_error,
-                    )
+            except Exception as exc:
+                return BrokerAccountResponse(
+                    status="error",
+                    trading_env=self.profile.trading_mode,
+                    market=self.profile.market_str,
+                    accounts=[],
+                    funds=[],
+                    message=build_sdk_error_message("get_account_information", exc),
+                )
 
-        except Exception as exc:
-            # OpenD 未接続・SDK 例外は error レスポンスで返す
+            resp = BrokerAccountResponse(
+                status="ok",
+                trading_env=self.profile.trading_mode,
+                market=self.profile.market_str,
+                accounts=account_rows,
+                funds=fund_rows,
+                message="Broker account information retrieved.",
+            )
+            market_data_cache.put(cache_key, resp)
+            return resp
+
+        try:
+            return run_with_opend_timeout(fetch, action="get_account_information")
+        except TimeoutError as exc:
             return BrokerAccountResponse(
                 status="error",
                 trading_env=self.profile.trading_mode,
@@ -187,18 +205,6 @@ class BrokerAccountQueries:
                 funds=[],
                 message=build_sdk_error_message("get_account_information", exc),
             )
-
-        resp = BrokerAccountResponse(
-            status="ok",
-            trading_env=self.profile.trading_mode,
-            market=self.profile.market_str,
-            accounts=account_rows,
-            funds=fund_rows,
-            message="Broker account information retrieved.",
-        )
-        # 成功レスポンスをキャッシュ
-        market_data_cache.put(cache_key, resp)
-        return resp
 
     def get_permissions(self) -> BrokerPermissionsResponse:
         """口座権限を要約して取得する。
